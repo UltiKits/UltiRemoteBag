@@ -454,6 +454,15 @@ public final class RemoteBagContentGUI {
      * {@code FAILED} for good, which is how a page whose write cannot be settled stops accepting edits until it
      * is reopened on the page as stored.
      */
+    /**
+     * Test support: true while no commit of this window is still awaiting its write-gate release, and true
+     * once the last one has been released. A test that wants the moment a change's write has been answered
+     * polls this together with the claim service's kept-write record.
+     */
+    public boolean isWriteSettled() {
+        return !writeInFlight;
+    }
+
     private void writeGateReleased(CommitOutcome outcome, Throwable failure) {
         scheduler.global().execute(() -> {
             if (ended) {

@@ -152,8 +152,9 @@ public class BagCommand extends BaseCommandExecutor {
         // for the write of the page the sender is looking at, which is the save they mean.
         RemoteBagContentGUI.FlushOutcome flushed = RemoteBagContentGUI.flushOpenEditPage(player);
         if (flushed == RemoteBagContentGUI.FlushOutcome.NOT_WRITTEN) {
-            // The page has already told the sender why it would not write. Reporting a save here
-            // would contradict it.
+            // The page's own write did not settle inside its window: the honest answer is "not saved yet"
+            // (gate 2 Codex P2); reporting a save here would contradict it.
+            bagText.send(player, "msg_save_pending");
             return;
         }
 

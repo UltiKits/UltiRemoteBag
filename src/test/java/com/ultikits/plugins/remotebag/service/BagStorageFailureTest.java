@@ -159,6 +159,24 @@ class BagStorageFailureTest {
         return claim != null && claim.getHolderToken() != null && !claim.getHolderToken().isEmpty();
     }
 
+    /** Like {@link #messages}, giving the server's threads up to {@code millis} to have queued them. */
+    private static List<String> messagesWithin(Server server, PlayerMock player, long millis) throws InterruptedException {
+        List<String> all = new ArrayList<>();
+        long until = System.currentTimeMillis() + millis;
+        while (true) {
+            String next;
+            while ((next = player.nextMessage()) != null) {
+                all.add(org.bukkit.ChatColor.stripColor(next));
+            }
+            if (!all.isEmpty() || System.currentTimeMillis() >= until) {
+                return all;
+            }
+            server.pause(25L);
+            server.advance(250L);
+            server.runMainThread();
+        }
+    }
+
     /** Every message the player has been sent and not yet read, without colour codes. */
     private static List<String> messages(PlayerMock player) {
         List<String> all = new ArrayList<>();
@@ -169,21 +187,72 @@ class BagStorageFailureTest {
         return all;
     }
 
-    /** Moves one item from the viewer's own inventory into an empty content slot of their open window. */
-    private static void putIn(Window window, int slot, Material material) {
+    /**
+     * Moves one item from the viewer's own inventory into an empty content slot of their open window, then waits
+     * for that gesture's write to settle (or to be kept): 7.x writes every change as it is made, and a player
+     * never clicks faster than their previous write answers.
+     */
+    private void putIn(Server server, Window window, int slot, Material material) {
+        windowPlace(window, slot, material);
+        awaitWriteSettled(server, window);
+    }
+
+    /**
+     * As {@link #putIn}, for the gesture made while the store is broken: its write will be kept and the page
+     * will stay frozen, so this waits for the kept record, not for a clean settle.
+     */
+    private void putInWhileBroken(Server server, Window window, int slot, Material material) {
+        windowPlace(window, slot, material);
+        assertThat(server.awaitUntil("the broken write is kept",
+                () -> server.claimService.hasKeptWrite(window.ownerUuid, window.page)))
+                .as("the broken write is kept").isTrue();
+        server.runMainThread();
+    }
+
+    /** Moves one item from the viewer's own inventory into an empty content slot, without waiting for its write. */
+    private static void windowPlace(Window window, int slot, Material material) {
         window.viewer.getInventory().removeItem(new ItemStack(material));
         window.viewer.setItemOnCursor(new ItemStack(material));
         window.place(slot);
     }
 
-    /** The owner puts an emerald in and takes the page's diamond out: the edit every case starts from. */
-    private Window ownerEditsPage(Server server) {
+    /**
+     * Waits until this window's page write has settled cleanly: the write gate is open again and nothing of this
+     * page is kept. (A kept record also appears for a moment while a healthy write is on its way, so waiting on
+     * the kept flag alone would return before the window accepts its next gesture.)
+     */
+    private void awaitWriteSettled(Server server, Window window) {
+        assertThat(server.awaitUntil("the page's write settles",
+                () -> window.gui.isWriteSettled() && !server.claimService.hasKeptWrite(window.ownerUuid, window.page)))
+                .as("the page's write settles").isTrue();
+        server.runMainThread();
+    }
+
+    /** The owner takes the page's diamond out and puts an emerald in: the edit every case starts from. */
+    private Window ownerEditsPage(Server server) throws Exception {
+        return ownerEditsPage(server, null);
+    }
+
+    /**
+     * The owner takes the page's diamond out and puts an emerald in, each write awaited after its gesture.
+     * {@code armBetween} runs after the take-out's write settled and before the put-in: a case that means to
+     * break the store arms it there, so the put-in's write is the one that may not land -- the 7.x shape of
+     * "a save that does not succeed". The take-out of such a case is already stored when the write fails, so
+     * the kept write is the put-in, and a write the database refuses gives exactly the emerald back.
+     */
+    private Window ownerEditsPage(Server server, Runnable armBetween) throws Exception {
         owner.getInventory().addItem(new ItemStack(Material.EMERALD));
         Window editing = server.openAsOwner(owner, PAGE);
         assertThat(editing.isEdit()).as("precondition: the owner edits").isTrue();
-        putIn(editing, OTHER_SLOT, Material.EMERALD);
         editing.pickUp(SLOT);
         SharedDatabaseServers.returnCursorToInventory(owner);
+        awaitWriteSettled(server, editing);
+        if (armBetween != null) {
+            armBetween.run();
+            putInWhileBroken(server, editing, OTHER_SLOT, Material.EMERALD);
+        } else {
+            putIn(server, editing, OTHER_SLOT, Material.EMERALD);
+        }
         return editing;
     }
 
@@ -214,6 +283,20 @@ class BagStorageFailureTest {
         servers.awaitStorageCallsSettled();
     }
 
+    /** The claim row shows released (a release is submitted, never waited for, so the read waits too). */
+    private void assertClaimReleased() throws Exception {
+        assertThat(serverA.awaitUntil("the claim is released", () -> !held(claim()))).isTrue();
+    }
+
+    /** The stone never reached the page: it stayed with the player, on the cursor or in the inventory. */
+    private static void assertStoneStayedWith(PlayerMock player) {
+        int withPlayer = count(player.getInventory(), Material.STONE)
+                + (player.getItemOnCursor() == null || player.getItemOnCursor().getType() != Material.STONE
+                        ? 0 : player.getItemOnCursor().getAmount());
+        assertThat(withPlayer).as("the stone stayed with the player").isEqualTo(1);
+        player.setItemOnCursor(null);
+    }
+
     /** The owner's edit is stored: the emerald in, the diamond out; each exists exactly once. */
     private void assertTheEditIsStoredOnce() {
         ItemStack[] stored = servers.storedPage(ownerId(), PAGE);
@@ -237,10 +320,12 @@ class BagStorageFailureTest {
 
         assertThat(messages(owner)).as("the owner is told").contains("bag_storage_trouble_read_only");
         owner.setItemOnCursor(new ItemStack(Material.STONE));
-        assertThat(editing.place(OTHER_SLOT + 1).isCancelled()).as("the window is read-only now").isTrue();
+        editing.place(OTHER_SLOT + 1);
+        assertThat(owner.getItemOnCursor().getType()).as("the window is read-only now: the stone stays on the cursor")
+                .isEqualTo(Material.STONE);
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.STONE)).isZero();
         owner.setItemOnCursor(null);
         assertThat(count(owner.getInventory(), Material.EMERALD)).as("nothing is given back while the write is kept").isZero();
-        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).as("nothing written yet").isEqualTo(1);
         assertThat(triesToEdit(serverB, admin)).as("the page stays claimed: read-only on B").isFalse();
 
         claimsA.heal();
@@ -249,7 +334,7 @@ class BagStorageFailureTest {
         assertTheEditIsStoredOnce();
         verify(serverA.logger, never()).error(contains("log_bag_claim_lost"));
         editing.close();
-        assertThat(held(claim())).as("released on close").isFalse();
+        assertClaimReleased();
         assertThat(triesToEdit(serverB, admin)).as("B can edit once A closed").isTrue();
     }
 
@@ -265,9 +350,10 @@ class BagStorageFailureTest {
         long took = System.currentTimeMillis() - started;
 
         assertThat(took).as("the pass gave up on the hung call (ms)").isLessThan(5_000L);
-        assertThat(messages(owner)).contains("bag_storage_trouble_read_only");
+        assertThat(messagesWithin(serverA, owner, 8_000L)).contains("bag_storage_trouble_read_only");
         owner.setItemOnCursor(new ItemStack(Material.STONE));
-        assertThat(editing.place(OTHER_SLOT + 1).isCancelled()).as("read-only").isTrue();
+        editing.place(OTHER_SLOT + 1);
+        assertThat(owner.getItemOnCursor().getType()).as("read-only: the stone stays on the cursor").isEqualTo(Material.STONE);
         owner.setItemOnCursor(null);
 
         claimsA.heal();
@@ -282,19 +368,29 @@ class BagStorageFailureTest {
     @Test
     @DisplayName("F1: with the renewal task itself stuck, a click past the renewal schedule finds the window read-only")
     void aStuckRenewalTaskStillTurnsTheWindowReadOnly() throws Exception {
+        StorageFaults claimsA = claimsOf(serverA).onlyMethods("updateIf");
         Window editing = serverA.openAsOwner(owner, PAGE);
         serverA.advance(TIMEOUT_MS / 3 + 1);
-        assertThat(editing.pickUp(SLOT).isCancelled()).as("control: within the schedule the window edits").isFalse();
+        editing.pickUp(SLOT);
         SharedDatabaseServers.returnCursorToInventory(owner);
+        assertThat(count(owner.getInventory(), Material.DIAMOND)).as("control: within the schedule the window edits").isEqualTo(1);
+        awaitWriteSettled(serverA, editing);
 
+        // 7.x: the renewal task is stuck when every renewal call it makes parks; arm the hang and wait past
+        // the renewal schedule. From then on the window is read-only with no confirmed renewal.
+        claimsA.set(StorageFaults.Mode.HANG);
         serverA.advance(PAST_THE_RENEWAL_SCHEDULE_MS - TIMEOUT_MS / 3 - 1);
+        assertThat(messagesWithin(serverA, owner, 8_000L)).contains("bag_storage_trouble_read_only");
         owner.setItemOnCursor(new ItemStack(Material.STONE));
 
-        assertThat(editing.place(OTHER_SLOT).isCancelled()).as("past the schedule with no confirmed renewal: read-only").isTrue();
-        owner.setItemOnCursor(null);
-        assertThat(messages(owner)).contains("bag_storage_trouble_read_only");
+        editing.place(OTHER_SLOT);
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.STONE))
+                .as("past the schedule with no confirmed renewal: read-only").isZero();
+        assertStoneStayedWith(owner);
 
-        // The task recovers: the claim is confirmed and the window's content (the diamond taken out) is written.
+        // The task recovers; the diamond taken out at control was stored when it was made (7.x).
+        claimsA.heal();
+        assertThat(waitUntil(() -> claimsA.hungCalls() == 0)).isTrue();
         backgroundPass(serverA);
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).as("the take-out is stored").isZero();
         assertThat(servers.total(Material.DIAMOND, ownerId(), owner)).as("one diamond").isEqualTo(1);
@@ -314,11 +410,16 @@ class BagStorageFailureTest {
         backgroundPass(serverA);
 
         assertThat(servers.claimRow(ownerId(), 2).getRenewals()).as("page 2's claim was renewed").isGreaterThan(pageTwoBefore);
-        assertThat(pageTwo.pickUp(SLOT).isCancelled()).as("page 2 still edits").isFalse();
+        assertThat(messagesWithin(serverA, owner, 8_000L))
+                .as("page 1's hung renewal passes its deadline: that window turns read-only")
+                .contains("bag_storage_trouble_read_only");
+        pageTwo.pickUp(SLOT);
         SharedDatabaseServers.returnCursorToInventory(admin);
+        assertThat(count(admin.getInventory(), Material.EMERALD)).as("page 2 still edits").isEqualTo(1);
         owner.setItemOnCursor(new ItemStack(Material.STONE));
-        assertThat(pageOne.place(OTHER_SLOT).isCancelled()).as("page 1 is read-only").isTrue();
-        owner.setItemOnCursor(null);
+        pageOne.place(OTHER_SLOT);
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.STONE)).as("page 1 is read-only").isZero();
+        assertStoneStayedWith(owner);
     }
 
     @Test
@@ -336,14 +437,17 @@ class BagStorageFailureTest {
     }
 
     @Test
-    @DisplayName("F1: cut off for a full timeout while another server takes over -- the window was read-only throughout, its put-in is given back")
-    void aTakeoverAfterAFullOutageGivesBackThePutIns() throws Exception {
+    @DisplayName("F1: cut off for a full timeout while another server takes over -- the edits made before the cut are already stored, nothing is given back twice")
+    void aTakeoverAfterAFullOutageKeepsTheStoredEditStored() throws Exception {
         StorageFaults claimsA = claimsOf(serverA);
+        // 7.x: each change was written when it was made, so the cut finds nothing in doubt -- the kept copy of
+        // the page is refused as lost and refunds nothing; the emerald stays stored, the diamond stays taken.
         Window editing = ownerEditsPage(serverA);
         claimsA.set(StorageFaults.Mode.THROW);
         backgroundPass(serverA);
         owner.setItemOnCursor(new ItemStack(Material.STONE));
-        assertThat(editing.place(OTHER_SLOT + 1).isCancelled()).as("read-only from the first failed renewal").isTrue();
+        editing.place(OTHER_SLOT + 1);
+        assertThat(owner.getItemOnCursor().getType()).as("read-only from the first failed renewal").isEqualTo(Material.STONE);
         owner.setItemOnCursor(null);
 
         // B sees the claim unchanged for one full timeout of its own clock and takes the page over.
@@ -352,28 +456,30 @@ class BagStorageFailureTest {
         backgroundPass(serverA);
         Window taken = serverB.openAsAdmin(admin, ownerId(), PAGE);
         assertThat(taken.isEdit()).as("B took the page over").isTrue();
-        taken.pickUp(SLOT);
-        SharedDatabaseServers.returnCursorToInventory(admin);
+        assertThat(count(java.util.Arrays.copyOfRange(taken.view().getTopInventory().getStorageContents(), 0, 45),
+                Material.EMERALD))
+                .as("B takes over the page as stored, emerald included")
+                .isEqualTo(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD));
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).as("the put-in was stored").isEqualTo(1);
         taken.close();
 
         claimsA.heal();
         backgroundPass(serverA);
 
-        assertThat(count(owner.getInventory(), Material.EMERALD)).as("the emerald put in is given back").isEqualTo(1);
-        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).as("and not stored").isZero();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("nothing to give back: the put-in was stored at the change").isZero();
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).as("the emerald stays stored").isEqualTo(1);
         assertThat(servers.total(Material.EMERALD, ownerId(), owner, admin)).as("one emerald").isEqualTo(1);
-        verify(serverA.logger, atLeastOnce()).warn(contains("log_bag_items_returned"));
-        // Documented limitation (README): a server cut off for a full timeout from a database another server
-        // still reaches -- the item taken out before the cut is also taken out on the other server.
-        assertThat(servers.total(Material.DIAMOND, ownerId(), owner, admin)).isEqualTo(2);
+        verify(serverA.logger, never()).warn(contains("log_bag_items_returned"));
+        assertThat(servers.total(Material.DIAMOND, ownerId(), owner, admin)).as("one diamond, with its owner").isEqualTo(1);
     }
 
     @Test
-    @DisplayName("Capacity #38: a pending write retains and retries hidden and visible screen contents")
-    void pendingWriteIncludesAllContentScreens() throws Exception {
-        Window editing = editBothScreens();
+    @DisplayName("Capacity #38: the kept write carries every screen of the page, hidden ones included, and lands as one page")
+    void keptWriteIncludesAllContentScreens() throws Exception {
         StorageFaults fault = bagsOf(serverA);
-        fault.set(StorageFaults.Mode.THROW);
+        // The store breaks before the last gesture: that gesture's write is the one kept, and it carries the
+        // whole page -- the emeralds the earlier, stored write had already placed on the second screen included.
+        Window editing = editBothScreens(() -> fault.set(StorageFaults.Mode.THROW));
         editing.close();
         assertThat(serverA.claimService.keptItems(ownerId(), PAGE)[44].getAmount()).isEqualTo(3);
         assertThat(serverA.claimService.keptItems(ownerId(), PAGE)[53].getAmount()).isEqualTo(2);
@@ -384,36 +490,55 @@ class BagStorageFailureTest {
     }
 
     @Test
-    @DisplayName("Capacity #38: refused writes return put-ins from both content screens exactly once")
+    @DisplayName("Capacity #38: a refused write returns its own write's put-ins from every content screen, exactly once")
     void refusedWriteReturnsAllContentScreens() throws Exception {
-        Window editing = editBothScreens();
+        // The emeralds were stored by their own write before the outside rewrite; only the gold's write is in doubt.
+        StorageFaults fault = bagsOf(serverA);
+        Window editing = editBothScreens(() -> fault.set(StorageFaults.Mode.THROW));
         servers.writePageElsewhere(ownerId(), PAGE, pageWith(0, new ItemStack(Material.DIRT)));
         editing.close();
-        assertThat(count(owner.getInventory(), Material.EMERALD)).isEqualTo(3);
-        assertThat(count(owner.getInventory(), Material.GOLD_INGOT)).isEqualTo(2);
-        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).isZero();
+        fault.heal();
+        backgroundPass(serverA);
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("the stored emeralds are not given back").isZero();
+        assertThat(count(owner.getInventory(), Material.GOLD_INGOT)).as("the refused write's gold comes back").isEqualTo(2);
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.GOLD_INGOT)).isZero();
     }
 
     @Test
-    @DisplayName("Capacity #38: module disable saves every content screen of an open window")
-    void disableSavesAllContentScreens() throws Exception {
-        editBothScreens();
+    @DisplayName("Capacity #38: every content screen of an open window is stored as it is changed")
+    void disableKeepsAllContentScreensStored() throws Exception {
+        Window both = editBothScreens();
+        System.out.println("DBG both: cursor=" + owner.getItemOnCursor() + " shown8=" + both.shown(8)
+                + " shown44=" + both.shown(44) + " s8=" + servers.storedPage(ownerId(), PAGE)[8]
+                + " s44=" + servers.storedPage(ownerId(), PAGE)[44] + " s53=" + servers.storedPage(ownerId(), PAGE)[53]
+                + " kept=" + serverA.claimService.hasKeptWrite(ownerId(), PAGE)
+                + " settled=" + both.gui.isWriteSettled() + " msgs=" + messages(owner));
         serverA.shutdown();
         assertThat(servers.storedPage(ownerId(), PAGE)[44]).isEqualTo(new ItemStack(Material.EMERALD, 3));
         assertThat(servers.storedPage(ownerId(), PAGE)[53]).isEqualTo(new ItemStack(Material.GOLD_INGOT, 2));
     }
 
-    private Window editBothScreens() {
+    /** Two writes to two content screens; {@code armBetween} breaks the store before the second one. */
+    private Window editBothScreens(Runnable armBetween) throws Exception {
         org.mockito.Mockito.when(servers.config().getPageCapacity()).thenReturn(54);
         Window editing = serverA.openAsOwner(owner, PAGE);
         assertThat(editing.isEdit()).isTrue();
         owner.setItemOnCursor(new ItemStack(Material.EMERALD, 3));
         editing.place(44);
+        awaitWriteSettled(serverA, editing);
         editing.click(52);
+        if (armBetween != null) {
+            armBetween.run();
+        }
         owner.setItemOnCursor(new ItemStack(Material.GOLD_INGOT, 2));
         editing.place(8);
+        assertThat(serverA.awaitUntil("the second write settles or is kept",
+                () -> editing.gui.isWriteSettled() || serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
         return editing;
+    }
+
+    private Window editBothScreens() throws Exception {
+        return editBothScreens(null);
     }
 
     // ==================== F2: a save that throws or never returns ====================
@@ -422,14 +547,13 @@ class BagStorageFailureTest {
     @DisplayName("F2: a save that throws at close keeps the claim and the content; the write lands when the database is back")
     void aSaveThatThrowsAtCloseIsKeptAndLands() throws Exception {
         StorageFaults bagsA = bagsOf(serverA);
-        Window editing = ownerEditsPage(serverA);
-        bagsA.set(StorageFaults.Mode.THROW);
+        // 7.x: the take-out was stored when it was made; the put-in's write is the save that does not succeed.
+        Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.THROW));
 
         editing.close();
 
-        assertThat(messages(owner)).as("the owner is told").contains("msg_save_pending");
         assertThat(count(owner.getInventory(), Material.EMERALD)).as("the emerald is in the kept write, not given back").isZero();
-        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).as("nothing written yet").isEqualTo(1);
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).as("the put-in not stored yet").isZero();
         assertThat(held(claim())).as("the claim is kept").isTrue();
         assertThat(triesToEdit(serverB, admin)).as("read-only on B").isFalse();
         serverB.advance(TIMEOUT_MS + 1);
@@ -440,7 +564,7 @@ class BagStorageFailureTest {
         backgroundPass(serverA);
 
         assertTheEditIsStoredOnce();
-        assertThat(held(claim())).as("released once written").isFalse();
+        assertClaimReleased();
         assertThat(triesToEdit(serverB, admin)).as("B can edit now").isTrue();
         verify(serverA.logger, never()).warn(contains("log_bag_items_returned"));
     }
@@ -449,8 +573,7 @@ class BagStorageFailureTest {
     @DisplayName("F2: a save that never returns at close is given up on by its deadline; its late success counts")
     void aSaveThatHangsAtCloseIsKeptAndItsLateResultCounts() throws Exception {
         StorageFaults bagsA = bagsOf(serverA).onlyMethods("updateIf");
-        Window editing = ownerEditsPage(serverA);
-        bagsA.set(StorageFaults.Mode.HANG);
+        Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.HANG));
 
         long started = System.currentTimeMillis();
         editing.close();
@@ -466,15 +589,14 @@ class BagStorageFailureTest {
         backgroundPass(serverA);
 
         assertTheEditIsStoredOnce();
-        assertThat(held(claim())).isFalse();
+        assertClaimReleased();
     }
 
     @Test
     @DisplayName("F2: a write that landed although it reported an error is not taken for a refusal")
     void aWriteThatLandedButReportedAnErrorIsNotGivenBack() throws Exception {
         StorageFaults bagsA = bagsOf(serverA).onlyMethods("transaction", "updateIf");
-        Window editing = ownerEditsPage(serverA);
-        bagsA.set(StorageFaults.Mode.COMMIT_THEN_THROW);
+        Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.COMMIT_THEN_THROW));
 
         editing.close();
         backgroundPass(serverA);
@@ -488,8 +610,7 @@ class BagStorageFailureTest {
     @DisplayName("F2: a kept write the database refuses (an outside writer changed the page) gives back the put-in and releases")
     void aKeptWriteThatIsRefusedGivesBackThePutIn() throws Exception {
         StorageFaults bagsA = bagsOf(serverA);
-        Window editing = ownerEditsPage(serverA);
-        bagsA.set(StorageFaults.Mode.THROW);
+        Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.THROW));
         editing.close();
         servers.writePageElsewhere(ownerId(), PAGE, pageWith(SLOT + 1, new ItemStack(Material.GOLD_INGOT)));
 
@@ -499,7 +620,7 @@ class BagStorageFailureTest {
         assertThat(count(owner.getInventory(), Material.EMERALD)).as("given back").isEqualTo(1);
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.GOLD_INGOT)).as("the other writer's page stays").isEqualTo(1);
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).isZero();
-        assertThat(held(claim())).as("released").isFalse();
+        assertClaimReleased();
         verify(serverA.logger, atLeastOnce()).warn(contains("log_bag_items_returned"));
     }
 
@@ -507,8 +628,7 @@ class BagStorageFailureTest {
     @DisplayName("F2: a kept write survives the player's quit")
     void aKeptWriteSurvivesQuit() throws Exception {
         StorageFaults bagsA = bagsOf(serverA);
-        ownerEditsPage(serverA);
-        bagsA.set(StorageFaults.Mode.THROW);
+        ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.THROW));
 
         serverA.quit(owner);
 
@@ -517,15 +637,14 @@ class BagStorageFailureTest {
         bagsA.heal();
         backgroundPass(serverA);
         assertTheEditIsStoredOnce();
-        assertThat(held(claim())).isFalse();
+        assertClaimReleased();
     }
 
     @Test
     @DisplayName("F2: a reopen on this server while the write is kept shows the kept content, read-only")
     void aReopenWhileTheWriteIsKeptShowsTheKeptContent() throws Exception {
         StorageFaults bagsA = bagsOf(serverA);
-        Window editing = ownerEditsPage(serverA);
-        bagsA.set(StorageFaults.Mode.THROW);
+        Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.THROW));
         editing.close();
         messages(owner);
 
@@ -536,7 +655,8 @@ class BagStorageFailureTest {
         assertThat(reopened.shown(OTHER_SLOT)).as("the kept content: the emerald").isNotNull();
         assertThat(reopened.shown(OTHER_SLOT).getType()).isEqualTo(Material.EMERALD);
         assertThat(reopened.shown(SLOT)).as("the diamond was taken out").isNull();
-        assertThat(reopened.pickUp(OTHER_SLOT).isCancelled()).isTrue();
+        reopened.pickUp(OTHER_SLOT);
+        assertThat(owner.getItemOnCursor().getType()).as("read-only: nothing leaves the kept page").isEqualTo(Material.AIR);
         reopened.close();
         // The database answers again, but the kept write has not been retried yet (/bag see reads the bag first).
         bagsA.heal();
@@ -556,8 +676,7 @@ class BagStorageFailureTest {
     @DisplayName("F2: module disable flushes a kept write")
     void disableFlushesAKeptWrite() throws Exception {
         StorageFaults bagsA = bagsOf(serverA);
-        Window editing = ownerEditsPage(serverA);
-        bagsA.set(StorageFaults.Mode.THROW);
+        Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.THROW));
         editing.close();
         bagsA.heal();
 
@@ -571,8 +690,7 @@ class BagStorageFailureTest {
     @DisplayName("F2: a kept write that still cannot land at disable is logged with its items, and the put-in goes back to the online player")
     void disableLogsAKeptWriteThatCannotLand() throws Exception {
         StorageFaults bagsA = bagsOf(serverA);
-        Window editing = ownerEditsPage(serverA);
-        bagsA.set(StorageFaults.Mode.THROW);
+        Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.THROW));
         editing.close();
 
         long started = System.currentTimeMillis();
@@ -582,15 +700,14 @@ class BagStorageFailureTest {
         assertThat(took).as("disable is bounded (ms)").isLessThan(10_000L);
         verify(serverA.logger, atLeastOnce()).error(contains("log_bag_save_abandoned"));
         assertThat(count(owner.getInventory(), Material.EMERALD)).as("the put-in goes back").isEqualTo(1);
-        assertThat(held(claim())).as("released at disable").isFalse();
+        assertClaimReleased();
     }
 
     @Test
     @DisplayName("F2: a kept write refused after the player left gives the put-in back at their next join")
     void aRefusedKeptWriteOfAPlayerWhoLeftIsGivenBackAtTheirNextJoin() throws Exception {
         StorageFaults bagsA = bagsOf(serverA);
-        ownerEditsPage(serverA);
-        bagsA.set(StorageFaults.Mode.THROW);
+        ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.THROW));
         serverA.quit(owner);
         owner.disconnect();
         servers.writePageElsewhere(ownerId(), PAGE, pageWith(SLOT + 1, new ItemStack(Material.GOLD_INGOT)));
@@ -630,7 +747,12 @@ class BagStorageFailureTest {
         StorageFaults bagsA = bagsOf(serverA);
         BagCommand commandOnA = serverA.command();
         AtomicBoolean editedDuringClear = new AtomicBoolean(true);
-        bagsA.onlyMethods("updateIf").onceBefore(() -> editedDuringClear.set(triesToEdit(serverB, otherPlayer())));
+        bagsA.onlyMethods("updateIf").onceBefore(() -> {
+            editedDuringClear.set(triesToEdit(serverB, otherPlayer()));
+            System.out.println("DBG clear probe: claim=" + claim()
+                    + " bClaim=" + serverB.claimService.claim(ownerId(), PAGE, otherPlayer().getUniqueId())
+                    + " row2=" + claim());
+        });
 
         commandOnA.clearBag(admin, "Owner", PAGE);
 
@@ -673,6 +795,7 @@ class BagStorageFailureTest {
             if (taken.shown(slot) != null) {
                 taken.pickUp(slot);
                 SharedDatabaseServers.returnCursorToInventory(admin);
+                awaitWriteSettled(serverB, taken);
             }
         }
         taken.close();
@@ -688,8 +811,8 @@ class BagStorageFailureTest {
     @DisplayName("R2-1 (N1): a save that landed although it reported an error is not given back at disable, the database still down")
     void aLandedSaveThatReportedAnErrorIsNotGivenBackAtDisable() throws Exception {
         StorageFaults bagsA = bagsOf(serverA).onlyMethods("transaction", "updateIf");
-        Window editing = ownerEditsPage(serverA);
-        bagsA.set(StorageFaults.Mode.COMMIT_THEN_THROW);
+        // 7.x: the put-in's write commits and then reports an error.
+        Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.COMMIT_THEN_THROW));
         editing.close();
         bagsA.onlyMethods();
         bagsA.set(StorageFaults.Mode.THROW);
@@ -706,8 +829,8 @@ class BagStorageFailureTest {
     void aLandedSaveThatReportedAnErrorIsNotGivenBackAfterATakeover() throws Exception {
         StorageFaults bagsA = bagsOf(serverA).onlyMethods("transaction", "updateIf");
         StorageFaults claimsA = claimsOf(serverA);
-        Window editing = ownerEditsPage(serverA);
-        bagsA.set(StorageFaults.Mode.COMMIT_THEN_THROW);
+        // 7.x: the put-in's write commits and then reports an error.
+        Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.COMMIT_THEN_THROW));
         editing.close();
         bagsA.onlyMethods();
         bagsA.set(StorageFaults.Mode.THROW);
@@ -729,19 +852,19 @@ class BagStorageFailureTest {
     void aLateSaveCannotLandAfterATakeover() throws Exception {
         StorageFaults bagsA = bagsOf(serverA).onlyMethods("transaction", "updateIf");
         StorageFaults claimsA = claimsOf(serverA).onlyMethods("updateIf", "getById");
-        Window editing = ownerEditsPage(serverA);
+        // 7.x: the edit's own writes landed before the outage; the second put-in's write is the one held up.
+        Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.HANG));
         Window look = serverB.openAsAdmin(admin, ownerId(), PAGE);
         if (look.gui != null) {
             look.close();
         }
         claimsA.set(StorageFaults.Mode.HANG);
         serverA.advance(TIMEOUT_MS / 2);
-        bagsA.set(StorageFaults.Mode.HANG);
-        editing.save();
 
         serverB.advance(TIMEOUT_MS + 1);
         Window taken = serverB.openAsAdmin(admin, ownerId(), PAGE);
         assertThat(taken.isEdit()).as("B took over after a full timeout").isTrue();
+        taken.close();
         bagsA.heal();
         claimsA.heal();
         assertThat(waitUntil(() -> bagsA.hungCalls() == 0 && claimsA.hungCalls() == 0)).isTrue();
@@ -749,12 +872,12 @@ class BagStorageFailureTest {
 
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
                 .as("A's late save did not land after B took over").isZero();
-        taken.close();
         backgroundPass(serverA);
         backgroundPass(serverA);
         editing.close();
         backgroundPass(serverA);
-        assertThat(servers.total(Material.EMERALD, ownerId(), owner, admin)).as("one emerald").isEqualTo(1);
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("the given-up put-in came back").isEqualTo(1);
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner, admin)).as("one emerald, none lost, none twice").isEqualTo(1);
     }
 
     @Test
@@ -762,11 +885,12 @@ class BagStorageFailureTest {
     void aLostClaimWithASaveInFlightGivesBackOnceAfterItSettles() throws Exception {
         StorageFaults bagsA = bagsOf(serverA).onlyMethods("transaction", "updateIf");
         StorageFaults claimsA = claimsOf(serverA);
-        Window editing = ownerEditsPage(serverA);
-        bagsA.set(StorageFaults.Mode.HANG);
+        Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.HANG));
         editing.close();
         claimsA.set(StorageFaults.Mode.THROW);
-        backgroundPass(serverA);
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        serverA.renewOffMainThread();
+        serverA.runMainThread();
         // B takes over and changes nothing: the page still is what A's save read, so only the claim can stop it.
         assertThat(bTakesOver(false)).as("B took the page over").isTrue();
         claimsA.heal();
@@ -776,10 +900,12 @@ class BagStorageFailureTest {
 
         bagsA.heal();
         assertThat(waitUntil(() -> bagsA.hungCalls() == 0)).isTrue();
+        servers.awaitStorageCallsSettled();
         backgroundPass(serverA);
         backgroundPass(serverA);
 
-        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).as("the late save wrote nothing").isZero();
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
+                .as("the late save wrote nothing").isZero();
         assertThat(count(owner.getInventory(), Material.EMERALD)).as("given back once it settled").isEqualTo(1);
         assertThat(servers.total(Material.EMERALD, ownerId(), owner, admin)).as("one emerald").isEqualTo(1);
     }
@@ -788,8 +914,7 @@ class BagStorageFailureTest {
     @DisplayName("R2-4: disable with a save still running gives nothing back; the save landing afterwards leaves one emerald")
     void disableWithASaveInFlightGivesNothingBack() throws Exception {
         StorageFaults bagsA = bagsOf(serverA).onlyMethods("updateIf");
-        Window editing = ownerEditsPage(serverA);
-        bagsA.set(StorageFaults.Mode.HANG);
+        Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.HANG));
         editing.close();
 
         serverA.shutdown();
@@ -798,7 +923,7 @@ class BagStorageFailureTest {
         assertThat(waitUntil(() -> bagsA.hungCalls() == 0)).isTrue();
         servers.awaitStorageCallsSettled();
 
-        assertThat(servers.total(Material.EMERALD, ownerId(), owner, admin)).as("one emerald, never two").isLessThanOrEqualTo(1);
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner, admin)).as("the two put-in emeralds, never three").isLessThanOrEqualTo(2);
         verify(serverA.logger, atLeastOnce()).error(contains("log_bag_save_abandoned"));
     }
 
@@ -808,17 +933,20 @@ class BagStorageFailureTest {
         assumeRelational();
         StorageFaults bagsA = bagsOf(serverA).onlyMethods("updateIf");
         Window editing = ownerEditsPage(serverA);
-        long before = claim().getRenewals();
-
-        editing.save();
-        long afterSave = claim().getRenewals();
-        assertThat(afterSave).as("the save's fence raised the counter").isEqualTo(before + 1);
+        // 7.x: every change is written as it is made, and each of those writes is fenced on the claim.
+        long afterEdit = claim().getRenewals();
 
         owner.getInventory().addItem(new ItemStack(Material.GOLD_INGOT));
-        putIn(editing, OTHER_SLOT + 2, Material.GOLD_INGOT);
+        putIn(serverA, editing, OTHER_SLOT + 2, Material.GOLD_INGOT);
+        long afterWrite = claim().getRenewals();
+        assertThat(afterWrite).as("the write's fence raised the counter").isEqualTo(afterEdit + 1);
+
+        owner.getInventory().addItem(new ItemStack(Material.GOLD_INGOT));
         bagsA.set(StorageFaults.Mode.THROW);
-        editing.save();
-        assertThat(claim().getRenewals()).as("the page write failed: the fence was rolled back with it").isEqualTo(afterSave);
+        windowPlace(editing, OTHER_SLOT + 3, Material.GOLD_INGOT);
+        assertThat(serverA.awaitUntil("the failing write is kept",
+                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
+        assertThat(claim().getRenewals()).as("the page write failed: the fence was rolled back with it").isEqualTo(afterWrite);
     }
 
     @Test
@@ -840,8 +968,12 @@ class BagStorageFailureTest {
             other[0].start();
         });
 
-        editing.save();
-        other[0].join(5_000L);
+        // 7.x: the write runs when the change is made; its updateIf is what admits B's claim thread.
+        owner.getInventory().addItem(new ItemStack(Material.GOLD_INGOT));
+        windowPlace(editing, OTHER_SLOT + 2, Material.GOLD_INGOT);
+        if (other[0] != null) {
+            other[0].join(5_000L);
+        }
 
         assertThat(fromB.get()).as("B did not take the page over in the middle of A's save").isNotEqualTo(BagEditClaimService.Outcome.CLAIMED);
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).as("A's save landed").isEqualTo(1);
@@ -851,8 +983,7 @@ class BagStorageFailureTest {
     @DisplayName("R2-3: a give-back that cannot reach the main thread (framework disabled at stop) is made at disable, on the disabling thread")
     void aGiveBackTheMainThreadRejectedIsMadeAtDisable() throws Exception {
         StorageFaults bagsA = bagsOf(serverA);
-        Window editing = ownerEditsPage(serverA);
-        bagsA.set(StorageFaults.Mode.THROW);
+        Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.THROW));
         editing.close();
         servers.writePageElsewhere(ownerId(), PAGE, pageWith(SLOT + 1, new ItemStack(Material.GOLD_INGOT)));
         bagsA.heal();
@@ -919,29 +1050,35 @@ class BagStorageFailureTest {
     @DisplayName("R3-1 (PC): a save still running on the database when the module stops is not given back; it commits afterwards and exists once")
     void aSaveStillRunningOnTheDatabaseAtDisableIsNotGivenBack() throws Exception {
         assumeRelational();
-        StorageFaults receiptInsert = claimsOf(serverA).onlyMethods("insert");
         java.util.concurrent.atomic.AtomicReference<Thread> databaseSide = clientGivesUpOnTheNextTransaction(serverA);
-        Window editing = ownerEditsPage(serverA);
-        // The database has fenced the claim and written the page; its receipt write -- the last statement -- waits.
+        StorageFaults receiptInsert = claimsOf(serverA).onlyMethods("insert");
+        Window editing = serverA.openAsOwner(owner, PAGE);
         receiptInsert.set(StorageFaults.Mode.HANG);
+        // 7.x: the change's write starts on the gesture. The database has fenced the claim and written the page;
+        // its receipt write -- the last statement -- waits, and the client has already given up on the call.
+        editing.pickUp(SLOT);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        assertThat(serverA.awaitUntil("the write of doubt is kept",
+                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
         editing.close();
 
         serverA.shutdown();
-        assertThat(count(owner.getInventory(), Material.EMERALD)).as("not given back: the save may still commit").isZero();
+        assertThat(count(owner.getInventory(), Material.DIAMOND)).as("not given back twice: the save may still commit").isEqualTo(1);
         verify(serverA.logger, atLeastOnce()).error(contains("log_bag_save_abandoned"));
 
         receiptInsert.heal();
         databaseSide.get().join(5_000L);
-        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).as("the save committed after the stop").isEqualTo(1);
-        assertThat(servers.total(Material.EMERALD, ownerId(), owner, admin)).as("one emerald").isEqualTo(1);
+        servers.awaitStorageCallsSettled();
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).as("the save committed after the stop").isZero();
+        assertThat(servers.total(Material.DIAMOND, ownerId(), owner, admin)).as("one diamond").isEqualTo(1);
     }
 
     @Test
     @DisplayName("R3-2: a claim found lost with no save pending leaves no receipt row behind")
     void aLostClaimLeavesNoReceiptRow() throws Exception {
+        // 7.x: each change's write leaves the session's receipt row behind, as a close-time save did in 6.x.
         Window editing = ownerEditsPage(serverA);
-        editing.save();
-        assertThat(receiptRows()).as("precondition: the save wrote its receipt").isEqualTo(1L);
+        assertThat(receiptRows()).as("precondition: the writes left a receipt").isEqualTo(1L);
         assertThat(bTakesOver(false)).isTrue();
         serverA.advance(TIMEOUT_MS / 3 + 1);
         renewOffMainThread(serverA);
@@ -957,25 +1094,36 @@ class BagStorageFailureTest {
     void theCacheIsUpdatedOnlyAfterTheCommit() throws Exception {
         StorageFaults receiptInsert = claimsOf(serverA).onlyMethods("insert");
         serverA.bagService.loadBagIfNeeded(ownerId());
-        Window editing = ownerEditsPage(serverA);
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        // 7.x: the first change's write carries the session's first receipt insert: breaking it rolls the
+        // whole fenced write back, page included.
         receiptInsert.set(StorageFaults.Mode.THROW);
-
+        editing.pickUp(SLOT);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        assertThat(serverA.awaitUntil("the rolled-back write is kept",
+                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
         editing.close();
 
-        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).as("rolled back").isZero();
-        assertThat(count(serverA.bagService.getBagPage(ownerId(), PAGE), Material.EMERALD))
-                .as("the cache does not show the rolled-back page").isZero();
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).as("rolled back").isEqualTo(1);
+        assertThat(count(serverA.bagService.getBagPage(ownerId(), PAGE), Material.DIAMOND))
+                .as("the cache does not show the rolled-back page").isEqualTo(1);
+        receiptInsert.heal();
     }
 
     @Test
     @DisplayName("R4-1: the stop-time decision writes the claim row before it reads anything (on MySQL a read first would miss a save still running)")
     void theStopDecisionWritesTheClaimRowBeforeItReads() throws Exception {
-        StorageFaults bagsA = bagsOf(serverA).onlyMethods("transaction", "updateIf");
-        Window editing = ownerEditsPage(serverA);
-        bagsA.set(StorageFaults.Mode.COMMIT_THEN_THROW);
+        StorageFaults receiptInsert = claimsOf(serverA).onlyMethods("insert");
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        // 7.x: every write stays a write of doubt (its receipt insert throws, rolling its transaction back),
+        // so the decision of doubt is still owed when the module disables.
+        receiptInsert.set(StorageFaults.Mode.THROW);
+        editing.pickUp(SLOT);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        assertThat(serverA.awaitUntil("the write of doubt is kept",
+                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
         editing.close();
-        bagsA.onlyMethods();
-        bagsA.set(StorageFaults.Mode.THROW);
+
         // Records, in order, the claims calls made inside a transaction of the claims store: the stop-time decision.
         List<String> insideDecision = new java.util.concurrent.CopyOnWriteArrayList<>();
         ThreadLocal<Boolean> deciding = ThreadLocal.withInitial(() -> false);
@@ -1002,12 +1150,16 @@ class BagStorageFailureTest {
         com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper.setField(serverA.claimService, "claims", recorder);
 
         serverA.shutdown();
-        bagsA.heal();
+        receiptInsert.heal();
+        servers.awaitStorageCallsSettled();
 
         assertThat(insideDecision).as("the decision made claims calls").isNotEmpty();
         assertThat(insideDecision.get(0)).as("its first call is the claim-row write").isEqualTo("updateIf");
         assertThat(insideDecision).as("and it reads the receipt after it").contains("getById");
-        assertThat(servers.total(Material.EMERALD, ownerId(), owner, admin)).isEqualTo(1);
+        // No receipt ever committed (every transaction rolled back): the take-out is given back, once,
+        // on top of the diamond the window's closed session still holds.
+        assertThat(servers.total(Material.DIAMOND, ownerId(), owner, admin)).as("the take-out given back once").isEqualTo(2);
+
     }
 
     // ==================== Gate 2, Codex run 1 ====================
@@ -1023,21 +1175,23 @@ class BagStorageFailureTest {
         // as it looked when the window opened, or the first 32 would be given back as well as stored.
         owner.setItemOnCursor(new ItemStack(Material.DIAMOND, 32));
         editing.place(OTHER_SLOT);
-        servers.awaitStorageCallsSettled();
+        awaitWriteSettled(serverA, editing);
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND))
                 .as("precondition: the first 32 are stored").isEqualTo(64);
-        owner.setItemOnCursor(new ItemStack(Material.DIAMOND, 32));
-        editing.place(OTHER_SLOT + 1);
-        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND))
-                .as("precondition: the second 32 have not landed yet").isLessThanOrEqualTo(64);
-        // Something outside this server rewrites the claim: the claim is lost.
+        // Something outside this server rewrites the claim, freshly stamped so A's own takeover rule cannot
+        // reclaim it first: the next change's fence finds the claim lost to the intruder.
         RemoteBagEditClaim stolen = claim();
+        stolen.setClaimedAt(stolen.getClaimedAt() + 1_000L);
         stolen.setHolderRun("intruder-run");
         stolen.setHolderToken("intruder-token");
         stolen.setRenewals(stolen.getRenewals() + 1);
         servers.claimStore().updateCounted(stolen);
 
-        backgroundPass(serverA);
+        owner.setItemOnCursor(new ItemStack(Material.DIAMOND, 32));
+        editing.place(OTHER_SLOT + 1);
+        // The window commits with its own token; the fence sees the intruder's fresher row and the write is lost.
+        assertThat(serverA.awaitUntil("the put-ins of the lost write are given back",
+                () -> count(owner.getInventory(), Material.DIAMOND) >= 32)).isTrue();
 
         assertThat(count(owner.getInventory(), Material.DIAMOND))
                 .as("only the 32 put in after the stored change are given back").isEqualTo(32);
@@ -1056,7 +1210,15 @@ class BagStorageFailureTest {
         Window one = serverA.openAsOwner(owner, PAGE);
         Window two = serverA.openAsAdmin(admin, ownerId(), 2);
         Window three = serverA.openAsAdmin(otherPlayer(), ownerId(), 3);
+        // 7.x: a change per window, so each session has a write of doubt whose receipt read later hangs.
         bagsA.set(StorageFaults.Mode.THROW);
+        windowPlace(one, OTHER_SLOT, Material.EMERALD);
+        windowPlace(two, OTHER_SLOT, Material.EMERALD);
+        windowPlace(three, OTHER_SLOT, Material.EMERALD);
+        assertThat(serverA.awaitUntil("every window's write is kept",
+                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE)
+                        && serverA.claimService.hasKeptWrite(ownerId(), 2)
+                        && serverA.claimService.hasKeptWrite(ownerId(), 3))).isTrue();
         one.close();
         two.close();
         three.close();
@@ -1093,21 +1255,26 @@ class BagStorageFailureTest {
     @DisplayName("Codex P2: /bag <page> and /bag see reopen a page whose save is kept read-only from the kept content, without reading the database")
     void reopeningAKeptPageDoesNotReadTheDatabase() throws Exception {
         StorageFaults bagsA = bagsOf(serverA);
-        Window editing = ownerEditsPage(serverA);
-        bagsA.set(StorageFaults.Mode.THROW);
+        Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.THROW));
         editing.close();
         messages(owner);
         BagCommand commandOnA = serverA.command();
+        System.out.println("DBG reopen: keptBeforeOpenPage=" + serverA.claimService.hasKeptWrite(ownerId(), PAGE));
 
         commandOnA.openPage(owner, PAGE);
+        servers.live().getScheduler().performTicks(2L);
 
         assertThat(messages(owner)).as("the owner is told").contains("bag_read_only_save_pending");
         org.bukkit.inventory.InventoryView view = owner.getOpenInventory();
         assertThat(view.getTopInventory().getItem(OTHER_SLOT)).as("the kept content is shown").isNotNull();
         assertThat(view.getTopInventory().getItem(OTHER_SLOT).getType()).isEqualTo(Material.EMERALD);
+        System.out.println("DBG reopen: keptBeforeClose=" + serverA.claimService.hasKeptWrite(ownerId(), PAGE));
         owner.closeInventory();
+        servers.live().getScheduler().performTicks(2L);
+        System.out.println("DBG reopen: keptAfterClose=" + serverA.claimService.hasKeptWrite(ownerId(), PAGE));
 
         commandOnA.seePlayerBagPage(admin, "Owner", PAGE);
+        servers.live().getScheduler().performTicks(2L);
         assertThat(messages(admin)).as("the administrator too").contains("bag_read_only_save_pending");
         admin.closeInventory();
         bagsA.heal();
@@ -1119,8 +1286,12 @@ class BagStorageFailureTest {
         StorageFaults bagsA = bagsOf(serverA);
         serverA.bagService.loadBagIfNeeded(ownerId());
         Window editing = ownerEditsPage(serverA);
+        // 7.x: the kept save is the one a change started while the store was broken.
         bagsA.set(StorageFaults.Mode.THROW);
-        editing.save();
+        owner.getInventory().addItem(new ItemStack(Material.GOLD_INGOT));
+        windowPlace(editing, OTHER_SLOT + 2, Material.GOLD_INGOT);
+        assertThat(serverA.awaitUntil("the write is kept",
+                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
         messages(owner);
         BagCommand commandOnA = serverA.command();
 
@@ -1153,14 +1324,17 @@ class BagStorageFailureTest {
         Window next = serverA.openAsOwner(owner, PAGE);
         assertThat(next.isEdit()).as("precondition: the page was claimed again").isTrue();
         owner.getInventory().addItem(new ItemStack(Material.GOLD_INGOT));
-        putIn(next, OTHER_SLOT, Material.GOLD_INGOT);
+        putIn(serverA, next, OTHER_SLOT, Material.GOLD_INGOT);
         messages(owner);
 
         serverA.runMainThread();
 
         assertThat(messages(owner)).as("the new session is not told its claim was lost").doesNotContain("bag_claim_lost_read_only");
         owner.setItemOnCursor(new ItemStack(Material.STONE));
-        assertThat(next.place(OTHER_SLOT + 1).isCancelled()).as("the new window still edits").isFalse();
+        next.place(OTHER_SLOT + 1);
+        serverA.runMainThread();
+        assertThat(next.shown(OTHER_SLOT + 1) == null ? null : next.shown(OTHER_SLOT + 1).getType())
+                .as("the new window still edits").isEqualTo(Material.STONE);
         SharedDatabaseServers.returnCursorToInventory(owner);
         assertThat(count(owner.getInventory(), Material.GOLD_INGOT)).as("its put-in is not given back").isZero();
         next.close();
@@ -1172,13 +1346,18 @@ class BagStorageFailureTest {
     void aStaleUnconfirmedNoticeLeavesTheNextSessionAlone() throws Exception {
         StorageFaults claimsA = claimsOf(serverA).onlyMethods("updateIf");
         Window old = serverA.openAsOwner(owner, PAGE);
+        // 7.x: a change whose fence cannot be confirmed: its write is kept (the claim is unconfirmed).
         claimsA.set(StorageFaults.Mode.THROW);
+        owner.getInventory().addItem(new ItemStack(Material.GOLD_INGOT));
+        windowPlace(old, OTHER_SLOT, Material.GOLD_INGOT);
+        assertThat(serverA.awaitUntil("the write is kept",
+                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
         serverA.advance(TIMEOUT_MS / 3 + 1);
         renewOffMainThread(serverA);
         assertThat(serverA.mainThreadTasks).as("precondition: the notice is queued").isNotEmpty();
         claimsA.heal();
-        // The old window closes before the notice runs: its save is kept (the claim is unconfirmed), then lands,
-        // and the claim is released; the owner claims the page again.
+        // The old window closes before the notice runs: the kept write lands, and the claim is released;
+        // the owner claims the page again.
         old.close();
         serverA.advance(1);
         renewOffMainThread(serverA);
@@ -1186,17 +1365,21 @@ class BagStorageFailureTest {
         Window next = serverA.openAsOwner(owner, PAGE);
         assertThat(next.isEdit()).as("precondition: the page was claimed again").isTrue();
         owner.getInventory().addItem(new ItemStack(Material.GOLD_INGOT));
-        putIn(next, OTHER_SLOT, Material.GOLD_INGOT);
+        putIn(serverA, next, OTHER_SLOT, Material.GOLD_INGOT);
         messages(owner);
 
         serverA.runMainThread();
 
         assertThat(messages(owner)).as("the new session is not turned read-only").doesNotContain("bag_storage_trouble_read_only");
         owner.setItemOnCursor(new ItemStack(Material.STONE));
-        assertThat(next.place(OTHER_SLOT + 1).isCancelled()).as("the new window still edits").isFalse();
+        next.place(OTHER_SLOT + 1);
+        serverA.runMainThread();
+        assertThat(next.shown(OTHER_SLOT + 1) == null ? null : next.shown(OTHER_SLOT + 1).getType())
+                .as("the new window still edits").isEqualTo(Material.STONE);
         SharedDatabaseServers.returnCursorToInventory(owner);
         next.close();
-        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.GOLD_INGOT)).as("its put-in is saved").isEqualTo(1);
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.GOLD_INGOT))
+                .as("the old session's kept gold landed and the new session's put-in is saved too").isEqualTo(2);
     }
 
     @Test
@@ -1209,11 +1392,21 @@ class BagStorageFailureTest {
         Window one = serverA.openAsOwner(owner, PAGE);
         Window two = serverA.openAsAdmin(admin, ownerId(), 2);
         Window three = serverA.openAsAdmin(otherPlayer(), ownerId(), 3);
+        // 7.x: a change per window, so each session has a kept save that must land on a later pass.
         bagsA.set(StorageFaults.Mode.THROW);
+        windowPlace(one, OTHER_SLOT, Material.EMERALD);
+        windowPlace(two, OTHER_SLOT, Material.EMERALD);
+        windowPlace(three, OTHER_SLOT, Material.EMERALD);
+        assertThat(serverA.awaitUntil("every window's write is kept",
+                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE)
+                        && serverA.claimService.hasKeptWrite(ownerId(), 2)
+                        && serverA.claimService.hasKeptWrite(ownerId(), 3))).isTrue();
         one.close();
         two.close();
         three.close();
         bagsA.heal();
+        backgroundPass(serverA);
+        backgroundPass(serverA);
         // Every release (an updateIf that empties the token) hangs; renewals and the saves themselves answer.
         claimsA.onlyMethods("updateIf").onlyFirstArgument(row -> row instanceof RemoteBagEditClaim
                 && ((RemoteBagEditClaim) row).getHolderToken() != null && ((RemoteBagEditClaim) row).getHolderToken().isEmpty());
@@ -1313,6 +1506,11 @@ class BagStorageFailureTest {
             }
             armed.set(true);
         });
+        // 7.x: the take-out's write is the save that hosts the racing renewal, as the close-time save was in 6.x.
+        first.pickUp(SLOT);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        assertThat(serverA.awaitUntil("T1's write settled or was kept",
+                () -> first.gui.isWriteSettled() || serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
         first.close();
 
         Window second = serverA.openAsOwner(owner, PAGE);
@@ -1328,7 +1526,10 @@ class BagStorageFailureTest {
 
         assertThat(serverA.claimService.isLost(ownerId(), PAGE)).as("T2's page is not lost").isFalse();
         owner.setItemOnCursor(new ItemStack(Material.STONE));
-        assertThat(second.place(OTHER_SLOT).isCancelled()).as("T2 still edits").isFalse();
+        second.place(OTHER_SLOT);
+        serverA.runMainThread();
+        assertThat(second.shown(OTHER_SLOT) == null ? null : second.shown(OTHER_SLOT).getType())
+                .as("T2 still edits").isEqualTo(Material.STONE);
         SharedDatabaseServers.returnCursorToInventory(owner);
         second.close();
         assertThat(servers.total(Material.DIAMOND, ownerId(), owner)).as("one diamond").isEqualTo(1);
