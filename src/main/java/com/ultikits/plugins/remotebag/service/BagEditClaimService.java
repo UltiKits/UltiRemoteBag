@@ -1847,6 +1847,35 @@ public class BagEditClaimService {
     }
 
     /**
+     * Items the UI framework reported as undelivered when it handed back what a page's container had been given
+     * (main thread): its give-back runs on a later tick than the close, by which time the player may already have
+     * left, and the framework then delivers nothing. These items are owed to that player and given at their next
+     * join, exactly as the put-ins of a refused kept write are; left unhandled they are neither in the page nor
+     * with the player (UltiKits/UltiRemoteBag#54).
+     *
+     * @param holderUuid the player the items belong to
+     * @param ownerUuid  the owner of the bag the items were being put into
+     * @param page       that page number
+     * @param items      what the framework could not deliver
+     */
+    public void oweUndelivered(UUID holderUuid, UUID ownerUuid, int page, List<ItemStack> items) {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        List<ItemStack> copies = new ArrayList<>(items.size());
+        for (ItemStack item : items) {
+            if (item != null) {
+                copies.add(item.clone());
+            }
+        }
+        if (copies.isEmpty()) {
+            return;
+        }
+        returns.add(new Return(holderUuid, ownerUuid, page, copies));
+        onMainThread(this::drainReturns);
+    }
+
+    /**
      * Gives a joining player the items a refused kept write owes them (main thread).
      *
      * @param player the player who joined

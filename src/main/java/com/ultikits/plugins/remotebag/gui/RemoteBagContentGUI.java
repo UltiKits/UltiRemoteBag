@@ -294,11 +294,7 @@ public final class RemoteBagContentGUI {
                 .policy(this::decide)
                 .store(this::writePage)
                 .commitTimeout(commitTimeout)
-                .undelivered((player, items) -> plugin.getLogger().warn(
-                        "UltiRemoteBag: the UI framework reported " + ItemReturns.describe(items) + " of bag page "
-                                + pageNum + " of " + ownerUuid + " as undelivered. This module never asks the "
-                                + "framework to return items to a player, so it has nowhere to put these: they are "
-                                + "neither in the page nor with the player"))
+                .undelivered(this::oweUndelivered)
                 .onChange(this::pageChanged)
                 .build();
     }
@@ -309,6 +305,29 @@ public final class RemoteBagContentGUI {
                 .baseline(contentsAsList(contents)).build());
         copy.setReadOnly(true);
         return copy;
+    }
+
+    /**
+     * Items the framework reported as undelivered when it handed back what this page's container had been given:
+     * 7.x returns those items on a later tick than the close, and by then the player may have quit, in which case
+     * the framework delivers nothing. They are owed to that player and given at their next join (through the claim
+     * service, the same route a refused write's put-ins take); with no claim service running there is nowhere to
+     * hold them, and the loss is logged.
+     *
+     * @param player the player the items belong to
+     * @param items  what the framework could not deliver
+     */
+    private void oweUndelivered(java.util.UUID player, java.util.List<ItemStack> items) {
+        BagEditClaimService claims = lockService.getClaimService();
+        if (claims == null) {
+            plugin.getLogger().warn("UltiRemoteBag: " + ItemReturns.describe(items) + " of bag page " + pageNum
+                    + " of " + ownerUuid + " could not be delivered and no claim service is running to hold them:"
+                    + " they are neither in the page nor with the player");
+            return;
+        }
+        plugin.getLogger().warn(bagText.log("log_bag_items_owed", String.valueOf(player), String.valueOf(ownerUuid),
+                String.valueOf(pageNum), ItemReturns.describe(items)));
+        claims.oweUndelivered(player, ownerUuid, pageNum, items);
     }
 
     // ==================== The page's write ====================
