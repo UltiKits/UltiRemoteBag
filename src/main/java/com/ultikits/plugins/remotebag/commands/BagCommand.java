@@ -12,6 +12,8 @@ import com.ultikits.plugins.remotebag.util.SoundUtil;
 import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
 import com.ultikits.ultitools.abstracts.command.BaseCommandExecutor;
 import com.ultikits.ultitools.annotations.command.*;
+import com.ultikits.ultitools.scheduling.Scheduler;
+import com.ultikits.ultitools.ui.UiService;
 
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
@@ -50,6 +52,14 @@ public class BagCommand extends BaseCommandExecutor {
     @com.ultikits.ultitools.annotations.Autowired
     private BagText bagText;
 
+    /** The framework's UI service, owned by this module: what every bag window is shown and closed through. */
+    @com.ultikits.ultitools.annotations.Autowired
+    private UiService ui;
+
+    /** The framework's scheduler, owned by this module: what a page window orders its write answers onto. */
+    @com.ultikits.ultitools.annotations.Autowired
+    private Scheduler scheduler;
+
     public BagCommand(UltiToolsPlugin plugin, RemoteBagService bagService, BagLockService lockService, RemoteBagConfig config) {
         this.plugin = plugin;
         this.bagService = bagService;
@@ -64,10 +74,10 @@ public class BagCommand extends BaseCommandExecutor {
      */
     @CmdMapping(format = "")
     public void openMainPage(@CmdSender Player player) {
-        if (RemoteBagContentGUI.refuseUnsavedNavigation(player)) {
-            return;
-        }
-        new RemoteBagMainGUI(player, plugin, bagService, lockService, config).open();
+        // 7.x writes every change as it is made, so an open page has nothing unsaved that this command must
+        // refuse navigation for (require_manual_save is gone); it does have to give up its lock first.
+        RemoteBagContentGUI.closeOpenWindow(player);
+        new RemoteBagMainGUI(player, plugin, bagService, lockService, config, ui, scheduler, bagText).open();
     }
     
     /**
@@ -75,9 +85,6 @@ public class BagCommand extends BaseCommandExecutor {
      */
     @CmdMapping(format = "<page>")
     public void openPage(@CmdSender Player player, @CmdParam("page") int page) {
-        if (RemoteBagContentGUI.refuseUnsavedNavigation(player)) {
-            return;
-        }
         int maxPages = bagService.getPlayerMaxPages(player);
         
         if (page < 1 || page > maxPages) {
@@ -101,26 +108,27 @@ public class BagCommand extends BaseCommandExecutor {
             return;
         }
         
-        // Close whatever the sender has open BEFORE the lock is decided. If it is this same page in
-        // edit mode, its onClose saves it and releases the lock now; opening the new page would
-        // otherwise fire the GUI library's fake close for the old page AFTER ownerOpen had answered
-        // "own lock, keep editing", releasing the lock under the new page and letting a second
-        // player edit the same stored page (UltiKits/UltiRemoteBag#41). The main GUI's page buttons
-        // and the content page's Refresh button already close first.
+        // Close whatever the sender has open BEFORE the lock is decided. If it is this same page in edit mode,
+        // settling it now writes the page and releases the lock; letting the framework close the old session
+        // when the new window opens would do it AFTER ownerOpen had answered "own lock, keep editing", releasing
+        // the lock under the new page and letting a second player edit the same stored page
+        // (UltiKits/UltiRemoteBag#41). The main GUI's page buttons and the content page's Refresh button
+        // already close first.
         player.closeInventory();
+        RemoteBagContentGUI.closeOpenWindow(player);
 
         // 尝试打开
         BagOpenResult result = lockService.ownerOpen(player.getUniqueId(), page, player);
         if (result.isSuccess()) {
             if (result.isReadOnlyMode()) {
                 // Being edited on another server (UltiKits/UltiRemoteBag#54): say why it is read-only.
-                result.renderMessage(plugin).sendTo(bagText, player);
+                result.sendTo(bagText, player);
             }
-            new RemoteBagContentGUI(player, plugin, player.getUniqueId(), page,
-                    bagService, lockService, config, result.getAccessMode()).open();
+            new RemoteBagContentGUI(player, plugin, player.getUniqueId(), page, bagService, lockService, config,
+                    result.getAccessMode(), ui, scheduler, bagText).open();
         } else {
             SoundUtil.playErrorSound(player, config);
-            result.renderMessage(plugin).sendTo(bagText, player);
+            result.sendTo(bagText, player);
         }
     }
     
@@ -140,6 +148,8 @@ public class BagCommand extends BaseCommandExecutor {
      */
     @CmdMapping(format = "save")
     public void saveBag(@CmdSender Player player) {
+        // 7.x writes every change the moment it is made, so this command has no page copy to flush: it waits
+        // for the write of the page the sender is looking at, which is the save they mean.
         RemoteBagContentGUI.FlushOutcome flushed = RemoteBagContentGUI.flushOpenEditPage(player);
         if (flushed == RemoteBagContentGUI.FlushOutcome.NOT_WRITTEN) {
             // The page has already told the sender why it would not write. Reporting a save here
@@ -218,8 +228,9 @@ public class BagCommand extends BaseCommandExecutor {
             return false;
         }
         viewer.closeInventory();
-        BagOpenResult.readOnlySavePending().renderMessage(plugin).sendTo(bagText, viewer);
-        new RemoteBagContentGUI(viewer, plugin, ownerUuid, page, bagService, lockService, config, AccessMode.READ_ONLY).open();
+        BagOpenResult.readOnlySavePending().sendTo(bagText, viewer);
+        new RemoteBagContentGUI(viewer, plugin, ownerUuid, page, bagService, lockService, config,
+                AccessMode.READ_ONLY, ui, scheduler, bagText).open();
         return true;
     }
 
@@ -255,9 +266,6 @@ public class BagCommand extends BaseCommandExecutor {
      * 管理员打开背包页
      */
     private void openAdminBagPage(Player admin, UUID ownerUuid, int page, String ownerName) {
-        if (RemoteBagContentGUI.refuseUnsavedNavigation(admin)) {
-            return;
-        }
         if (openKeptReadOnly(admin, ownerUuid, page)) {
             return;
         }
@@ -276,6 +284,7 @@ public class BagCommand extends BaseCommandExecutor {
         // page they hold in edit mode must not have the old page's close release the lock under the
         // new one (UltiKits/UltiRemoteBag#41).
         admin.closeInventory();
+        RemoteBagContentGUI.closeOpenWindow(admin);
 
         // 尝试以管理员身份打开
         BagOpenResult result = lockService.adminOpen(ownerUuid, page, admin);
@@ -283,7 +292,7 @@ public class BagCommand extends BaseCommandExecutor {
         if (result.isSuccess()) {
             AccessMode mode = result.getAccessMode();
             if (mode == AccessMode.READ_ONLY) {
-                result.renderMessage(plugin).sendTo(bagText, admin);
+                result.sendTo(bagText, admin);
                 // Say WHY it is read-only when the reason is presence rather than a recent lock.
                 // A lock is no longer reclaimed while its page is open, so an admin who waited out
                 // lock.timeout_seconds still gets read-only; without this line that is
@@ -292,12 +301,12 @@ public class BagCommand extends BaseCommandExecutor {
                     bagText.send(admin, "msg_owner_has_page_open");
                 }
             }
-            new RemoteBagContentGUI(admin, plugin, ownerUuid, page,
-                    bagService, lockService, config, mode).open();
+            new RemoteBagContentGUI(admin, plugin, ownerUuid, page, bagService, lockService, config,
+                    mode, ui, scheduler, bagText).open();
         } else {
             bagService.forgetUnlessOnline(ownerUuid);
             SoundUtil.playErrorSound(admin, config);
-            result.renderMessage(plugin).sendTo(bagText, admin);
+            result.sendTo(bagText, admin);
         }
     }
     

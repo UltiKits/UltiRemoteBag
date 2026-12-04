@@ -578,7 +578,7 @@ public class BagLockService {
             for (UUID adminUuid : sessions) {
                 Player admin = Bukkit.getPlayer(adminUuid);
                 if (admin != null && admin.isOnline()) {
-                    admin.sendMessage("§e" + plugin.i18n("msg_owner_started_using").replace("{0}", ownerName));
+                    bagText.send(admin, "msg_owner_started_using", ownerName);
                 }
             }
         }

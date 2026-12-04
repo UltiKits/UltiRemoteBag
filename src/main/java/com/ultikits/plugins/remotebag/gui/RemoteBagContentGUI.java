@@ -5,161 +5,151 @@ import com.ultikits.plugins.remotebag.entity.BagOpenResult;
 import com.ultikits.plugins.remotebag.enums.AccessMode;
 import com.ultikits.plugins.remotebag.service.BagEditClaimService;
 import com.ultikits.plugins.remotebag.service.BagLockService;
+import com.ultikits.plugins.remotebag.service.BagEditClaimService.PageWrite;
 import com.ultikits.plugins.remotebag.service.RemoteBagService;
+import com.ultikits.plugins.remotebag.text.BagText;
 import com.ultikits.plugins.remotebag.util.ItemReturns;
 import com.ultikits.plugins.remotebag.util.SoundUtil;
 import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
-import com.ultikits.ultitools.abstracts.gui.BaseInventoryPage;
-import com.ultikits.ultitools.entities.Colors;
-import com.ultikits.ultitools.utils.XVersionUtils;
-import mc.obliviate.inventory.Gui;
-import mc.obliviate.inventory.Icon;
-import mc.obliviate.inventory.InventoryAPI;
-import org.bukkit.Bukkit;
-import org.bukkit.ChatColor;
+import com.ultikits.ultitools.item.ItemSpec;
+import com.ultikits.ultitools.scheduling.Scheduler;
+import com.ultikits.ultitools.text.Text;
+import com.ultikits.ultitools.ui.Ack;
+import com.ultikits.ultitools.ui.BindingMode;
+import com.ultikits.ultitools.ui.CommitOutcome;
+import com.ultikits.ultitools.ui.ContainerChange;
+import com.ultikits.ultitools.ui.ContainerSnapshot;
+import com.ultikits.ultitools.ui.ContainerSpec;
+import com.ultikits.ultitools.ui.ContainerState;
+import com.ultikits.ultitools.ui.Disposition;
+import com.ultikits.ultitools.ui.Grid;
+import com.ultikits.ultitools.ui.GridItem;
+import com.ultikits.ultitools.ui.GridSession;
+import com.ultikits.ultitools.ui.GridSlot;
+import com.ultikits.ultitools.ui.SlotContainer;
+import com.ultikits.ultitools.ui.StoreAnswer;
+import com.ultikits.ultitools.ui.TransferDecision;
+import com.ultikits.ultitools.ui.TransferKind;
+import com.ultikits.ultitools.ui.TransferRequest;
+import com.ultikits.ultitools.ui.UiResult;
+import com.ultikits.ultitools.ui.UiService;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
-import org.bukkit.event.inventory.ClickType;
-import org.bukkit.event.inventory.InventoryAction;
-import org.bukkit.event.inventory.InventoryClickEvent;
-import org.bukkit.event.inventory.InventoryCloseEvent;
-import org.bukkit.event.inventory.InventoryDragEvent;
-import org.bukkit.event.inventory.InventoryOpenEvent;
-import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.meta.ItemMeta;
-import org.jetbrains.annotations.NotNull;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
- * 远程背包内容 GUI
- * <p>
- * 显示和编辑背包的具体内容，支持编辑模式和只读模式。
- * <p>
- * Features:
- * <ul>
- *   <li>编辑模式：允许移动物品、保存</li>
- *   <li>只读模式：禁止移动物品（点击与拖拽均取消）、显示刷新按钮</li>
- *   <li>工具栏：返回、刷新、保存、模式指示、关闭按钮</li>
- *   <li>关闭时自动保存（编辑模式）并释放锁</li>
- * </ul>
+ * One bag page, shown and edited through the framework's UI service (UltiTools-API 7.1.0).
+ *
+ * <p><b>One page, one container, written on every change.</b> The page's items live in one framework
+ * {@link SlotContainer}: a {@code STORAGE} container of {@value RemoteBagConfig#MAX_ADDRESSABLE_SLOTS} indexes
+ * whose baseline is the stored page, with {@link Disposition#COMMIT} and a store that writes the page through
+ * {@link BagEditClaimService}. Every box gesture the framework supports moves the real items on the spot, and the
+ * first change of a page starts that page's one write; while the write runs the page refuses every further
+ * transfer, and a page is never edited from a second copy of its items.
+ *
+ * <p><b>What a write's answer means.</b> The store answers only {@code Written} or {@code Unknown}: a definite
+ * refusal must leave the container frozen rather than hand the framework a refund it would compute from a page
+ * this server did not read. Everything else -- retrying the same frozen snapshot while the edit claim holds,
+ * giving back the net put-ins once a write is proved refused, keeping a write and its claim through a database
+ * that is not answering, the bounded write at module stop -- is {@link BagEditClaimService}'s, unchanged from 6.x
+ * apart from being reached through this one seam.
+ *
+ * <p>A read-only window shows the same page through a {@code TEMPLATE} container bound {@link BindingMode#VIEW}:
+ * the viewer sees the items, and no gesture moves them.
+ *
+ * <p>The static entry points ({@link #claimLost}, {@link #claimTroubled}, {@link #keptWriteSettled},
+ * {@link #isPageOpenBy}, {@link #flushOpenEditPage}, {@link #saveOpenEditPageOnQuit},
+ * {@link #keepOpenEditWindowsForDisable}, {@link #closeOpenWindow}) are how the lock service, the claim service
+ * and the listeners reach the page a player is looking at; {@link #OPEN} answers "which page is this player
+ * looking at", which 6.x asked of the GUI library's own registry.
  *
  * @author wisdomme
- * @version 1.0.0
- * @see BaseInventoryPage
- * @see RemoteBagService
- * @see BagLockService
+ * @version 3.0.0
  */
-public class RemoteBagContentGUI extends BaseInventoryPage {
+public final class RemoteBagContentGUI {
+
+    /**
+     * The content window each player on this server has open. A player has at most one, because the UI service
+     * ends a player's open session when it shows them another; entries are removed by identity, so a late close
+     * of an old window never drops a newer one.
+     */
+    private static final Map<UUID, RemoteBagContentGUI> OPEN = new ConcurrentHashMap<>();
+
+    /** Content slots on one screen: every row of the window but the toolbar row, at most five rows of nine. */
+    private static final int SLOTS_PER_SCREEN = RemoteBagConfig.PAGE_CAPACITY;
+    /** The toolbar row's columns, laid out as 6.x laid them out. */
+    private static final int BACK_COLUMN = 0;
+    private static final int PREVIOUS_COLUMN = 1;
+    private static final int REFRESH_COLUMN = 3;
+    private static final int SAVE_COLUMN = 4;
+    private static final int MODE_COLUMN = 5;
+    private static final int NEXT_COLUMN = 7;
+    private static final int CLOSE_COLUMN = 8;
+    /**
+     * How long a close, a Save or {@code /bag save} waits for the page's write. This is 6.x's main-thread
+     * deadline for a save, kept: what does not answer in that time becomes a write the claim service keeps and
+     * retries, and nothing about the page is lost by waiting longer here.
+     */
+    private static final long WAIT_FOR_WRITE_MILLIS = 2_000L;
 
     private final UltiToolsPlugin plugin;
     private final RemoteBagService bagService;
     private final BagLockService lockService;
     private final RemoteBagConfig config;
+    private final BagText bagText;
+    private final UiService ui;
+    private final Scheduler scheduler;
+    private final Player viewer;
     private final UUID ownerUuid;
     private final int pageNum;
     private final AccessMode accessMode;
 
-    /**
-     * What this window read of its page when it opened (or last refreshed), or what its last save wrote:
-     * its next save is written only if the stored page is still this, so a stale window can never
-     * overwrite a page another server changed (UltiKits/UltiRemoteBag#54).
-     */
-    private RemoteBagService.PageRead pageRead;
-
-    /**
-     * Set when this window's edit claim was lost (UltiKits/UltiRemoteBag#54): from then on the window behaves
-     * read-only and writes nothing.
-     */
-    private boolean editRightsLost;
-
-    /**
-     * The token of the edit claim this window's session holds, recorded when it opens; {@code null} for a read-only
-     * window or without a claim service. A background notice acts on this window only if it names this token, so a
-     * notice queued for an earlier session of the same page leaves this one alone (gate 2 Codex run 2).
-     */
-    private String claimToken;
-
-    /** One-tick close refusals, not a holding store: every entry is consumed by reopen, quit or disable. */
-    private static final Map<UUID, RemoteBagContentGUI> PENDING_REOPENS = new java.util.HashMap<>();
-    private org.bukkit.scheduler.BukkitTask reopenTask;
-    private boolean reopening;
-    private boolean preserveNextOpen;
-    private boolean closingForLifecycle;
-    private boolean ended;
-    
-    /** Layout is captured once: a reload must not move an open window's toolbar or trim its items. */
+    /** Layout and the timeout pair, captured once: a reload must not move an open window or split a container's pair. */
     private final int configuredCapacity;
-    private final int screenSize;
-    private ItemStack[] bufferedContents;
+    private final int slotsPerScreen;
+    private final int rows;
+    private final Duration commitTimeout;
+
+    /** The page's items, as shown and as written. */
+    private SlotContainer container;
+    /** What this window read of the page, or what its last write stored; its next write is conditioned on it. */
+    private RemoteBagService.PageRead pageRead;
+    /** What the window shows, padded to the container's size; kept so a view can be redrawn and refunds counted. */
+    private ItemStack[] shownContents;
+    /** Slots the stored page holds that this server cannot read: shown as unusable, never written over. */
+    private Set<Integer> damagedSlots = Set.of();
+    /** The page's slots including any row retained because a stored item still occupies it. */
+    private int effectiveCapacity;
     private int screen;
 
-    /** Number of real item slots on the current screen, excluding protected unused cells. */
-    private int visibleSlots() {
-        return bufferedContents == null ? screenSize
-                : Math.min(screenSize, bufferedContents.length - screen * screenSize);
-    }
+    /** The edit claim this window's session holds, recorded when it opened; {@code null} when it holds none. */
+    private String claimToken;
+    private boolean editRightsLost;
+    /** The page's own write gate: set before {@code commit()}, cleared once the answer has been applied. */
+    private boolean writeInFlight;
+    /** The page's write as the framework started it, or {@code null} while no write is running. */
+    private CompletableFuture<CommitOutcome> inFlightCommit;
+    private GridSession session;
+    private boolean ended;
 
-    /**
-     * Return value of {@link #onClick}/{@link #onDrag} that REFUSES the interaction.
-     * <p>
-     * Spelled out as a named constant because the polarity is the opposite of what this class's
-     * javadoc claimed until UltiKits/UltiRemoteBag#27, and a bare {@code return false} reads as
-     * "no, do not cancel" to anyone who has not read the library.
-     * <p>
-     * Measured from {@code obliviate-invs} 4.3.0 bytecode ({@code core-4.3.0.jar},
-     * {@code mc.obliviate.inventory.InvListener}), which is the only code that turns this value
-     * into a cancel decision:
-     * <ul>
-     *   <li>{@code onClick}: {@code true} → {@code event.setCancelled(false)} — the click is
-     *       ALLOWED. {@code false} → cancelled whenever {@code getSlot() == getRawSlot()} (every
-     *       click on this page's own window), and, for a click in the player's own inventory,
-     *       cancelled for {@code MOVE_TO_OTHER_INVENTORY}, {@code COLLECT_TO_CURSOR} and
-     *       {@code UNKNOWN} only.</li>
-     *   <li>{@code onDrag}: {@code event.setCancelled(!onDrag(event))}, unconditionally, with no
-     *       per-slot fallback.</li>
-     *   <li>{@code Gui}'s own defaults return {@code false} for both, i.e. the library's
-     *       out-of-the-box behaviour is a locked page.</li>
-     * </ul>
-     * The Icon click action registered for the clicked slot is dispatched after {@code onClick}
-     * returns either way, so cancelling does not disable a button.
-     */
-    private static final boolean CANCEL = false;
-
-    /**
-     * Return value of {@link #onClick}/{@link #onDrag} that PERMITS the interaction. See
-     * {@link #CANCEL} for the measured library contract.
-     */
-    private static final boolean ALLOW = true;
-
-    /**
-     * 创建远程背包内容 GUI
-     *
-     * @param viewer      查看者玩家
-     * @param plugin      插件实例
-     * @param ownerUuid   背包所有者 UUID
-     * @param pageNum     背包页码
-     * @param bagService  背包服务
-     * @param lockService 锁定服务
-     * @param config      配置
-     * @param accessMode  访问模式
-     */
-    public RemoteBagContentGUI(@NotNull Player viewer,
-                               UltiToolsPlugin plugin,
-                               UUID ownerUuid,
-                               int pageNum,
-                               RemoteBagService bagService,
-                               BagLockService lockService,
-                               RemoteBagConfig config,
-                               AccessMode accessMode) {
-        super(viewer, "remotebag-content-" + pageNum, buildTitle(plugin, pageNum, accessMode),
-                Math.min(config.getPageCapacity(), RemoteBagConfig.PAGE_CAPACITY) / RemoteBagConfig.SLOTS_PER_ROW + 1);
-        this.configuredCapacity = config.getPageCapacity();
-        this.screenSize = Math.min(configuredCapacity, RemoteBagConfig.PAGE_CAPACITY);
+    public RemoteBagContentGUI(Player viewer, UltiToolsPlugin plugin, UUID ownerUuid, int pageNum,
+                               RemoteBagService bagService, BagLockService lockService, RemoteBagConfig config,
+                               AccessMode accessMode, UiService ui, Scheduler scheduler, BagText bagText) {
+        this.viewer = viewer;
         this.plugin = plugin;
         this.ownerUuid = ownerUuid;
         this.pageNum = pageNum;
@@ -167,830 +157,621 @@ public class RemoteBagContentGUI extends BaseInventoryPage {
         this.lockService = lockService;
         this.config = config;
         this.accessMode = accessMode;
+        this.ui = ui;
+        this.scheduler = scheduler;
+        this.bagText = bagText;
+        this.configuredCapacity = config.getPageCapacity();
+        this.slotsPerScreen = Math.min(configuredCapacity, SLOTS_PER_SCREEN);
+        this.rows = this.slotsPerScreen / RemoteBagConfig.SLOTS_PER_ROW + 1;
+        BagEditClaimService claims = lockService.getClaimService();
+        // A page's write and its UI timeout are one pair: the write may spend what one storage call may spend, and
+        // the container waits two seconds longer, at most ten minutes. Captured now, so a reload cannot leave a
+        // long write with a short UI timeout, or the other way round.
+        this.commitTimeout = claims == null ? Duration.ofSeconds(52) : claims.pageWriteCommitTimeout();
     }
 
+    // ==================== Opening ====================
+
     /**
-     * 构建 GUI 标题
+     * Reads the page, builds its container and shows it.
      *
-     * @param plugin  插件实例
-     * @param pageNum 页码
-     * @param mode    访问模式
-     * @return 格式化的标题
+     * @return false if the page could not be read, or could not be shown; nothing was written and no lock is kept
      */
-    private static String buildTitle(UltiToolsPlugin plugin, int pageNum, AccessMode mode) {
-        String base = plugin.i18n("bag_name").replace("{0}", String.valueOf(pageNum));
-        if (mode == AccessMode.READ_ONLY) {
-            return ChatColor.GRAY + "[" + plugin.i18n("read_only") + "] " + ChatColor.GOLD + base;
-        }
-        return ChatColor.GOLD + base;
-    }
-    
-    /**
-     * 设置 GUI 内容
-     *
-     * @param event 背包打开事件
-     */
-    @Override
-    protected void setupContent(InventoryOpenEvent event) {
-        if (preserveNextOpen) {
-            // Reusing the SAME inventory after a refused close. Never rebuild it from the older stored page.
-            preserveNextOpen = false;
-            setupToolbar();
-            return;
-        }
+    public boolean open() {
         BagEditClaimService claims = lockService.getClaimService();
         if (accessMode == AccessMode.EDIT && claims != null) {
             claimToken = claims.tokenOf(ownerUuid, pageNum);
         }
-        // 加载背包内容到内容区域
-        if (!loadBagContents(true)) {
-            event.setCancelled(true);
-            // Gui.open registers before Bukkit's open event. A refused window never gets a
-            // matching close event, so remove only this page before unrelated inventory events.
-            InventoryAPI.getInstance().getPlayers().remove(player.getUniqueId(), this);
-            setClosed(true);
+        if (!readPage(Load.OPEN)) {
             releaseLock();
             bagService.forgetUnlessOnline(ownerUuid);
-            return;
+            return false;
         }
-
-        // 设置工具栏
-        setupToolbar();
-    }
-    
-    /**
-     * GUI 设置完成后的回调
-     *
-     * @param event 背包打开事件
-     */
-    @Override
-    protected void afterSetup(InventoryOpenEvent event) {
-        if (!event.isCancelled()) {
-            SoundUtil.playOpenSound(player, config);
+        OPEN.put(viewer.getUniqueId(), this);
+        SlotContainer built = null;
+        try {
+            built = accessMode == AccessMode.EDIT
+                    ? ui.container(editableSpec(shownContents))
+                    : readOnlyContainer(shownContents);
+            container = built;
+            session = ui.show(viewer, grid());
+        } catch (RuntimeException e) {
+            // The page is fine and the window is not: nothing has been written, so giving the page back is enough.
+            plugin.getLogger().warn(e, bagText.log("log_bag_deserialize_failed")
+                    + " (owner " + ownerUuid + ", page " + pageNum + ")");
+            OPEN.remove(viewer.getUniqueId(), this);
+            if (built != null) {
+                built.end();
+            }
+            releaseLock();
+            bagService.forgetUnlessOnline(ownerUuid);
+            return false;
         }
-    }
-    
-    /**
-     * 加载背包内容到 GUI
-     * <p>
-     * Writes EVERY content slot, including the empty ones. This method is also the read-only Refresh
-     * button's whole implementation, and writing only the non-null entries left a refreshed view
-     * showing the union of what was displayed before and what is stored now — so a viewer whose whole
-     * purpose is to see the current state saw items the owner had already taken out. With
-     * UltiKits/UltiRemoteBag#27 fixed the viewer can no longer act on those phantom items, but an
-     * administrator can still act on the wrong picture.
-     */
-    private void loadBagContents() {
-        loadBagContents(Load.REDRAW);
+        session.result().whenComplete(this::sessionSettled);
+        if (!session.isOpen()) {
+            // An offline viewer or an open the game refused: settle it now rather than keep a page for nobody.
+            settleClose();
+            return false;
+        }
+        SoundUtil.playOpenSound(viewer, config);
+        return true;
     }
 
-    /**
-     * Why the page is being read, which decides the message a timed-out read gives: opening the page, the Refresh
-     * button, or a redraw after a refused save, lost edit rights or a settled kept write. A redraw that fails may show
-     * items that are no longer in the bag (put-ins a refused save gave back), so it must not claim the contents are
-     * unchanged (UltiKits/UltiRemoteBag#82 item 1).
-     */
+    /** Why the page is being read, which decides the message a failed read gives (6.x's answers, kept). */
     private enum Load { OPEN, REFRESH, REDRAW }
 
-    private boolean loadBagContents(boolean opening) {
-        return loadBagContents(opening ? Load.OPEN : Load.REFRESH);
-    }
-
-    private boolean loadBagContents(Load load) {
+    /**
+     * Reads the page from storage, or shows this server's kept write of it while that write is still going.
+     *
+     * @return false when there is nothing safe to show: the read failed, or the page cannot be decoded at all
+     */
+    private boolean readPage(Load load) {
         BagEditClaimService claims = lockService.getClaimService();
-        ItemStack[] keptContent = claims == null || isEditable() ? null : claims.keptItems(ownerUuid, pageNum);
-        ItemStack[] contents;
-        if (keptContent != null) {
+        ItemStack[] kept = claims == null || isEditable() ? null : claims.keptItems(ownerUuid, pageNum);
+        if (kept != null) {
             // This server is still writing the page's last changes (a save the database did not answer): a view
-            // shows them, not the older stored page (UltiKits/UltiRemoteBag#54). Read-only, so nothing is saved
-            // from it.
-            contents = keptContent;
-        } else {
-            // Read from the database, not from the cache: this is what the window's save is conditioned on
-            // (UltiKits/UltiRemoteBag#54).
-            try {
-                RemoteBagService.PageRead read = bagService.readPage(ownerUuid, pageNum);
-                pageRead = read;
-                contents = read == null ? null : read.getItems();
-            } catch (java.util.concurrent.CompletionException e) {
-                // Do not turn an unknown page into an empty editable page, or erase a previous display.
-                // Unlike a failed save/renewal this read has no write to keep or items to return.
-                editRightsLost = true;
-                SoundUtil.playErrorSound(player, config);
-                String message;
-                switch (load) {
-                    case OPEN:
-                        message = plugin.i18n("msg_bag_load_failed");
-                        break;
-                    case REFRESH:
-                        message = plugin.i18n("msg_bag_refresh_failed");
-                        break;
-                    default:
-                        message = plugin.i18n("msg_bag_redraw_failed");
-                        break;
-                }
-                player.sendMessage(ChatColor.RED + message);
-                return false;
-            }
+            // shows them, not the older stored page. Read-only, so nothing is written from it.
+            show(kept, Set.of());
+            return true;
         }
-        int capacity = RemoteBagConfig.effectiveCapacity(configuredCapacity, contents);
-        bufferedContents = contents == null ? new ItemStack[capacity]
-                : java.util.Arrays.copyOf(ItemReturns.deepCopy(contents), capacity);
-        screen = Math.min(screen, (capacity - 1) / screenSize);
-        renderScreen();
-        if (capacity > configuredCapacity) {
-            player.sendMessage(ChatColor.YELLOW + plugin.i18n("msg_capacity_retained")
-                    .replace("{0}", String.valueOf(capacity))
-                    .replace("{1}", String.valueOf(configuredCapacity)));
+        RemoteBagService.PageRead read;
+        try {
+            read = bagService.readPage(ownerUuid, pageNum);
+        } catch (CompletionException e) {
+            // An unknown page is never shown as an empty one, and a failed refresh keeps what it already showed.
+            reportUnread(load);
+            return false;
+        }
+        pageRead = read;
+        if (read.getStatus() == RemoteBagService.PageStatus.UNREADABLE) {
+            // Decided 2026-12-04: a page whose structure cannot be read at all does not open, so that no window
+            // can write over a page it could not read. The stored bytes stay as they are.
+            reportUnread(load);
+            return false;
+        }
+        if (read.getStatus() == RemoteBagService.PageStatus.DAMAGED_SLOTS && accessMode == AccessMode.EDIT) {
+            // Decided 2026-12-04: a page with a damaged slot can be looked at and not edited, good slots included,
+            // so that closing it cannot write the damaged slot back as an empty one.
+            downgradeToReadOnly();
+            bagText.send(viewer, "message.damaged_page");
+        }
+        show(read.getItems(), read.getDamagedSlots());
+        if (effectiveCapacity > configuredCapacity) {
+            bagText.send(viewer, "msg_capacity_retained", String.valueOf(effectiveCapacity),
+                    String.valueOf(configuredCapacity));
         }
         return true;
     }
 
-    /** Redraw in place; no close event, lock release, claim change or per-screen write. */
-    private void renderScreen() {
+    private void reportUnread(Load load) {
+        SoundUtil.playErrorSound(viewer, config);
+        bagText.send(viewer, switch (load) {
+            case OPEN -> "msg_bag_load_failed";
+            case REFRESH -> "msg_bag_refresh_failed";
+            case REDRAW -> "msg_bag_redraw_failed";
+        });
+    }
+
+    /** Records what the window shows now, and which screen of it is on view. */
+    private void show(ItemStack[] contents, Set<Integer> damaged) {
+        shownContents = padToContainer(contents);
+        damagedSlots = damaged;
+        effectiveCapacity = RemoteBagConfig.effectiveCapacity(configuredCapacity, contents);
+        screen = Math.min(screen, (effectiveCapacity - 1) / slotsPerScreen);
+    }
+
+    /** Opened for editing and may not write: gives the page back and shows it read-only. */
+    private void downgradeToReadOnly() {
+        editRightsLost = true;
+        releaseLock();
+    }
+
+    /** The container an editor writes: the page's items as its baseline, written through the claim service. */
+    private ContainerSpec editableSpec(ItemStack[] contents) {
+        return ContainerSpec.storage(RemoteBagConfig.MAX_ADDRESSABLE_SLOTS)
+                .baseline(contentsAsList(contents))
+                .disposition(Disposition.COMMIT)
+                .policy(this::decide)
+                .store(this::writePage)
+                .commitTimeout(commitTimeout)
+                .undelivered((player, items) -> plugin.getLogger().warn(
+                        "UltiRemoteBag: the UI framework reported " + ItemReturns.describe(items) + " of bag page "
+                                + pageNum + " of " + ownerUuid + " as undelivered. This module never asks the "
+                                + "framework to return items to a player, so it has nowhere to put these: they are "
+                                + "neither in the page nor with the player"))
+                .onChange(this::pageChanged)
+                .build();
+    }
+
+    /** The container a viewer looks at: a copy of the page, bound read-only, discarded when the window closes. */
+    private SlotContainer readOnlyContainer(ItemStack[] contents) {
+        SlotContainer copy = ui.container(ContainerSpec.template(RemoteBagConfig.MAX_ADDRESSABLE_SLOTS)
+                .baseline(contentsAsList(contents)).build());
+        copy.setReadOnly(true);
+        return copy;
+    }
+
+    // ==================== The page's write ====================
+
+    /**
+     * The container's store. The stage it returns stays unfinished until the write has landed or has been proved
+     * refused, so a retry keeps the container frozen instead of answering {@code Unknown} early, and the module --
+     * never the framework -- decides what happens to the items.
+     */
+    private CompletionStage<StoreAnswer> writePage(ContainerSnapshot snapshot) {
+        ItemStack[] items = contentsFromArray(snapshot.contents());
+        // Encoded here, on the server thread: what is written is exactly what the container holds.
+        String contents = bagService.serializePage(items);
+        checkContributions(container.changes().putInBy());
+        RemoteBagService.PageRead base = pageRead;
+        BagEditClaimService claims = lockService.getClaimService();
+        CompletionStage<PageWrite> settled = claims == null
+                ? writeWithoutClaim(items, contents, base)
+                : claims.writeFromUiWindow(viewer.getUniqueId(), ownerUuid, pageNum, items, contents, base, claimToken);
+        // The answer is applied on the container's own thread, which is what the framework does with a stage it is
+        // given from its own store call.
+        return settled.thenApply(RemoteBagContentGUI::storeAnswer);
+    }
+
+    /** What the container is told about its write: stored, or not known to be stored (never a refund). */
+    private static StoreAnswer storeAnswer(PageWrite settled) {
+        return settled.written() ? StoreAnswer.written()
+                : StoreAnswer.unknown(new TimeoutException("bag page write was not stored"));
+    }
+
+    /**
+     * A server with no claims table: the plain conditional write 6.x did, off the server thread. A write that
+     * throws is not known to have committed, and with no claim service nothing can retry it, so it is answered as
+     * not stored -- which freezes the page rather than writing it twice.
+     */
+    private CompletionStage<PageWrite> writeWithoutClaim(ItemStack[] items, String contents,
+                                                         RemoteBagService.PageRead base) {
+        CompletableFuture<PageWrite> settled = new CompletableFuture<>();
+        scheduler.async().execute(() -> {
+            try {
+                RemoteBagService.PageRead written = bagService.writePage(ownerUuid, pageNum, items, contents, base);
+                settled.complete(new PageWrite(written != null, written));
+            } catch (RuntimeException e) {
+                plugin.getLogger().warn(e, bagText.log("log_bag_update_failed"));
+                settled.complete(new PageWrite(false, null));
+            }
+        });
+        return settled;
+    }
+
+    /**
+     * The framework counts who put each item in. This module refunds from the page's own baseline instead
+     * ({@link ItemReturns#putIn}), so a contribution attributed to somebody other than this viewer would mean the
+     * container had taken in an item this window cannot account for.
+     */
+    private void checkContributions(Map<UUID, List<ItemStack>> putInBy) {
+        for (Map.Entry<UUID, List<ItemStack>> contributor : putInBy.entrySet()) {
+            if (!contributor.getKey().equals(viewer.getUniqueId()) && !contributor.getValue().isEmpty()) {
+                plugin.getLogger().warn("UltiRemoteBag: bag page " + pageNum + " of " + ownerUuid
+                        + " holds " + ItemReturns.describe(contributor.getValue()) + " attributed to "
+                        + contributor.getKey() + ", while " + viewer.getName() + " is the only viewer of this page");
+            }
+        }
+    }
+
+    /**
+     * The framework's notice that a transfer has been applied. The first change of a page is written in this
+     * callback: the whole page is registered as one snapshot, so a gesture that moved several slots, or moved one
+     * slot out and another in, is one write and not several.
+     */
+    private void pageChanged(ContainerChange change) {
+        if (ended || !isEditable() || writeInFlight) {
+            return;
+        }
+        writeInFlight = true;
+        try {
+            CompletableFuture<CommitOutcome> commit = container.commit().toCompletableFuture();
+            inFlightCommit = commit;
+            commit.whenComplete(this::writeGateReleased);
+        } catch (RuntimeException e) {
+            // The gesture has already moved the items and the framework only logs a commit it cannot start, so the
+            // page must not keep accepting edits: freeze it, and hand the frozen page to the same settlement.
+            plugin.getLogger().warn(e, bagText.log("log_bag_update_failed"));
+            inFlightCommit = null;
+            writeInFlight = false;
+            freezeAfterFailedCommit();
+        }
+    }
+
+    /**
+     * A {@code commit()} that threw before the framework took the write on: no answer will arrive, so the page is
+     * frozen and its snapshot kept for the claim service to write, exactly as a write the database did not answer
+     * was kept. Nothing is given back when the write can still land.
+     */
+    private void freezeAfterFailedCommit() {
+        try {
+            if (container.state() == ContainerState.EDITABLE) {
+                container.setReadOnly(true);
+            }
+        } catch (IllegalStateException e) {
+            plugin.getLogger().warn(e, bagText.log("log_bag_update_failed"));
+        }
+        BagEditClaimService claims = lockService.getClaimService();
+        ItemStack[] items = containerContents();
+        if (claims == null || pageRead == null || items == null || !claims.keepWindow(viewer.getUniqueId(),
+                ownerUuid, pageNum, items, pageRead, claimToken)) {
+            // Nothing can be kept: what was put in since the read goes back, as it did in 6.x.
+            giveBackPutIns();
+            turnReadOnly("bag_claim_lost_read_only");
+            return;
+        }
+        turnReadOnly("bag_storage_trouble_read_only");
+    }
+
+    /**
+     * The container's answer, applied. {@code Written} moved the baseline; {@code Unknown} left the container
+     * {@code FAILED} for good, which is how a page whose write cannot be settled stops accepting edits until it
+     * is reopened on the page as stored.
+     */
+    private void writeGateReleased(CommitOutcome outcome, Throwable failure) {
+        scheduler.global().execute(() -> {
+            if (ended) {
+                return;
+            }
+            inFlightCommit = null;
+            writeInFlight = false;
+            if (outcome != CommitOutcome.WRITTEN && outcome != CommitOutcome.UNCHANGED) {
+                SoundUtil.playErrorSound(viewer, config);
+                bagText.send(viewer, "msg_save_failed");
+                refreshFromStoredPage();
+            }
+        });
+    }
+
+    /**
+     * Whether a transfer may be applied to this page now. Nothing here touches storage: the page's authority is
+     * judged from what this server already knows, and the write itself is fenced in the database.
+     */
+    private TransferDecision decide(TransferRequest request) {
+        if (!isEditable()) {
+            return TransferDecision.refuse(bagText.text("msg_readonly_no_move"));
+        }
+        if (writeInFlight) {
+            return TransferDecision.refuse(bagText.text("message.saving_read_only"));
+        }
+        BagEditClaimService claims = lockService.getClaimService();
+        if (claims != null && claims.editState(ownerUuid, pageNum, claimToken)
+                != BagEditClaimService.EditState.EDITABLE) {
+            return TransferDecision.refuse(bagText.text("msg_readonly_no_move"));
+        }
+        if (request.kind() == TransferKind.TAKE_OUT && !mayTakeOut()) {
+            // Decided 2026-12-04: an item leaves the page for the player before the write that removes it from the
+            // page, so taking out needs a claim this server has confirmed recently -- 6.x's rule: half the timeout
+            // plus one renewal tick. Putting in never needs it: that write can only add.
+            return TransferDecision.refuse(bagText.text("message.take_out_unconfirmed"));
+        }
+        return TransferDecision.allow();
+    }
+
+    /** Whether this window's claim is confirmed enough to let items leave the page (memory only, no storage call). */
+    private boolean mayTakeOut() {
+        BagEditClaimService claims = lockService.getClaimService();
+        return claims == null || claims.mayTakeOut(ownerUuid, pageNum, claimToken);
+    }
+
+    // ==================== The window's contents ====================
+
+    /** The screen this window shows now: this screen's content slots, the toolbar row, and the unused slots filled. */
+    private Grid grid() {
+        Grid.Builder grid = Grid.builder(title(), rows);
+        int first = screen * slotsPerScreen;
         int visible = visibleSlots();
-        for (int slot = 0; slot < screenSize; slot++) {
-            getItems().remove(slot);
-            if (slot < visible) {
-                getInventory().setItem(slot, bufferedContents[screen * screenSize + slot]);
+        int toolbar = rows - 1;
+        BindingMode mode = isEditable() ? BindingMode.EDITABLE : BindingMode.VIEW;
+        for (int slot = 0; slot < visible; slot++) {
+            int index = first + slot;
+            if (damagedSlots.contains(index)) {
+                setIcon(grid, GridSlot.ofIndex(slot), GridItem.of(ItemSpec.builder(Material.BARRIER)
+                        .name(bagText.text("message.damaged_page")).build()));
             } else {
-                addItem(slot, createBackgroundIcon());
+                grid.bind(GridSlot.ofIndex(slot), container, index, mode);
             }
         }
-        // Refresh may change the number of screens; remove stale arrow actions as well as pictures.
-        if (getItems().containsKey(getSize() - 1)) {
-            updateNavigation();
+        for (int slot = visible; slot < slotsPerScreen; slot++) {
+            setIcon(grid, GridSlot.ofIndex(slot), GridItem.of(glass(Material.GRAY_STAINED_GLASS_PANE)));
         }
+        for (int column = 0; column < Grid.COLUMNS; column++) {
+            if (column != BACK_COLUMN && column != PREVIOUS_COLUMN && column != REFRESH_COLUMN
+                    && column != SAVE_COLUMN && column != MODE_COLUMN && column != NEXT_COLUMN
+                    && column != CLOSE_COLUMN) {
+                setIcon(grid, GridSlot.of(toolbar, column), GridItem.of(glass(Material.GRAY_STAINED_GLASS_PANE)));
+            }
+        }
+        setIcon(grid, GridSlot.of(toolbar, BACK_COLUMN), GridItem.of(ItemSpec.builder(Material.YELLOW_STAINED_GLASS_PANE)
+                .name(bagText.text("btn_back"))
+                .lore(List.of(bagText.text("lore_back_to_main"))).build(), click -> backToMainPage()));
+        setIcon(grid, GridSlot.of(toolbar, PREVIOUS_COLUMN), screenButton(-1));
+        setIcon(grid, GridSlot.of(toolbar, NEXT_COLUMN), screenButton(1));
+        setIcon(grid, GridSlot.of(toolbar, REFRESH_COLUMN), accessMode == AccessMode.READ_ONLY
+                ? refreshButton() : GridItem.of(glass(Material.GRAY_STAINED_GLASS_PANE)));
+        setIcon(grid, GridSlot.of(toolbar, SAVE_COLUMN), saveButton());
+        setIcon(grid, GridSlot.of(toolbar, MODE_COLUMN), modeIndicator());
+        setIcon(grid, GridSlot.of(toolbar, CLOSE_COLUMN), GridItem.of(ItemSpec.builder(Material.RED_STAINED_GLASS_PANE)
+                .name(bagText.text("btn_close"))
+                .lore(List.of(bagText.text("lore_close_save"))).build(), click -> closeWindow()));
+        return grid.build();
     }
 
-    private void updateNavigation() {
-        addToBottomRow(1, screen > 0 ? screenButton(-1) : createBackgroundIcon());
-        addToBottomRow(7, (screen + 1) * screenSize < bufferedContents.length
-                ? screenButton(1) : createBackgroundIcon());
-    }
-
-    private Icon screenButton(int direction) {
-        Icon icon = new Icon(Material.ARROW);
-        icon.setName(ChatColor.YELLOW + (direction < 0
-                ? plugin.i18n("btn_content_previous") : plugin.i18n("btn_content_next")));
-        icon.setLore(plugin.i18n("lore_content_screen")
-                .replace("{0}", String.valueOf(screen + 1))
-                .replace("{1}", String.valueOf((bufferedContents.length + screenSize - 1) / screenSize)));
-        icon.onClick(event -> {
-            if (isEditable() && !confirmEditable(true)) {
+    /** The screen's next or previous button, or nothing where that screen does not exist. */
+    private GridItem screenButton(int direction) {
+        int total = Math.max(1, (effectiveCapacity + slotsPerScreen - 1) / slotsPerScreen);
+        int next = screen + direction;
+        if (next < 0 || next * slotsPerScreen >= effectiveCapacity) {
+            return GridItem.of(glass(Material.GRAY_STAINED_GLASS_PANE));
+        }
+        ItemSpec icon = ItemSpec.builder(Material.ARROW)
+                .name(bagText.text(direction < 0 ? "btn_content_previous" : "btn_content_next"))
+                .lore(List.of(bagText.text("lore_content_screen",
+                        String.valueOf(screen + 1), String.valueOf(total)))).build();
+        return GridItem.of(icon, click -> {
+            if (next * slotsPerScreen >= effectiveCapacity) {
                 return;
             }
-            int next = screen + direction;
-            if (next < 0 || next * screenSize >= bufferedContents.length) {
-                return;
-            }
-            bufferedContents = currentContents();
             screen = next;
-            renderScreen();
+            session.update(grid());
         });
-        return icon;
-    }
-    
-    /**
-     * 设置工具栏按钮
-     */
-    private void setupToolbar() {
-        // 清空底部工具栏
-        // addToBottomRow 会自动放到最后一行
-        
-        // 返回按钮 (槽位 0)
-        addToBottomRow(0, createBackButton());
-        
-        // 分隔 (槽位 1-2)
-        addToBottomRow(1, createBackgroundIcon());
-        addToBottomRow(2, createBackgroundIcon());
-        
-        // 刷新按钮 (槽位 3) - 仅只读模式显示实际按钮
-        if (accessMode == AccessMode.READ_ONLY) {
-            addToBottomRow(3, createRefreshButton());
-        } else {
-            addToBottomRow(3, createBackgroundIcon());
-        }
-        
-        // 保存按钮 (槽位 4)
-        if (accessMode == AccessMode.EDIT) {
-            addToBottomRow(4, createSaveButton());
-        } else {
-            addToBottomRow(4, createDisabledSaveButton());
-        }
-        
-        // 模式指示器 (槽位 5)
-        addToBottomRow(5, createModeIndicator());
-        
-        // 分隔 (槽位 6-7)
-        addToBottomRow(6, createBackgroundIcon());
-        addToBottomRow(7, createBackgroundIcon());
-        
-        // 关闭按钮 (槽位 8)
-        addToBottomRow(8, createCloseButton());
-        if (bufferedContents != null) {
-            updateNavigation();
-        }
-    }
-    
-    /**
-     * 创建返回按钮
-     *
-     * @return 返回按钮 Icon
-     */
-    private Icon createBackButton() {
-        Icon icon = createActionButton(Colors.YELLOW, ChatColor.YELLOW + plugin.i18n("btn_back"), e -> {
-            if (refuseUnsavedNavigation(player)) {
-                return;
-            }
-            SoundUtil.playPageSound(player, config);
-            // 先关闭当前 GUI（会触发 onClose 保存）
-            player.closeInventory();
-            // 返回主页
-            new RemoteBagMainGUI(player, plugin, bagService, lockService, config).open();
-        });
-        
-        // 设置 lore
-        ItemStack item = icon.getItem();
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            List<String> lore = new ArrayList<>();
-            lore.add("");
-            lore.add(ChatColor.GRAY + plugin.i18n("lore_back_to_main"));
-            meta.setLore(lore);
-            item.setItemMeta(meta);
-        }
-        
-        return icon;
-    }
-    
-    /**
-     * 创建刷新按钮（只读模式专用）
-     *
-     * @return 刷新按钮 Icon
-     */
-    private Icon createRefreshButton() {
-        ItemStack item = new ItemStack(Material.SUNFLOWER);
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            meta.setDisplayName(ChatColor.GREEN + plugin.i18n("btn_refresh"));
-            List<String> lore = new ArrayList<>();
-            lore.add("");
-            lore.add(ChatColor.GRAY + plugin.i18n("lore_refresh_hint1"));
-            lore.add(ChatColor.GRAY + plugin.i18n("lore_refresh_hint2"));
-            lore.add(ChatColor.GRAY + plugin.i18n("lore_refresh_hint3"));
-            meta.setLore(lore);
-            item.setItemMeta(meta);
-        }
-        
-        Icon icon = new Icon(item);
-        icon.onClick(e -> {
-            // Read before replacing this window or trying to upgrade it. A timeout must keep the
-            // current screen, even when local arbitration would otherwise permit an upgrade.
-            if (!loadBagContents(false)) {
-                return;
-            }
-            if (lockService.isClaimedElsewhere(ownerUuid, pageNum)) {
-                // Still being edited on another server (UltiKits/UltiRemoteBag#54): stay read-only, say why,
-                // and show the page as stored now.
-                SoundUtil.playErrorSound(player, config);
-                player.sendMessage(BagOpenResult.readOnlyElsewhere().renderMessage(plugin));
-                return;
-            }
-            // 检查是否可以升级为编辑模式
-            if (lockService.canUpgradeToEdit(ownerUuid, pageNum)) {
-                player.sendMessage(ChatColor.GREEN + plugin.i18n("msg_upgrading_to_edit"));
-                player.closeInventory();
-                
-                // 重新以编辑模式打开 -- as the owner when it is the viewer's own bag, which since
-                // UltiKits/UltiRemoteBag#54 can be open read-only because another server was editing it.
-                BagOpenResult result = player.getUniqueId().equals(ownerUuid)
-                        ? lockService.ownerOpen(ownerUuid, pageNum, player)
-                        : lockService.adminOpen(ownerUuid, pageNum, player);
-                if (result.isEditMode()) {
-                    new RemoteBagContentGUI(player, plugin, ownerUuid, pageNum,
-                            bagService, lockService, config, AccessMode.EDIT).open();
-                } else {
-                    // 如果还是无法获取编辑权限，以只读模式重新打开
-                    if (result.getNotice() != null) {
-                        player.sendMessage(result.renderMessage(plugin));
-                    }
-                    new RemoteBagContentGUI(player, plugin, ownerUuid, pageNum,
-                            bagService, lockService, config, AccessMode.READ_ONLY).open();
-                }
-            } else {
-                SoundUtil.playErrorSound(player, config);
-                player.sendMessage(ChatColor.YELLOW + plugin.i18n("msg_owner_still_using"));
-                // Contents were refreshed before arbitration above.
-            }
-        });
-        
-        return icon;
-    }
-    
-    /**
-     * 创建保存按钮（编辑模式）
-     *
-     * @return 保存按钮 Icon
-     */
-    private Icon createSaveButton() {
-        Icon icon = createActionButton(Colors.GREEN, ChatColor.GREEN + plugin.i18n("btn_save"), e -> {
-            // Only report a save that happened: saveCurrentContents() refuses, with its own message,
-            // when this page no longer holds edit authority.
-            if (saveCurrentContents()) {
-                SoundUtil.playCloseSound(player, config);
-                player.sendMessage(ChatColor.GREEN + plugin.i18n("msg_bag_saved"));
-            }
-        });
-        
-        // 设置 lore
-        ItemStack item = icon.getItem();
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            List<String> lore = new ArrayList<>();
-            lore.add("");
-            lore.add(ChatColor.GRAY + plugin.i18n("lore_save_hint"));
-            meta.setLore(lore);
-            item.setItemMeta(meta);
-        }
-        
-        return icon;
-    }
-    
-    /**
-     * 创建禁用的保存按钮（只读模式）
-     *
-     * @return 禁用的保存按钮 Icon
-     */
-    private Icon createDisabledSaveButton() {
-        ItemStack item = XVersionUtils.getColoredPlaneGlass(Colors.RED);
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            meta.setDisplayName(ChatColor.RED + plugin.i18n("btn_save_disabled"));
-            List<String> lore = new ArrayList<>();
-            lore.add("");
-            lore.add(ChatColor.GRAY + plugin.i18n("lore_readonly_hint1"));
-            lore.add(ChatColor.GRAY + plugin.i18n("lore_readonly_hint2"));
-            lore.add("");
-            lore.add(ChatColor.YELLOW + plugin.i18n("lore_readonly_hint3"));
-            lore.add(ChatColor.YELLOW + plugin.i18n("lore_readonly_hint4"));
-            meta.setLore(lore);
-            item.setItemMeta(meta);
-        }
-        
-        Icon icon = new Icon(item);
-        icon.onClick(e -> {
-            SoundUtil.playErrorSound(player, config);
-            player.sendMessage(ChatColor.RED + plugin.i18n("msg_cannot_save_readonly"));
-        });
-        
-        return icon;
-    }
-    
-    /**
-     * 创建模式指示器
-     *
-     * @return 模式指示器 Icon
-     */
-    private Icon createModeIndicator() {
-        Colors color;
-        String name;
-        List<String> lore = new ArrayList<>();
-        
-        if (accessMode == AccessMode.EDIT) {
-            color = Colors.GREEN;
-            name = ChatColor.GREEN + plugin.i18n("mode_edit");
-            lore.add("");
-            lore.add(ChatColor.GRAY + plugin.i18n("lore_edit_mode"));
-        } else {
-            color = Colors.YELLOW;
-            name = ChatColor.YELLOW + plugin.i18n("mode_readonly");
-            lore.add("");
-            lore.add(ChatColor.GRAY + plugin.i18n("lore_readonly_mode1"));
-            lore.add(ChatColor.GRAY + plugin.i18n("lore_readonly_mode2"));
-        }
-        
-        ItemStack item = XVersionUtils.getColoredPlaneGlass(color);
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            meta.setDisplayName(name);
-            meta.setLore(lore);
-            item.setItemMeta(meta);
-        }
-        
-        return new Icon(item);
-    }
-    
-    /**
-     * 创建关闭按钮
-     *
-     * @return 关闭按钮 Icon
-     */
-    private Icon createCloseButton() {
-        Icon icon = createActionButton(Colors.RED, ChatColor.RED + plugin.i18n("btn_close"), e -> {
-            player.closeInventory();
-        });
-        
-        // 设置 lore
-        ItemStack item = icon.getItem();
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            List<String> lore = new ArrayList<>();
-            lore.add("");
-            if (accessMode == AccessMode.EDIT) {
-                lore.add(ChatColor.GRAY + (config.isRequireManualSave()
-                        ? plugin.i18n("lore_close_manual_save") : plugin.i18n("lore_close_save")));
-            } else {
-                lore.add(ChatColor.GRAY + plugin.i18n("lore_close_discard"));
-            }
-            meta.setLore(lore);
-            item.setItemMeta(meta);
-        }
-        
-        return icon;
-    }
-    
-    /**
-     * 处理物品点击事件
-     * <p>
-     * Handles an inventory click.
-     *
-     * @param event 点击事件
-     * @return {@link #ALLOW} to let the click through, {@link #CANCEL} to refuse it
-     */
-    @Override
-    public boolean onClick(InventoryClickEvent event) {
-        int rawSlot = event.getRawSlot();
-        boolean insideBagWindow = rawSlot >= 0 && rawSlot < getSize();
-
-        // Toolbar row: buttons, not storage, so it is never movable in either mode. This is what
-        // stops the disabled Save icon being picked up onto the cursor. The library dispatches the
-        // Icon's own click action after this method returns, regardless of the cancel decision, so
-        // every toolbar button keeps working.
-        if (insideBagWindow && rawSlot >= visibleSlots()) {
-            return CANCEL;
-        }
-
-        if (!confirmEditable(true)) {
-            if (isRefusalWorthAnnouncing(event, insideBagWindow)) {
-                SoundUtil.playErrorSound(player, config);
-                player.sendMessage(ChatColor.RED + plugin.i18n("msg_readonly_no_move"));
-            }
-            return CANCEL;
-        }
-
-        // Two vanilla actions are not confined to the slot they were clicked on: COLLECT_TO_CURSOR
-        // sweeps every slot of both inventories, and a shift-click from the player's side scans the
-        // whole top inventory for somewhere to put the stack. Both therefore reach raw the toolbar and protected unused cells,
-        // which the guard above cannot see because it only knows where the click STARTED.
-        if (wouldReachAToolbarIcon(event)) {
-            SoundUtil.playErrorSound(player, config);
-            player.sendMessage(ChatColor.RED + plugin.i18n("msg_toolbar_item_conflict"));
-            return CANCEL;
-        }
-
-        // Edit mode: the content area and the viewer's own inventory behave like a chest -- but only
-        // as far as nobody else has already said no. The library turns ALLOW into
-        // event.setCancelled(false), which CLEARS a cancellation an earlier handler set rather than
-        // merely declining to add one, and its own listener is a bare @EventHandler (NORMAL,
-        // ignoreCancelled = false). Returning ALLOW unconditionally therefore overrode an anti-cheat
-        // or region plugin at LOWEST/LOW/earlier-NORMAL. Deciding for this page is ours; reversing
-        // somebody else's decision is not.
-        return event.isCancelled() ? CANCEL : ALLOW;
     }
 
-    /**
-     * Whether this click is one of the two multi-slot actions AND carries an item that matches a
-     * toolbar icon, so vanilla would reach into the toolbar row while applying it.
-     * <p>
-     * The library's contract is one boolean for the whole click, so a multi-slot action cannot be
-     * allowed "except for protected cells" — it is allowed entirely or refused entirely. Refusing it is
-     * the safe half, and it only bites when the player is holding something that matches a button.
-     * <p>
-     * The exposure is real rather than theoretical for this module in particular: before
-     * UltiKits/UltiRemoteBag#27 the toolbar icons COULD be picked up out of the page, so a server
-     * upgrading from that version may have players holding genuine copies of them. With a matching
-     * item on the cursor, a double-click anywhere in the window collects the icon out of the toolbar;
-     * the toolbar is rebuilt from scratch by {@code setupToolbar} on the next open and
-     * {@link #saveCurrentContents} serialises only logical content, never protected cells, so the collected copy is pure
-     * duplication. The shift-click direction loses instead: the stack merges into a toolbar slot and
-     * is gone when the page closes.
-     * <p>
-     * {@link ItemStack#isSimilar} is the Bukkit equivalent of the comparison vanilla uses to decide
-     * both of these (type plus metadata, ignoring stack size), so this matches what the server would
-     * actually do rather than approximating it.
-     *
-     * @param event the click being considered
-     * @return true if the action would let vanilla touch a toolbar icon
-     */
-    private boolean wouldReachAToolbarIcon(InventoryClickEvent event) {
-        ItemStack subject;
-        switch (event.getAction()) {
-            case COLLECT_TO_CURSOR:
-                subject = isRealItem(event.getCursor()) ? event.getCursor() : event.getCurrentItem();
-                break;
-            case MOVE_TO_OTHER_INVENTORY:
-                if (event.getRawSlot() >= 0 && event.getRawSlot() < getSize()) {
-                    // Shift-clicking OUT of this window moves into the player's inventory, which has
-                    // no toolbar to reach.
-                    return false;
-                }
-                subject = event.getCurrentItem();
-                break;
-            default:
-                return false;
-        }
-
-        if (!isRealItem(subject)) {
-            return false;
-        }
-
-        for (int slot = visibleSlots(); slot < getSize(); slot++) {
-            ItemStack icon = getInventory().getItem(slot);
-            if (icon != null && icon.isSimilar(subject)) {
-                return true;
-            }
-        }
-        return false;
+    /** The read-only window's Refresh button. */
+    private GridItem refreshButton() {
+        ItemSpec icon = ItemSpec.builder(Material.SUNFLOWER)
+                .name(bagText.text("btn_refresh"))
+                .lore(List.of(bagText.text("lore_refresh_hint1"), bagText.text("lore_refresh_hint2"),
+                        bagText.text("lore_refresh_hint3"))).build();
+        return GridItem.of(icon, click -> refresh());
     }
 
-    /**
-     * 处理拖拽事件
-     * <p>
-     * Handles an inventory drag. A drag is not a click and reaches this class through a separate
-     * library entry point, which this page previously did not override at all — leaving every drag
-     * refused, including in edit mode.
-     * <p>
-     * The refusal is scoped to THIS page's window, mirroring {@link #onClick}: read-only guards the
-     * bag, not the viewer's own inventory, so an administrator looking at somebody else's bag can
-     * still right-drag a stack among slots of their own inventory. Refusing the whole event on mode
-     * alone took that away, and took it away silently.
-     * <p>
-     * Every refusal this method performs says so. There is no other feedback for a cancelled drag —
-     * no icon action runs, nothing moves — so a silent refusal is indistinguishable from a broken
-     * build, which is exactly the reading that let UltiKits/UltiRemoteBag#27 sit open.
-     * <p>
-     * Unlike a click, the library applies this method's answer to the whole drag unconditionally:
-     * there is no per-slot fallback, so a drag spanning the content area and the toolbar has to be
-     * refused outright rather than partially applied.
-     *
-     * @param event 拖拽事件
-     * @return {@link #ALLOW} to let the drag through, {@link #CANCEL} to refuse it
-     */
-    @Override
-    public boolean onDrag(InventoryDragEvent event) {
-        for (int rawSlot : event.getRawSlots()) {
-            boolean insideBagWindow = rawSlot >= 0 && rawSlot < getSize();
-            if (!insideBagWindow) {
-                // The viewer's own inventory is theirs in either mode.
-                continue;
-            }
-
-            if (!confirmEditable(true)) {
-                // In read-only the whole window is guarded, toolbar included, and "read-only" is the
-                // reason for all of it.
-                announceDragRefusal(plugin.i18n("msg_readonly_no_move"));
-                return CANCEL;
-            }
-
-            if (rawSlot >= visibleSlots()) {
-                announceDragRefusal(plugin.i18n("msg_cannot_drag_toolbar"));
-                return CANCEL;
-            }
+    /** The editor's Save button; read-only windows get the disabled one, which says why it cannot save. */
+    private GridItem saveButton() {
+        if (!isEditable()) {
+            ItemSpec disabled = ItemSpec.builder(Material.RED_STAINED_GLASS_PANE)
+                    .name(bagText.text("btn_save_disabled"))
+                    .lore(List.of(bagText.text("lore_readonly_hint1"), bagText.text("lore_readonly_hint2"),
+                            bagText.text("lore_readonly_hint3"), bagText.text("lore_readonly_hint4"))).build();
+            return GridItem.of(disabled, click -> {
+                SoundUtil.playErrorSound(viewer, config);
+                bagText.send(viewer, "msg_cannot_save_readonly");
+            });
         }
-
-        // Same reasoning as onClick's edit branch: the library applies setCancelled(!onDrag(...))
-        // unconditionally, so answering ALLOW would clear another plugin's cancellation.
-        return event.isCancelled() ? CANCEL : ALLOW;
+        ItemSpec icon = ItemSpec.builder(Material.EMERALD)
+                .name(bagText.text("btn_save"))
+                .lore(List.of(bagText.text("lore_save_hint"))).build();
+        return GridItem.of(icon, click -> saveButtonClicked());
     }
 
-    /**
-     * Tells the viewer why a drag was refused, and plays the error sound.
-     *
-     * @param reason the reason, already resolved from the language file by the caller, so every
-     *               key this class displays is a literal at its call site
-     */
-    private void announceDragRefusal(String reason) {
-        SoundUtil.playErrorSound(player, config);
-        player.sendMessage(ChatColor.RED + reason);
-    }
-
-    /**
-     * Whether a refused read-only interaction should tell the viewer why.
-     * <p>
-     * True for any attempt to move an item that targets this page's own window, and for a
-     * shift-click from the viewer's own inventory (the one obvious gesture for pushing an item into
-     * the bag from the other side). Deliberately false for the remaining player-side actions: the
-     * library refuses only some of those, and a "cannot move items" line on a move that actually
-     * succeeded would be a worse defect than silence.
-     *
-     * @param event           the click being refused
-     * @param insideBagWindow whether the clicked raw slot belongs to this page's own inventory
-     * @return true if a refusal message and sound should be sent
-     */
-    private boolean isRefusalWorthAnnouncing(InventoryClickEvent event, boolean insideBagWindow) {
-        if (!isItemMovementAttempt(event)) {
-            return false;
+    /** The mode the page is in, as 6.x showed it: an edit window that lost its claim says read-only. */
+    private GridItem modeIndicator() {
+        if (isEditable()) {
+            return GridItem.of(ItemSpec.builder(Material.LIME_STAINED_GLASS_PANE)
+                    .name(bagText.text("mode_edit"))
+                    .lore(List.of(bagText.text("lore_edit_mode"))).build());
         }
-        return insideBagWindow
-                || event.getAction() == InventoryAction.MOVE_TO_OTHER_INVENTORY;
+        return GridItem.of(ItemSpec.builder(Material.RED_STAINED_GLASS_PANE)
+                .name(bagText.text("mode_readonly"))
+                .lore(List.of(bagText.text("lore_readonly_mode1"), bagText.text("lore_readonly_mode2"))).build());
     }
 
-    /**
-     * Whether a click actually carries an item: in the clicked slot, on the cursor, or -- for a
-     * number-key or off-hand swap -- in the viewer's own hotbar or off-hand slot the key names.
-     * <p>
-     * Both getters return an AIR stack rather than {@code null} for an empty slot or an empty
-     * cursor on a live server, so a plain null check (which this class used to do) is true for
-     * essentially every click, including a click on a background pane. A swap over an empty
-     * content slot moves the viewer's hotbar or off-hand item, which neither getter sees, so it
-     * used to be refused silently (UltiKits/UltiRemoteBag#35).
-     *
-     * @param event the click to inspect
-     * @return true if an item is involved
-     */
-    private boolean isItemMovementAttempt(InventoryClickEvent event) {
-        return isRealItem(event.getCurrentItem()) || isRealItem(event.getCursor())
-                || isRealItem(itemSwappedInByKey(event));
+    private static void setIcon(Grid.Builder grid, GridSlot slot, GridItem item) {
+        grid.set(slot, item);
     }
 
-    /**
-     * The viewer's own item a number-key or off-hand swap would move, or {@code null} for any other
-     * click.
-     */
-    private ItemStack itemSwappedInByKey(InventoryClickEvent event) {
-        if (event.getClick() == ClickType.SWAP_OFFHAND) {
-            return event.getWhoClicked().getInventory().getItemInOffHand();
-        }
-        int button = event.getHotbarButton();
-        if (event.getClick() == ClickType.NUMBER_KEY && button >= 0) {
-            return event.getWhoClicked().getInventory().getItem(button);
-        }
-        return null;
+    private static ItemSpec glass(Material colour) {
+        return ItemSpec.builder(colour).name(Text.plain(" ")).build();
     }
 
-    private boolean isRealItem(ItemStack item) {
-        return item != null && item.getType() != Material.AIR;
+    private Text title() {
+        return accessMode == AccessMode.READ_ONLY || editRightsLost
+                ? bagText.text("gui.title.bag_readonly", String.valueOf(pageNum))
+                : bagText.text("bag_name", String.valueOf(pageNum));
     }
 
-    /**
-     * 处理 GUI 关闭事件
-     *
-     * @param event 关闭事件
-     */
-    @Override
-    public void onClose(InventoryCloseEvent event) {
-        if (reopening || ended) {
+    /** Content slots on this screen that belong to the page, counting neither the toolbar row nor the empty tail. */
+    private int visibleSlots() {
+        return Math.min(slotsPerScreen, effectiveCapacity - screen * slotsPerScreen);
+    }
+
+    // ==================== Button actions ====================
+
+    /** Back to the bag list. Closing this window writes and releases what it holds, as closing it by hand does. */
+    private void backToMainPage() {
+        SoundUtil.playPageSound(viewer, config);
+        new RemoteBagMainGUI(viewer, plugin, bagService, lockService, config, ui, scheduler, bagText).open();
+    }
+
+    /** The read-only window's Refresh: show the page as stored now, and take edit mode if the page is free now. */
+    private void refresh() {
+        if (!readPage(Load.REFRESH)) {
             return;
         }
-        boolean lifecycle = closingForLifecycle || event.getReason() == InventoryCloseEvent.Reason.DISCONNECT
-                || event.getReason() == InventoryCloseEvent.Reason.DEATH
-                || event.getReason() == InventoryCloseEvent.Reason.UNLOADED;
-        if (!lifecycle && config.isRequireManualSave() && confirmEditable(false) && hasUnsavedChanges()
-                && scheduleReopen()) {
-            announceManualSaveRequired();
+        if (lockService.isClaimedElsewhere(ownerUuid, pageNum)) {
+            // Still being edited on another server: stay read-only, say why, and show the page as stored now.
+            SoundUtil.playErrorSound(viewer, config);
+            bagText.send(viewer, "bag_read_only_other_server");
+            reloadContainer();
             return;
         }
-        finishClose();
-    }
-
-    /**
-     * A window may close only after its live content matches what was read or explicitly saved.
-     * <p>
-     * Compares the whole logical page, not the screen on view: {@link #currentContents()} carries every content
-     * screen (configured {@code content_rows} or the retained capacity after shrinking), and the baseline may be
-     * longer or shorter than it (a stored page written at another capacity). A slot past either array's end
-     * counts as empty (UltiKits/UltiRemoteBag#38 with #37).
-     */
-    private boolean hasUnsavedChanges() {
-        if (pageRead == null) {
-            return true;
-        }
-        ItemStack[] baseline = pageRead.getItems();
-        ItemStack[] current = currentContents();
-        int length = Math.max(current.length, baseline == null ? 0 : baseline.length);
-        for (int slot = 0; slot < length; slot++) {
-            ItemStack before = baseline != null && slot < baseline.length ? baseline[slot] : null;
-            ItemStack after = slot < current.length ? current[slot] : null;
-            if (!java.util.Objects.equals(isRealItem(before) ? before : null, isRealItem(after) ? after : null)) {
-                return true;
+        if (lockService.canUpgradeToEdit(ownerUuid, pageNum)) {
+            bagText.send(viewer, "msg_upgrading_to_edit");
+            settleClose();
+            BagOpenResult result = viewer.getUniqueId().equals(ownerUuid)
+                    ? lockService.ownerOpen(ownerUuid, pageNum, viewer)
+                    : lockService.adminOpen(ownerUuid, pageNum, viewer);
+            if (result.isReadOnlyMode()) {
+                result.sendTo(bagText, viewer);
             }
+            new RemoteBagContentGUI(viewer, plugin, ownerUuid, pageNum, bagService, lockService, config,
+                    result.getAccessMode(), ui, scheduler, bagText).open();
+            return;
         }
-        return false;
+        SoundUtil.playErrorSound(viewer, config);
+        bagText.send(viewer, "msg_owner_still_using");
+        reloadContainer();
     }
 
-    private void announceManualSaveRequired() {
-        player.sendMessage(ChatColor.YELLOW + plugin.i18n("msg_manual_save_required"));
+    /** The editor's Save: wait for the page's write, or say that nothing is waiting to be written. */
+    private void saveButtonClicked() {
+        CompletableFuture<CommitOutcome> pending = inFlightCommit;
+        if (pending == null) {
+            bagText.send(viewer, "message.nothing_to_save");
+            return;
+        }
+        if (await(pending)) {
+            SoundUtil.playCloseSound(viewer, config);
+            bagText.send(viewer, "msg_bag_saved");
+        } else {
+            bagText.send(viewer, "message.saving_read_only");
+        }
     }
 
     /**
-     * Bukkit close is not cancellable. Refuse it by reopening next tick, while retaining the exact live Inventory
-     * and claim. No stored page is read and no replacement inventory is allocated (Gui.open would allocate one).
+     * Closes the window: settles it first, so this page's write and its lock are given up before whoever asks
+     * next is told the page is free, and only then takes the screen away.
      */
-    private boolean scheduleReopen() {
-        if (PENDING_REOPENS.get(player.getUniqueId()) == this) {
-            return true;
+    private void closeWindow() {
+        settleClose();
+        if (session != null && session.isOpen()) {
+            session.close();
         }
-        org.bukkit.plugin.Plugin host = Bukkit.getPluginManager().getPlugin("UltiTools");
-        if (host == null || !host.isEnabled()) {
-            return false; // Lifecycle unavailable: the existing safety-save path must run instead.
-        }
-        PENDING_REOPENS.put(player.getUniqueId(), this);
+    }
+
+    /** Waits at most {@link #WAIT_FOR_WRITE_MILLIS} for a write the viewer is being told about. */
+    private boolean await(CompletableFuture<CommitOutcome> pending) {
         try {
-            reopenTask = Bukkit.getScheduler().runTask(host, this::reopenRefusedClose);
-            return true;
-        } catch (RuntimeException e) {
-            PENDING_REOPENS.remove(player.getUniqueId(), this);
-            plugin.getLogger().warn(e, plugin.i18n("msg_manual_reopen_failed"));
+            CommitOutcome outcome = pending.get(WAIT_FOR_WRITE_MILLIS, TimeUnit.MILLISECONDS);
+            return outcome == CommitOutcome.WRITTEN || outcome == CommitOutcome.UNCHANGED;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (ExecutionException | TimeoutException e) {
             return false;
         }
     }
 
-    private void reopenRefusedClose() {
-        if (PENDING_REOPENS.get(player.getUniqueId()) != this) {
+    /** Shows the page as stored now, so a window whose write was refused cannot keep showing its own version. */
+    private void refreshFromStoredPage() {
+        if (!readPage(Load.REDRAW)) {
             return;
         }
-        // Successful explicit save, changed config, departed player, or invalid claim: complete using the existing
-        // safety save/kept-write/return protocol. No stale inventory may reopen after quit or disable.
-        if (!player.isOnline() || !config.isRequireManualSave() || !confirmEditable(false) || !hasUnsavedChanges()) {
-            finishClose();
+        reloadContainer();
+    }
+
+    /** Puts the page this window just read into its container and redraws the screen (server thread). */
+    private void reloadContainer() {
+        if (container == null || ended) {
             return;
         }
-        reopening = true;
         try {
-            // Close any intervening view before registering this page, just as Gui.open's fake close does.
-            player.closeInventory();
-            InventoryAPI.getInstance().getPlayers().put(player.getUniqueId(), this);
-            setClosed(false);
-            preserveNextOpen = true;
-            InventoryView opened = player.openInventory(getInventory());
-            // Observe the actual view too: a cancelled/replaced open must never drop our live contents.
-            if (opened == null || !getInventory().equals(player.getOpenInventory().getTopInventory())) {
-                player.sendMessage(ChatColor.YELLOW + plugin.i18n("msg_manual_reopen_failed"));
-                finishClose();
-                InventoryAPI.getInstance().getPlayers().remove(player.getUniqueId(), this);
-            } else {
-                clearPendingReopen();
+            if (container.state() == ContainerState.FAILED || container.state() == ContainerState.ENDED) {
+                // A frozen container cannot be reloaded: the viewer reopens the page to see the stored one.
+                return;
             }
-        } catch (RuntimeException e) {
-            plugin.getLogger().warn(e, plugin.i18n("msg_manual_reopen_failed"));
-            finishClose();
-            InventoryAPI.getInstance().getPlayers().remove(player.getUniqueId(), this);
-        } finally {
-            reopening = false;
+            container.load(contentsAsList(shownContents));
+        } catch (IllegalStateException e) {
+            // COMMITTING: this window shows what it shows until the write settles, and settles again after.
+            plugin.getLogger().warn(e, bagText.log("log_bag_update_failed"));
+            return;
+        }
+        if (session != null && session.isOpen()) {
+            session.update(grid());
         }
     }
 
-    private void clearPendingReopen() {
-        PENDING_REOPENS.remove(player.getUniqueId(), this);
-        if (reopenTask != null) {
-            reopenTask.cancel();
-            reopenTask = null;
-        }
+    // ==================== Closing ====================
+
+    /** The UI service's result for this window: whatever ended it, the window is settled once. */
+    private void sessionSettled(UiResult<Ack> result, Throwable failure) {
+        settleClose();
     }
 
-    /** Completes an actual close; lifecycle and failed reopen always use the existing safety-save protocol. */
-    private void finishClose() {
-        clearPendingReopen();
+    /**
+     * Ends this window: writes what its container still holds through that container, releases its lock and its
+     * own session's claim, and drops the read cache of a player who is not on this server. Idempotent.
+     */
+    private void settleClose() {
+        if (settled()) {
+            return;
+        }
+        if (!org.bukkit.Bukkit.isPrimaryThread()) {
+            // A container belongs to the server thread, and its answer must be applied there; a close reported
+            // from anywhere else is ordered onto it rather than run against container state it may not touch.
+            scheduler.global().execute(this::settleCloseNow);
+            return;
+        }
+        settleCloseNow();
+    }
+
+    private void settleCloseNow() {
+        OPEN.remove(viewer.getUniqueId(), this);
         try {
-            if (confirmEditable(false) && (!config.isRequireManualSave() || hasUnsavedChanges())) {
-                saveCurrentContents(false);
-                SoundUtil.playCloseSound(player, config);
+            if (container != null) {
+                // The framework's own end-of-container commit runs the store for any change this page has not
+                // written yet; a write already in flight is joined, not started again.
+                awaitContainerEnd(container.end());
             }
         } finally {
-            ended = true;
             releaseLock();
             bagService.forgetUnlessOnline(ownerUuid);
         }
     }
 
-    /** Refuses bag navigation until the current edit was explicitly saved, including the one-tick close gap. */
-    public static boolean refuseUnsavedNavigation(Player viewer) {
-        RemoteBagContentGUI window = pendingOrCurrent(viewer);
-        if (window == null) {
-            return false;
-        }
-        if (window.config.isRequireManualSave() && window.confirmEditable(true) && window.hasUnsavedChanges()) {
-            window.announceManualSaveRequired();
+    /** Marks this window settled; true if it already was. */
+    private synchronized boolean settled() {
+        if (ended) {
             return true;
         }
-        if (PENDING_REOPENS.get(viewer.getUniqueId()) == window) {
-            window.finishClose();
-        }
+        ended = true;
         return false;
     }
 
-    private static RemoteBagContentGUI pendingOrCurrent(Player viewer) {
-        if (viewer == null) {
-            return null;
+    /**
+     * Ends a container and gives its write the same bounded wait 6.x gave a close-time save: one storage call's
+     * deadline. A write that does not answer in that time is kept and retried by the claim service, which holds the
+     * page's claim until it settles, so waiting here is a courtesy to the next writer, not a correctness rule.
+     */
+    private void awaitContainerEnd(CompletionStage<?> ending) {
+        try {
+            ending.toCompletableFuture().get(WAIT_FOR_WRITE_MILLIS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException e) {
+            plugin.getLogger().warn(e.getCause(), bagText.log("log_bag_update_failed"));
+        } catch (TimeoutException e) {
+            // Still going: the claim service keeps the page's changes and its claim until it lands or is refused.
         }
-        RemoteBagContentGUI pending = PENDING_REOPENS.get(viewer.getUniqueId());
-        if (pending != null) {
-            return pending;
+    }
+
+    /** Releases this window's lock, and with it its own session's edit claim (named by its token). */
+    private void releaseLock() {
+        if (claimToken == null) {
+            lockService.release(ownerUuid, pageNum, viewer.getUniqueId());
+        } else {
+            lockService.release(ownerUuid, pageNum, viewer.getUniqueId(), claimToken);
         }
-        Gui current = InventoryAPI.getInstance() == null ? null
-                : InventoryAPI.getInstance().getPlayersCurrentGui(viewer);
-        return current instanceof RemoteBagContentGUI ? (RemoteBagContentGUI) current : null;
     }
 
     /** Whether this window may change its page: opened for editing, and not turned read-only since. */
@@ -998,196 +779,181 @@ public class RemoteBagContentGUI extends BaseInventoryPage {
         return accessMode == AccessMode.EDIT && !editRightsLost;
     }
 
+    /** Stops this window writing anything more, and tells the viewer why. */
+    private void turnReadOnly(String messageKey) {
+        editRightsLost = true;
+        SoundUtil.playErrorSound(viewer, config);
+        bagText.send(viewer, messageKey);
+        try {
+            if (container != null && container.state() == ContainerState.EDITABLE) {
+                container.setReadOnly(true);
+            }
+        } catch (IllegalStateException e) {
+            plugin.getLogger().warn(e, bagText.log("log_bag_update_failed"));
+        }
+        if (session != null && session.isOpen()) {
+            session.update(grid());
+        }
+    }
+
+    /** Gives the viewer back every item the page holds beyond what it read (items taken out stay taken out). */
+    private void giveBackPutIns() {
+        List<ItemStack> putIn = ItemReturns.putIn(pageRead == null ? null : pageRead.getItems(), shownContents);
+        if (!putIn.isEmpty()) {
+            ItemReturns.giveBack(viewer, plugin.getLogger(), bagText, ownerUuid, pageNum, putIn);
+        }
+    }
+
+    // ==================== Shared entry points ====================
+
     /**
-     * Whether this window may change its page right now, asking its edit claim first (from memory, no database
-     * call): a lost claim turns it read-only and gives back the items put in; a claim that could not be confirmed
-     * turns it read-only and keeps what it shows as a write made later (UltiKits/UltiRemoteBag#54, gate 1 F1). Asked
-     * before every edit click and drag, and before every save.
-     *
-     * @param windowStaysOpen whether the window stays open (a lost claim then redraws it from the stored page)
+     * Called on the server thread when the edit claim of {@code holderUuid}'s session on this page was lost: the
+     * window that session has open stops writing, and says so. What it had put in goes back through the claim
+     * service, which owns the snapshot of the write that was abandoned; items that had left the page stay with the
+     * player, as they did in 6.x.
      */
-    private boolean confirmEditable(boolean windowStaysOpen) {
-        if (!isEditable()) {
-            return false;
-        }
-        BagEditClaimService claims = lockService.getClaimService();
-        if (claims == null) {
-            return true;
-        }
-        switch (claims.editState(ownerUuid, pageNum, claimToken)) {
-            case LOST:
-                loseEditRights(windowStaysOpen);
-                return false;
-            case UNCONFIRMED:
-                keepAndTurnReadOnly();
-                return false;
-            default:
-                return true;
+    public static void claimLost(UUID holderUuid, UUID ownerUuid, int page, String token) {
+        RemoteBagContentGUI window = openWindowOf(holderUuid, ownerUuid, page);
+        if (window != null && window.isEditable() && window.holdsClaim(token)) {
+            window.turnReadOnly("bag_claim_lost_read_only");
         }
     }
 
     /**
-     * Called on the main thread when the edit claim of {@code holderUuid}'s session on this page could not be
-     * confirmed -- a renewal threw or did not answer in time (UltiKits/UltiRemoteBag#54; maintainer decision 3: "a
-     * failed renewal puts the window into read-only immediately"). The window that session has open turns read-only
-     * at once, and what it shows is kept and written as soon as the claim is confirmed again.
-     *
-     * @param holderUuid the player whose editing session holds the claim
-     * @param ownerUuid  the bag owner
-     * @param page       the page number
-     * @param token      the claim's session token; a window holding another claim is left alone
+     * Called on the server thread when the claim could not be confirmed: the window stops writing at once and what
+     * it shows is kept, to be written as soon as the claim is confirmed again; nothing is given back, because that
+     * write can still land (UltiKits/UltiRemoteBag#54).
      */
     public static void claimTroubled(UUID holderUuid, UUID ownerUuid, int page, String token) {
         RemoteBagContentGUI window = openWindowOf(holderUuid, ownerUuid, page);
-        if (window != null && window.isEditable() && window.holdsClaim(token)) {
-            window.keepAndTurnReadOnly();
-        }
-    }
-
-    /**
-     * Called on the main thread when a kept write of a page settled (written, refused or abandoned): every
-     * read-only window of the page on this server shows the page as stored now (UltiKits/UltiRemoteBag#54).
-     *
-     * @param ownerUuid the bag owner
-     * @param page      the page number
-     */
-    public static void keptWriteSettled(UUID ownerUuid, int page) {
-        if (InventoryAPI.getInstance() == null || Bukkit.getServer() == null) {
+        if (window == null || !window.isEditable() || !window.holdsClaim(token)) {
             return;
         }
-        for (Player viewer : new ArrayList<>(Bukkit.getOnlinePlayers())) {
-            Gui current = InventoryAPI.getInstance().getPlayersCurrentGui(viewer);
-            if (current instanceof RemoteBagContentGUI) {
-                RemoteBagContentGUI window = (RemoteBagContentGUI) current;
-                if (window.pageNum == page && ownerUuid.equals(window.ownerUuid) && !window.isEditable()) {
-                    try {
-                        window.loadBagContents();
-                    } catch (RuntimeException e) {
-                        // A view that cannot be redrawn now is redrawn by its Refresh button.
-                        window.plugin.getLogger().warn(e, window.plugin.i18n("log_bag_update_failed"));
-                    }
+        ItemStack[] items = window.containerContents();
+        BagEditClaimService claims = window.lockService.getClaimService();
+        if (claims != null && (window.pageRead == null || items == null || !claims.keepWindow(
+                holderUuid, ownerUuid, page, items, window.pageRead, token))) {
+            window.turnReadOnly("bag_claim_lost_read_only");
+            return;
+        }
+        window.turnReadOnly("bag_storage_trouble_read_only");
+    }
+
+    /**
+     * Called on the server thread when a kept write of a page settled: every window of the page on this server
+     * that is not itself writing shows the page as stored now (UltiKits/UltiRemoteBag#54).
+     */
+    public static void keptWriteSettled(UUID ownerUuid, int page) {
+        for (RemoteBagContentGUI window : OPEN.values()) {
+            if (window.pageNum == page && ownerUuid.equals(window.ownerUuid)
+                    && (!window.isEditable() || window.writeInFlight)) {
+                try {
+                    window.refreshFromStoredPage();
+                } catch (RuntimeException e) {
+                    // A view that cannot be redrawn now is redrawn by its Refresh button.
+                    window.plugin.getLogger().warn(e, window.bagText.log("log_bag_update_failed"));
                 }
             }
         }
     }
 
     /**
-     * Module disable (UltiKits/UltiRemoteBag#54, gate 1 F3): every edit window still open keeps what it shows as a
-     * write -- the module's final flush writes it, or logs it -- and closes. Main thread.
+     * Whether {@code holderUuid} is, right now, looking at this bag page. This is what {@link BagLockService} asks
+     * before letting a lock's timeout reclaim it: a holder who is online with the page open has not ended their
+     * session. Presence is read from this registry and the open session, never kept in a flag, so a window that
+     * stopped being open for any reason -- quit, death, another plugin's close, a replaced session -- cannot leave
+     * a lock immortal.
      */
-    public static void keepOpenEditWindowsForDisable() {
-        java.util.Set<RemoteBagContentGUI> windows = new java.util.LinkedHashSet<>(PENDING_REOPENS.values());
-        if (InventoryAPI.getInstance() != null && Bukkit.getServer() != null) {
-            for (Player viewer : new ArrayList<>(Bukkit.getOnlinePlayers())) {
-                Gui current = InventoryAPI.getInstance().getPlayersCurrentGui(viewer);
-                if (current instanceof RemoteBagContentGUI) {
-                    windows.add((RemoteBagContentGUI) current);
-                }
-            }
+    public static boolean isPageOpenBy(UUID ownerUuid, int pageNum, UUID holderUuid) {
+        if (ownerUuid == null || holderUuid == null) {
+            return false;
         }
-        for (RemoteBagContentGUI window : windows) {
-            window.keepForDisable();
+        RemoteBagContentGUI window = OPEN.get(holderUuid);
+        return window != null && !window.ended && window.pageNum == pageNum && ownerUuid.equals(window.ownerUuid)
+                && window.session != null && window.session.isOpen();
+    }
+
+    /**
+     * Closes this player's open content window before another page is decided for them, so the page it holds is
+     * written and its lock released before the new page's lock is arbitracted (UltiKits/UltiRemoteBag#41). The UI
+     * service would close it when the new window opens, but only after the new page had been decided.
+     */
+    public static void closeOpenWindow(Player viewer) {
+        if (viewer == null) {
+            return;
+        }
+        RemoteBagContentGUI window = OPEN.get(viewer.getUniqueId());
+        if (window != null) {
+            window.closeWindow();
         }
     }
 
-    private void keepForDisable() {
-        clearPendingReopen();
-        closingForLifecycle = true;
-        try {
-            if (isEditable()) {
-                BagEditClaimService claims = lockService.getClaimService();
-                if (claims == null) {
-                    saveCurrentContents(false);
-                } else if (pageRead == null
-                        || !claims.keepWindow(player.getUniqueId(), ownerUuid, pageNum, currentContents(), pageRead, claimToken)) {
-                    // Lost: nothing may be written; what was put in goes back.
-                    loseEditRights(false);
-                }
-                editRightsLost = true;
-            }
-        } finally {
-            releaseLock();
-            bagService.forgetUnlessOnline(ownerUuid);
-            player.closeInventory();
+    /** What {@link #flushOpenEditPage} did; three answers, as in 6.x, because the caller must not claim a save. */
+    public enum FlushOutcome {
+        /** No flushable page was open; nothing was written (nothing is ever written from the cache). */
+        NO_OPEN_PAGE,
+        /** The open page's write landed, or the page held nothing the database did not already have. */
+        WRITTEN,
+        /** The open page did not write: it no longer holds edit authority, or its write has not settled. */
+        NOT_WRITTEN
+    }
+
+    /**
+     * Waits for the write of the edit page {@code viewer} has open, so {@code /bag save} can report the page they
+     * are looking at. It never starts a write of its own: every change was written when it was made.
+     *
+     * <p>The page must also be a page of the sender's OWN bag: an administrator looking at somebody else's bag
+     * through {@code /bag see} holds a page whose viewer is the admin and whose owner is the target, and writing it
+     * from this command would write the target's data on a command about the sender. A read-only page is skipped
+     * for the same reason: writing a stale view back would overwrite the owner's page.
+     */
+    public static FlushOutcome flushOpenEditPage(Player viewer) {
+        if (viewer == null) {
+            return FlushOutcome.NO_OPEN_PAGE;
+        }
+        RemoteBagContentGUI window = OPEN.get(viewer.getUniqueId());
+        if (window == null || !window.isEditable() || !viewer.getUniqueId().equals(window.ownerUuid)) {
+            return FlushOutcome.NO_OPEN_PAGE;
+        }
+        CompletableFuture<CommitOutcome> pending = window.inFlightCommit;
+        return pending == null ? FlushOutcome.NOT_WRITTEN
+                : window.await(pending) ? FlushOutcome.WRITTEN : FlushOutcome.NOT_WRITTEN;
+    }
+
+    /**
+     * Saves the edit page {@code viewer} still has open, whoever's bag it is, before their quit releases its lock.
+     * The UI service ends the window when the player disconnects, so this normally finds nothing; it exists so the
+     * quit listener does not depend on that order.
+     */
+    public static void saveOpenEditPageOnQuit(Player viewer) {
+        if (viewer == null) {
+            return;
+        }
+        RemoteBagContentGUI window = OPEN.get(viewer.getUniqueId());
+        if (window != null) {
+            window.settleClose();
+        }
+    }
+
+    /**
+     * Module disable: every window still open stops, and its page is settled through its own container; the claim
+     * service then writes every kept write for a bounded time and releases the claims this server holds
+     * (UltiKits/UltiRemoteBag#54, gate 1 F3). The framework's own unload has usually ended these windows already;
+     * this is what is left when it has not.
+     */
+    public static void keepOpenEditWindowsForDisable() {
+        for (RemoteBagContentGUI window : List.copyOf(OPEN.values())) {
+            window.settleClose();
         }
     }
 
     /** The open window of {@code holderUuid} on this page, or {@code null}. */
     private static RemoteBagContentGUI openWindowOf(UUID holderUuid, UUID ownerUuid, int page) {
-        RemoteBagContentGUI pending = PENDING_REOPENS.get(holderUuid);
-        if (pending != null && pending.pageNum == page && ownerUuid.equals(pending.ownerUuid)) {
-            return pending;
-        }
-        if (holderUuid == null || InventoryAPI.getInstance() == null || Bukkit.getServer() == null) {
+        RemoteBagContentGUI window = holderUuid == null ? null : OPEN.get(holderUuid);
+        if (window == null || window.ended || window.pageNum != page || !ownerUuid.equals(window.ownerUuid)) {
             return null;
         }
-        Player holder = Bukkit.getPlayer(holderUuid);
-        if (holder == null) {
-            return null;
-        }
-        Gui current = InventoryAPI.getInstance().getPlayersCurrentGui(holder);
-        if (current instanceof RemoteBagContentGUI) {
-            RemoteBagContentGUI window = (RemoteBagContentGUI) current;
-            if (window.pageNum == page && ownerUuid.equals(window.ownerUuid)) {
-                return window;
-            }
-        }
-        return null;
-    }
-
-    /**
-     * The claim could not be confirmed: read-only for good, and what the window shows is kept and written once the
-     * claim is confirmed again. Nothing is given back, because that write can still land.
-     */
-    private void keepAndTurnReadOnly() {
-        if (!isEditable()) {
-            return;
-        }
-        BagEditClaimService claims = lockService.getClaimService();
-        if (claims != null && (pageRead == null
-                || !claims.keepWindow(player.getUniqueId(), ownerUuid, pageNum, currentContents(), pageRead, claimToken))) {
-            loseEditRights(true);
-            return;
-        }
-        editRightsLost = true;
-        SoundUtil.playErrorSound(player, config);
-        player.sendMessage(plugin.i18n("bag_storage_trouble_read_only"));
-    }
-
-    /** What the window's content area holds now. */
-    private ItemStack[] currentContents() {
-        ItemStack[] contents = bufferedContents == null ? new ItemStack[configuredCapacity]
-                : java.util.Arrays.copyOf(bufferedContents, bufferedContents.length);
-        for (int i = 0; i < visibleSlots(); i++) {
-            contents[screen * screenSize + i] = getInventory().getItem(i);
-        }
-        return contents;
-    }
-
-    /**
-     * Called on the main thread when the edit claim of {@code holderUuid}'s session on this page was lost
-     * (UltiKits/UltiRemoteBag#54): the window that session has open turns read-only at once, says so, gives back
-     * the items put in since its last save, and shows the page as stored now.
-     *
-     * @param holderUuid the player whose editing session held the claim
-     * @param ownerUuid  the bag owner
-     * @param page       the page number
-     * @param token      the lost claim's session token; a window holding another claim is left alone
-     */
-    public static void claimLost(UUID holderUuid, UUID ownerUuid, int page, String token) {
-        RemoteBagContentGUI window = openWindowOf(holderUuid, ownerUuid, page);
-        if (window != null && window.isEditable() && window.holdsClaim(token)) {
-            window.loseEditRights(true);
-        }
-    }
-
-    /** Releases this window's lock, and with it its own session's edit claim (named by its token, gate 2 top-up). */
-    private void releaseLock() {
-        if (claimToken == null) {
-            lockService.release(ownerUuid, pageNum, player.getUniqueId());
-        } else {
-            lockService.release(ownerUuid, pageNum, player.getUniqueId(), claimToken);
-        }
+        return window;
     }
 
     /** Whether this window's session holds the claim with {@code token}. */
@@ -1195,279 +961,42 @@ public class RemoteBagContentGUI extends BaseInventoryPage {
         return token != null && token.equals(claimToken);
     }
 
-    /** Turns this window read-only for good, says so, and gives back what was put in since its last save. */
-    private void loseEditRights(boolean windowStaysOpen) {
-        editRightsLost = true;
-        SoundUtil.playErrorSound(player, config);
-        player.sendMessage(plugin.i18n("bag_claim_lost_read_only"));
-        giveBackPutIns();
-        if (windowStaysOpen) {
-            loadBagContents();
+    /** The page as its container holds it now, or {@code null} if the container is gone or frozen mid-write. */
+    private ItemStack[] containerContents() {
+        if (container == null) {
+            return null;
+        }
+        try {
+            return contentsFromArray(container.contents());
+        } catch (IllegalStateException e) {
+            return null;
         }
     }
 
-    /**
-     * Gives back to the viewer every item this window holds beyond what it read of its page (or what its last
-     * save wrote) -- the items put in since -- because they are not going to be stored (UltiKits/UltiRemoteBag#54;
-     * maintainer decision of 2026-10-06). Moving an item within the page counts as nothing. What does not fit in
-     * the inventory drops at the viewer's feet; one log line names the items, the player and the page. Items
-     * taken out of the page are not taken back.
-     */
-    private void giveBackPutIns() {
-        ItemReturns.giveBack(player, plugin, ownerUuid, pageNum, putInSinceRead());
+    // ==================== Page shape ====================
+
+    /** The page as a container-sized list, with empty stacks where the page holds nothing. */
+    private static List<ItemStack> contentsAsList(ItemStack[] contents) {
+        List<ItemStack> list = new ArrayList<>(RemoteBagConfig.MAX_ADDRESSABLE_SLOTS);
+        for (ItemStack item : padToContainer(contents)) {
+            list.add(item == null ? ItemStack.empty() : item);
+        }
+        return list;
     }
 
-    /** The items this window shows beyond what it read, by type and amount. */
-    private List<ItemStack> putInSinceRead() {
-        return ItemReturns.putIn(pageRead == null ? null : pageRead.getItems(), currentContents());
-    }
-    
-    /**
-     * 将该玩家当前打开的编辑模式内容页写入背包服务并持久化
-     * <p>
-     * Persists the content page {@code viewer} currently has open, if it is one of these pages and
-     * it is in edit mode. Returns whether anything was written, so a caller can tell "there was
-     * nothing open" from "the open page was flushed".
-     * <p>
-     * The open page is resolved through {@link InventoryAPI#getPlayersCurrentGui(Player)} — the same
-     * player-to-page map the GUI library's listener consults to decide which page receives a click,
-     * so this cannot disagree with what the player is actually looking at.
-     * <p>
-     * The page must also be a page of the sender's OWN bag. {@code /bag save} persists the sender's
-     * pages, and an admin viewing someone else's bag through {@code /bag see} holds a page whose
-     * viewer is the admin while its owner is the target — so a viewer-identity check would be
-     * tautologically true there and the command would write the target's data. The comparison is
-     * therefore against {@link #ownerUuid}. An admin's own edits to someone else's page are still
-     * saved by that page's Save button and by closing it, which is where that write belongs.
-     * <p>
-     * A read-only page is deliberately skipped: its live inventory is another player's bag being
-     * looked at, and writing it back would let a viewer's stale view overwrite the owner's page.
-     *
-     * @param viewer 玩家 / the player whose open page should be flushed
-     * @return what happened, so the caller can report a save only when one occurred
-     */
-    public static FlushOutcome flushOpenEditPage(Player viewer) {
-        if (viewer == null || InventoryAPI.getInstance() == null) {
-            return FlushOutcome.NO_OPEN_PAGE;
-        }
-
-        RemoteBagContentGUI page = pendingOrCurrent(viewer);
-        if (page == null) {
-            return FlushOutcome.NO_OPEN_PAGE;
-        }
-        if (!page.isEditable()
-                || !viewer.getUniqueId().equals(page.ownerUuid)) {
-            return FlushOutcome.NO_OPEN_PAGE;
-        }
-        if (!page.confirmEditable(true)) {
-            // It turned read-only just now and has said why (UltiKits/UltiRemoteBag#54).
-            return FlushOutcome.NOT_WRITTEN;
-        }
-
-        return page.saveCurrentContents() ? FlushOutcome.WRITTEN : FlushOutcome.NOT_WRITTEN;
+    /** The page as an array of container size, detached from wherever the given stacks live. */
+    private static ItemStack[] contentsFromArray(List<ItemStack> contents) {
+        return padToContainer(contents.toArray(new ItemStack[0]));
     }
 
-    /**
-     * Saves the edit-mode page {@code viewer} still has open, whoever's bag it is, before their quit
-     * releases its lock. Paper closes a quitting player's window before the quit event, so this normally
-     * finds nothing; it exists so the quit listener does not depend on that order.
-     *
-     * @param viewer the quitting player
-     */
-    public static void saveOpenEditPageOnQuit(Player viewer) {
-        if (viewer == null || InventoryAPI.getInstance() == null) {
-            return;
-        }
-        RemoteBagContentGUI window = pendingOrCurrent(viewer);
-        if (window != null) {
-            window.closingForLifecycle = true;
-            if (PENDING_REOPENS.get(viewer.getUniqueId()) == window) {
-                window.finishClose();
-            } else if (window.confirmEditable(false)) {
-                window.saveCurrentContents(false);
+    /** {@code contents} as an array of exactly the container's size, {@code null}s and all. */
+    private static ItemStack[] padToContainer(ItemStack[] contents) {
+        ItemStack[] padded = new ItemStack[RemoteBagConfig.MAX_ADDRESSABLE_SLOTS];
+        if (contents != null) {
+            for (int index = 0; index < Math.min(contents.length, padded.length); index++) {
+                padded[index] = contents[index];
             }
         }
-    }
-
-    /**
-     * What {@link #flushOpenEditPage(Player)} did.
-     * <p>
-     * Three outcomes rather than a boolean, because a caller that reports "saved" has to distinguish
-     * "there was nothing open" from "there was an open page and it did
-     * not write" — the second must report nothing, since the page has already told the viewer why,
-     * whether it declined for lack of authority or the database write failed.
-     */
-    public enum FlushOutcome {
-        /** No flushable page was open; nothing was written (nothing is ever written from the cache). */
-        NO_OPEN_PAGE,
-        /** An open edit page was written (that page only). */
-        WRITTEN,
-        /**
-         * An open edit page did not write: it no longer holds edit authority, or the database write
-         * failed. Either way the page has already said so, and the caller must report nothing.
-         */
-        NOT_WRITTEN
-    }
-
-    /**
-     * Whether {@code holderUuid} is, right now, looking at this bag page.
-     * <p>
-     * This is what {@link BagLockService} asks before letting a lock's timeout reclaim it: the
-     * timeout exists to free a lock whose holder's session ended without releasing it, and a holder
-     * who is online with the page open has not ended their session.
-     * <p>
-     * Presence is READ, never stored. There is no "page is open" flag anywhere, because a flag can
-     * leak — on a crash, on a reload, on a force-close by another plugin, on a server-side inventory
-     * replacement — and a leaked flag would make a lock immortal, which is worse than the lost update
-     * it was added to prevent. Both facts below are live:
-     * <ul>
-     *   <li>{@link InventoryAPI#getPlayersCurrentGui(Player)} is the library's own player-to-page
-     *       registry, written by {@code Gui#open()} and removed by its listener on
-     *       {@link InventoryCloseEvent}. Every way a page stops being open fires that event —
-     *       quitting, Escape, another plugin's {@code closeInventory()}, opening any other
-     *       inventory — so a closed page cannot still be registered.</li>
-     *   <li>The holder's live {@link org.bukkit.inventory.InventoryView} must still be showing this
-     *       page's inventory. After a crash or a reload there is no view at all, so the lock expires
-     *       under the ordinary rule with no special case and no separate backstop.</li>
-     * </ul>
-     * The comparison is {@code equals}, not {@code ==}, deliberately:
-     * {@code org.bukkit.craftbukkit.inventory.CraftInventory#equals} compares the underlying
-     * {@code net.minecraft.world.Container}, and a view's top inventory can be a different wrapper
-     * around that same container, so reference identity would be a false negative on a real server
-     * (measured from {@code paper-1.21.11.jar}) and would leave this check silently inert.
-     *
-     * @param ownerUuid  the bag's owner
-     * @param pageNum    the page number
-     * @param holderUuid the lock holder to look for
-     * @return true if that player is online and has this very page open
-     */
-    public static boolean isPageOpenBy(UUID ownerUuid, int pageNum, UUID holderUuid) {
-        RemoteBagContentGUI pending = PENDING_REOPENS.get(holderUuid);
-        if (pending != null && !pending.ended && pending.isEditable()
-                && pending.pageNum == pageNum && pending.ownerUuid.equals(ownerUuid)) {
-            return true;
-        }
-        if (ownerUuid == null || holderUuid == null || InventoryAPI.getInstance() == null) {
-            return false;
-        }
-
-        // No server means nobody is online, so no page is open. Reached during early boot and during
-        // shutdown, when Bukkit's static server reference is not (or no longer) set.
-        if (Bukkit.getServer() == null) {
-            return false;
-        }
-
-        Player holder = Bukkit.getPlayer(holderUuid);
-        if (holder == null || !holder.isOnline()) {
-            return false;
-        }
-
-        Gui current = InventoryAPI.getInstance().getPlayersCurrentGui(holder);
-        if (!(current instanceof RemoteBagContentGUI)) {
-            return false;
-        }
-
-        RemoteBagContentGUI page = (RemoteBagContentGUI) current;
-        if (page.pageNum != pageNum || !ownerUuid.equals(page.ownerUuid)) {
-            return false;
-        }
-
-        InventoryView view = holder.getOpenInventory();
-        return view != null && page.getInventory().equals(view.getTopInventory());
-    }
-
-    /**
-     * 保存当前 GUI 中的内容到背包服务
-     * <p>
-     * Writes this page's live inventory as the page, conditionally on what the window read
-     * ({@link RemoteBagService#savePage}, UltiKits/UltiRemoteBag#54); no other page is written.
-     * <p>
-     * Defence in depth, explicitly secondary: the primary protection against a stale page
-     * overwriting a newer one is that a lock can no longer expire while its page is open
-     * ({@link #isPageOpenBy}), so two pages of the same bag can no longer be open in edit mode at
-     * once. This guard exists in case some path still gets there, and it asks the LIVE lock rather
-     * than the {@code accessMode} this page was constructed with.
-     * <p>
-     * {@link BagLockService#mayWrite} answers true when no lock is held at all, which is the ordinary
-     * benign case — the lock expired and nobody took it — and that case must keep saving. A guard
-     * that refused there would silently stop persisting every normal session.
-     *
-     * @return true if the contents were written
-     */
-    private boolean saveCurrentContents() {
-        return saveCurrentContents(true);
-    }
-
-    /**
-     * @param windowStaysOpen whether the window stays open after this save (Save button, {@code /bag save}), so
-     *                        a refused save also redraws it from the page as stored now
-     */
-    private boolean saveCurrentContents(boolean windowStaysOpen) {
-        if (!confirmEditable(windowStaysOpen)) {
-            // Read-only now (UltiKits/UltiRemoteBag#54): a lost claim gave back what was put in, an unconfirmed one
-            // kept what the window shows as a write made later; either way this window writes nothing more.
-            return false;
-        }
-        if (!lockService.mayWrite(ownerUuid, pageNum, player.getUniqueId())) {
-            // Somebody else holds this page now. Writing would overwrite their committed edits with
-            // a snapshot taken before they existed. Refusing silently would trade their loss for
-            // this viewer's, so say so.
-            SoundUtil.playErrorSound(player, config);
-            player.sendMessage(ChatColor.RED + plugin.i18n("msg_save_refused_lock_taken"));
-            return false;
-        }
-
-        if (pageRead == null) {
-            // Never read: there is nothing this window's contents may be written over.
-            SoundUtil.playErrorSound(player, config);
-            player.sendMessage(ChatColor.RED + plugin.i18n("msg_save_failed"));
-            return false;
-        }
-        ItemStack[] contents = currentContents();
-        BagEditClaimService claims = lockService.getClaimService();
-        if (claims == null) {
-            // Only this page, and only over what this window read (UltiKits/UltiRemoteBag#54).
-            RemoteBagService.PageRead written = bagService.savePage(ownerUuid, pageNum, contents, pageRead);
-            if (written == null) {
-                refused(windowStaysOpen);
-                return false;
-            }
-            pageRead = written;
-            return true;
-        }
-        // Only this page, only over what this window read, and only while its claim is confirmed; a write the
-        // database does not answer is kept and retried, never given back (UltiKits/UltiRemoteBag#54, gate 1 F2).
-        BagEditClaimService.SaveResult result =
-                claims.saveWindow(player.getUniqueId(), ownerUuid, pageNum, contents, pageRead, claimToken);
-        switch (result.getOutcome()) {
-            case WRITTEN:
-                pageRead = result.getWritten();
-                return true;
-            case LOST:
-                loseEditRights(windowStaysOpen);
-                return false;
-            case KEPT:
-                editRightsLost = true;
-                SoundUtil.playErrorSound(player, config);
-                player.sendMessage(ChatColor.YELLOW + plugin.i18n("msg_save_pending"));
-                return false;
-            default:
-                refused(windowStaysOpen);
-                return false;
-        }
-    }
-
-    /**
-     * The database refused the write: the stored page is not what this window read. Reporting success here would be
-     * the same defect as reporting a save that did not happen. What was put in since the read goes back to the viewer
-     * (UltiKits/UltiRemoteBag#54); a window that stays open then shows the page as stored now and saves over that.
-     */
-    private void refused(boolean windowStaysOpen) {
-        SoundUtil.playErrorSound(player, config);
-        player.sendMessage(ChatColor.RED + plugin.i18n("msg_save_failed"));
-        giveBackPutIns();
-        if (windowStaysOpen) {
-            loadBagContents();
-        }
+        return padded;
     }
 }

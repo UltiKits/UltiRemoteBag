@@ -1,6 +1,7 @@
 package com.ultikits.plugins.remotebag.config;
 
 import com.ultikits.plugins.remotebag.text.BagText;
+import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
 import com.ultikits.ultitools.interfaces.impl.logger.PluginLogger;
 
 /**

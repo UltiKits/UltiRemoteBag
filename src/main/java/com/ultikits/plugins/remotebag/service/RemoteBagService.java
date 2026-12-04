@@ -144,16 +144,23 @@ public class RemoteBagService {
         private final PageStatus status;
         private final String contents;
         private final long lastUpdated;
+        private final Set<Integer> damagedSlots;
 
         PageRead(ItemStack[] items, boolean stored, String contents, long lastUpdated) {
-            this(items, stored ? PageStatus.READY : PageStatus.ABSENT, contents, lastUpdated);
+            this(items, stored ? PageStatus.READY : PageStatus.ABSENT, contents, lastUpdated, Set.of());
         }
 
         private PageRead(ItemStack[] items, PageStatus status, String contents, long lastUpdated) {
+            this(items, status, contents, lastUpdated, Set.of());
+        }
+
+        private PageRead(ItemStack[] items, PageStatus status, String contents, long lastUpdated,
+                         Set<Integer> damagedSlots) {
             this.items = items;
             this.status = status;
             this.contents = contents;
             this.lastUpdated = lastUpdated;
+            this.damagedSlots = Set.copyOf(damagedSlots);
         }
 
         /** The page's items as read. */
@@ -172,6 +179,15 @@ public class RemoteBagService {
 
         public boolean isWritable() {
             return status == PageStatus.ABSENT || status == PageStatus.READY;
+        }
+
+        /**
+         * The slot indexes this page holds that could not be read, in ascending order; empty unless
+         * {@link #getStatus()} is {@link PageStatus#DAMAGED_SLOTS}. The window shows these slots as unusable
+         * instead of as empty, and never writes the page over them.
+         */
+        public Set<Integer> getDamagedSlots() {
+            return damagedSlots;
         }
 
         /** The stored contents as read, in the storage format; {@code null} when none were stored. */
@@ -428,6 +444,7 @@ public class RemoteBagService {
         String data = row.getContents();
         ItemStack[] items = new ItemStack[MAX_PAGE_SLOTS];
         PageStatus status = PageStatus.READY;
+        Set<Integer> damaged = new TreeSet<>();
         try {
             Yaml yaml = new Yaml();
             Node root = data == null ? null : yaml.compose(new StringReader(data));
@@ -438,14 +455,18 @@ public class RemoteBagService {
                 Integer slot = parseSlot(owner, page, key);
                 if (slot == null) {
                     status = PageStatus.DAMAGED_SLOTS;
+                    // An index that is not an index has no slot to mark; the page is unreadable in that key only.
+                    damaged.add(UNPLACEABLE_SLOT);
                 } else if (!seen.add(key)) {
                     items[slot] = null;
+                    damaged.add(slot);
                     status = PageStatus.DAMAGED_SLOTS;
                     warnSkippedSlot(owner, page, key, "duplicate slot");
                 } else {
                     items[slot] = decodeSlot(yaml, entry.getValueNode());
                     if (items[slot] == null) {
                         warnSkippedSlot(owner, page, key, "unreadable item");
+                        damaged.add(slot);
                         status = PageStatus.DAMAGED_SLOTS;
                     }
                 }
@@ -454,8 +475,14 @@ public class RemoteBagService {
             plugin.getLogger().warn(e, bagText.log("log_bag_deserialize_failed") + pageLocation(owner, page));
             return new PageRead(new ItemStack[MAX_PAGE_SLOTS], PageStatus.UNREADABLE, data, row.getLastUpdated());
         }
-        return new PageRead(items, status, data, row.getLastUpdated());
+        return new PageRead(items, status, data, row.getLastUpdated(), damaged);
     }
+
+    /**
+     * Marks a page whose stored data holds a key that is not a slot index at all: the value has no slot to show,
+     * so the page is damaged somewhere the window cannot point at.
+     */
+    public static final int UNPLACEABLE_SLOT = -1;
 
     private static List<NodeTuple> slotNodes(Node root) {
         if (root == null) {
