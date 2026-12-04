@@ -376,6 +376,9 @@ the bag tables by hand while servers are running.
 - **Items owed to a player who left** (their save was refused after they quit) are held in memory until they join
   this server again. A restart loses them; each is logged with the player, the page and the items when it becomes
   owed and again at module stop.
+- **A protection plugin can cancel a refund drop.** If returned items do not fit in the player's inventory and a
+  third-party plugin cancels their `ItemSpawnEvent`, they may be lost; UltiRemoteBag does not bypass that protection
+  (see also [UltiTools-Reborn#1215](https://github.com/UltiKits/UltiTools-Reborn/issues/1215)).
 - **A JDBC driver call that never returns can outlive module unload.** Giving up on the call or stopping the module
   does not forcibly stop the driver. Its daemon storage thread can keep the old module's classloader in memory until
   the call returns, even if the module is loaded again. Configure driver-level timeouts such as MySQL's `socketTimeout`;

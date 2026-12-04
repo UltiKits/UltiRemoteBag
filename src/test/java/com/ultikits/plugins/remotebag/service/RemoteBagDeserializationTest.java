@@ -87,6 +87,35 @@ class RemoteBagDeserializationTest {
     }
 
     @Test
+    void malformedPageCannotBeUsedAsASaveBaseline() {
+        String damaged = "items: [";
+        store.seed(playerUuid.toString(), PAGE, damaged);
+
+        RemoteBagService.PageRead baseline = service.readPage(playerUuid, PAGE);
+        assertThat(baseline.getStatus()).isEqualTo(RemoteBagService.PageStatus.UNREADABLE);
+        assertThat(service.savePage(playerUuid, PAGE, new ItemStack[54], baseline)).isNull();
+        assertThat(store.storedContents(playerUuid.toString(), PAGE)).isEqualTo(damaged);
+    }
+
+    @Test
+    void unreadableSlotDoesNotHideGoodTailOrAllowSaving() {
+        config.setContentRows(1);
+        ItemStack retained = new ItemStack(Material.EMERALD, 3);
+        YamlConfiguration yaml = new YamlConfiguration();
+        yaml.set("items.1", "not an item");
+        yaml.set("items.53", retained);
+        String damaged = yaml.saveToString();
+        store.seed(playerUuid.toString(), PAGE, damaged);
+
+        RemoteBagService.PageRead baseline = service.readPage(playerUuid, PAGE);
+        assertThat(baseline.getStatus()).isEqualTo(RemoteBagService.PageStatus.DAMAGED_SLOTS);
+        assertThat(baseline.getItems()).hasSize(54);
+        assertThat(baseline.getItems()[53]).isEqualTo(retained);
+        assertThat(service.savePage(playerUuid, PAGE, baseline.getItems(), baseline)).isNull();
+        assertThat(store.storedContents(playerUuid.toString(), PAGE)).isEqualTo(damaged);
+    }
+
+    @Test
     @DisplayName("An item stored past the page capacity survives the load")
     void slotBeyondThePageCapacityIsNotDiscarded() {
         // 50 is past PAGE_CAPACITY (45) and inside the loader's legacy tolerance band, so this is
@@ -162,7 +191,7 @@ class RemoteBagDeserializationTest {
 
         ArgumentCaptor<String> warned = ArgumentCaptor.forClass(String.class);
         verify(pluginLogger, atLeastOnce()).warn(warned.capture());
-        assertThat(warned.getAllValues()).contains(expected);
+        assertThat(warned.getAllValues()).contains(expected + pageLocation());
     }
 
     @Test
@@ -186,7 +215,7 @@ class RemoteBagDeserializationTest {
 
         ArgumentCaptor<String> warned = ArgumentCaptor.forClass(String.class);
         verify(pluginLogger, atLeastOnce()).warn(warned.capture());
-        assertThat(warned.getAllValues()).contains(negative, padded, beyond);
+        assertThat(warned.getAllValues()).contains(negative + pageLocation(), padded + pageLocation(), beyond + pageLocation());
         assertThat(String.join("\n", warned.getAllValues())).doesNotContain("{MAX}");
     }
 
@@ -199,7 +228,7 @@ class RemoteBagDeserializationTest {
 
         service.loadBagIfNeeded(playerUuid);
 
-        verify(pluginLogger).warn(org.mockito.ArgumentMatchers.any(Throwable.class), org.mockito.ArgumentMatchers.eq(expected));
+        verify(pluginLogger).warn(org.mockito.ArgumentMatchers.any(Throwable.class), org.mockito.ArgumentMatchers.eq(expected + pageLocation()));
     }
 
     @Test
@@ -367,17 +396,14 @@ class RemoteBagDeserializationTest {
     }
 
     @Test
-    @DisplayName("A page stored entirely inside the capacity loads at exactly the capacity")
-    void anInRangePageKeepsTheConfiguredSize() {
+    @DisplayName("A sparse page loads at the fixed persisted-slot capacity")
+    void anInRangePageUsesTheSameSizeAsAPageWithATail() {
         store.seed(playerUuid.toString(), PAGE, yamlWith(3, new ItemStack(Material.DIAMOND)));
 
         service.loadBagIfNeeded(playerUuid);
         ItemStack[] page = service.getBagPage(playerUuid, PAGE);
 
-        assertThat(page.length)
-                .as("control: with every index inside the capacity the array is exactly the "
-                        + "capacity, so the grow path above is a grow and not the default")
-                .isEqualTo(45);
+        assertThat(page).hasSize(54);
         assertThat(page[3]).isEqualTo(new ItemStack(Material.DIAMOND));
     }
 
@@ -400,5 +426,9 @@ class RemoteBagDeserializationTest {
         YamlConfiguration yaml = new YamlConfiguration();
         yaml.set("items." + slot, item);
         return yaml.saveToString();
+    }
+
+    private String pageLocation() {
+        return " (owner " + playerUuid + ", page " + PAGE + ")";
     }
 }

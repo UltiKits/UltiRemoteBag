@@ -58,6 +58,7 @@ class RemoteBagServiceTest {
         UltiToolsPlugin mockPlugin = mock(UltiToolsPlugin.class);
         when(mockPlugin.getDataOperator(RemoteBagData.class)).thenReturn(dataOperator);
         lenient().when(mockPlugin.getLogger()).thenReturn(mock(PluginLogger.class));
+        lenient().when(mockPlugin.i18n(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
 
         // Stub the fluent Query DSL chain: dataOperator.query().where(...).eq(...).where(...).eq(...).list()
         lenient().when(dataOperator.query()).thenReturn(mockQuery);
@@ -701,7 +702,7 @@ class RemoteBagServiceTest {
 
             ItemStack[] page = service.getBagPage(playerUuid, 1);
             assertThat(page).isNotNull();
-            assertThat(page.length).isEqualTo(45); // the fixed page capacity
+            assertThat(page).hasSize(54).containsOnlyNulls();
         }
 
         @Test
@@ -714,7 +715,7 @@ class RemoteBagServiceTest {
 
             ItemStack[] page = service.getBagPage(playerUuid, 1);
             assertThat(page).isNotNull();
-            assertThat(page.length).isEqualTo(45);
+            assertThat(page).hasSize(54).containsOnlyNulls();
         }
 
         @Test
@@ -743,6 +744,7 @@ class RemoteBagServiceTest {
     @Nested
     @DisplayName("savePage")
     class SavePage {
+        private static final String STORED_EMPTY_PAGE = "items: {}\n";
 
         @BeforeEach
         @SuppressWarnings("PMD.AvoidAccessibilityAlteration")
@@ -774,7 +776,7 @@ class RemoteBagServiceTest {
         @Test
         @DisplayName("An existing page is written with updateIf on the contents the window read")
         void updatesConditionally() {
-            RemoteBagService.PageRead read = readOf(RemoteBagData.create(playerUuid, 1, "old-content"));
+            RemoteBagService.PageRead read = readOf(RemoteBagData.create(playerUuid, 1, STORED_EMPTY_PAGE));
             when(dataOperator.updateIf(any(RemoteBagData.class), any(WhereCondition[].class))).thenReturn(true);
 
             RemoteBagService.PageRead written = service.savePage(playerUuid, 1, new ItemStack[45], read);
@@ -783,14 +785,14 @@ class RemoteBagServiceTest {
             org.mockito.ArgumentCaptor<WhereCondition> condition = org.mockito.ArgumentCaptor.forClass(WhereCondition.class);
             verify(dataOperator).updateIf(any(RemoteBagData.class), condition.capture());
             assertThat(condition.getValue().getColumn()).isEqualTo("contents");
-            assertThat(condition.getValue().getValue()).isEqualTo("old-content");
+            assertThat(condition.getValue().getValue()).isEqualTo(STORED_EMPTY_PAGE);
             verify(dataOperator, never()).updateCounted(any());
         }
 
         @Test
         @DisplayName("A conditional write that misses is not reported as saved and logs the update-failed line")
         void aMissIsNotSaved() {
-            RemoteBagService.PageRead read = readOf(RemoteBagData.create(playerUuid, 1, "old-content"));
+            RemoteBagService.PageRead read = readOf(RemoteBagData.create(playerUuid, 1, STORED_EMPTY_PAGE));
             when(dataOperator.updateIf(any(RemoteBagData.class), any(WhereCondition[].class))).thenReturn(false);
 
             assertThat(service.savePage(playerUuid, 1, new ItemStack[45], read)).isNull();
@@ -804,7 +806,7 @@ class RemoteBagServiceTest {
         @Test
         @DisplayName("A row deleted since the window read it is reported as not saved and not re-created (UltiKits/UltiRemoteBag#50)")
         void aVanishedRowIsNotReportedAsSaved() {
-            RemoteBagService.PageRead read = readOf(RemoteBagData.create(playerUuid, 1, "old-content"));
+            RemoteBagService.PageRead read = readOf(RemoteBagData.create(playerUuid, 1, STORED_EMPTY_PAGE));
             when(mockQuery.list()).thenReturn(Collections.<RemoteBagData>emptyList());
 
             assertThat(service.savePage(playerUuid, 1, new ItemStack[45], read)).isNull();
@@ -815,7 +817,7 @@ class RemoteBagServiceTest {
         @Test
         @DisplayName("A storage failure that is not a field-access failure still propagates, as before")
         void otherStorageFailuresStillPropagate() {
-            RemoteBagService.PageRead read = readOf(RemoteBagData.create(playerUuid, 1, "old-content"));
+            RemoteBagService.PageRead read = readOf(RemoteBagData.create(playerUuid, 1, STORED_EMPTY_PAGE));
             when(dataOperator.updateIf(any(RemoteBagData.class), any(WhereCondition[].class))).thenThrow(
                     new com.ultikits.ultitools.exceptions.DataAccessException(
                             com.ultikits.ultitools.exceptions.ErrorCode.DATA_ENTITY_INVALID, "database is down"));
@@ -832,7 +834,7 @@ class RemoteBagServiceTest {
             pluginField.setAccessible(true);
             UltiToolsPlugin plugin = (UltiToolsPlugin) pluginField.get(service);
             when(plugin.i18n(anyString())).thenAnswer(com.ultikits.plugins.remotebag.i18n.CatalogueText.answer("zh"));
-            RemoteBagService.PageRead read = readOf(RemoteBagData.create(playerUuid, 1, "old-content"));
+            RemoteBagService.PageRead read = readOf(RemoteBagData.create(playerUuid, 1, STORED_EMPTY_PAGE));
             when(dataOperator.updateIf(any(RemoteBagData.class), any(WhereCondition[].class))).thenThrow(
                     new com.ultikits.ultitools.exceptions.DataAccessException(
                             com.ultikits.ultitools.exceptions.ErrorCode.DATA_ENTITY_INVALID, "Failed to access entity fields",
@@ -1414,95 +1416,54 @@ class RemoteBagServiceTest {
         }
     }
 
-    // ==================== deserializeItems ====================
-
     @Nested
-    @DisplayName("deserializeItems")
-    class DeserializeItems {
+    @DisplayName("stored page decoding")
+    class StoredPageDecoding {
+
+        private RemoteBagService.PageRead readContents(String contents) {
+            when(mockQuery.list()).thenReturn(Collections.singletonList(RemoteBagData.create(playerUuid, 1, contents)));
+            return service.readPage(playerUuid, 1);
+        }
 
         @Test
         @DisplayName("Should return empty array for null data")
-        void returnsEmptyForNull() throws Exception {
-            Method deserialize = RemoteBagService.class.getDeclaredMethod(
-                    "deserializeItems", String.class, int.class);
-            deserialize.setAccessible(true);
-
-            ItemStack[] result = (ItemStack[]) deserialize.invoke(service, (String) null, 1);
-
-            assertThat(result).isNotNull();
-            assertThat(result.length).isEqualTo(45); // the fixed page capacity
+        void returnsEmptyForNull() {
+            RemoteBagService.PageRead result = readContents(null);
+            assertThat(result.getStatus()).isEqualTo(RemoteBagService.PageStatus.READY);
+            assertThat(result.getItems()).hasSize(54).containsOnlyNulls();
         }
 
         @Test
         @DisplayName("Should return empty array for empty string")
-        void returnsEmptyForEmptyString() throws Exception {
-            Method deserialize = RemoteBagService.class.getDeclaredMethod(
-                    "deserializeItems", String.class, int.class);
-            deserialize.setAccessible(true);
-
-            ItemStack[] result = (ItemStack[]) deserialize.invoke(service, "", 1);
-
-            assertThat(result).isNotNull();
-            assertThat(result.length).isEqualTo(45);
+        void returnsEmptyForEmptyString() {
+            RemoteBagService.PageRead result = readContents("");
+            assertThat(result.getStatus()).isEqualTo(RemoteBagService.PageStatus.READY);
+            assertThat(result.getItems()).hasSize(54).containsOnlyNulls();
         }
 
         @Test
-        @DisplayName("Should handle invalid YAML gracefully")
-        void handlesInvalidYaml() throws Exception {
-            Method deserialize = RemoteBagService.class.getDeclaredMethod(
-                    "deserializeItems", String.class, int.class);
-            deserialize.setAccessible(true);
-
-            // Invalid YAML that will cause a parse error
-            ItemStack[] result = (ItemStack[]) deserialize.invoke(service, "not: valid: yaml: {{{}}}", 1);
-
-            // Should return empty array (exception caught)
-            assertThat(result).isNotNull();
-            assertThat(result.length).isEqualTo(45);
+        @DisplayName("Invalid YAML is unreadable, not an empty page")
+        void handlesInvalidYaml() {
+            RemoteBagService.PageRead result = readContents("not: valid: yaml: {{{}}}");
+            assertThat(result.getStatus()).isEqualTo(RemoteBagService.PageStatus.UNREADABLE);
+            assertThat(result.getItems()).hasSize(54).containsOnlyNulls();
         }
 
         @Test
-        @DisplayName("Should return empty array for YAML without items section")
-        void returnsEmptyForNoItemsSection() throws Exception {
-            Method deserialize = RemoteBagService.class.getDeclaredMethod(
-                    "deserializeItems", String.class, int.class);
-            deserialize.setAccessible(true);
-
-            // Valid YAML but no "items" section
-            ItemStack[] result = (ItemStack[]) deserialize.invoke(service, "other_key: value\n", 1);
-
-            assertThat(result).isNotNull();
-            assertThat(result.length).isEqualTo(45);
-            // All slots should be null
-            for (ItemStack item : result) {
-                assertThat(item).isNull();
-            }
+        @DisplayName("Nonempty YAML without a recognizable items section is unreadable")
+        void refusesYamlWithoutItemsSection() {
+            RemoteBagService.PageRead result = readContents("other_key: value\n");
+            assertThat(result.getStatus()).isEqualTo(RemoteBagService.PageStatus.UNREADABLE);
+            assertThat(result.getItems()).hasSize(54).containsOnlyNulls();
         }
 
         @Test
-        @DisplayName("Should iterate items section keys when section exists")
-        void iteratesItemsSectionKeys() throws Exception {
-            Method deserialize = RemoteBagService.class.getDeclaredMethod(
-                    "deserializeItems", String.class, int.class);
-            deserialize.setAccessible(true);
-
-            // Valid YAML with items configuration section.
-            // Use simple subsection structure so isConfigurationSection("items") returns true
-            // and getKeys(false) returns keys, exercising lines 190-193.
-            // yaml.getItemStack("items.0") on a non-ItemStack section returns null (no throw).
+        @DisplayName("Non-item mappings preserve the page shape but prevent saving")
+        void detectsUnreadableSlotMappings() {
             String yaml = "items:\n  '0':\n    type: STONE\n  '5':\n    type: DIRT\n";
-
-            ItemStack[] result = (ItemStack[]) deserialize.invoke(service, yaml, 1);
-
-            // getItemStack on a section that is not a serialized ItemStack returns null without
-            // throwing, so both keys parse as slot numbers and both slots stay empty. Asserted
-            // directly: the catch(Exception e) { assertThat(e).isNotNull(); } this case used to
-            // carry passed on ANY throwable, including one from the reflection call itself, so it
-            // could not tell "the keys were iterated" from "nothing ran at all".
-            assertThat(result).isNotNull();
-            assertThat(result.length).isEqualTo(45);
-            assertThat(result[0]).isNull();
-            assertThat(result[5]).isNull();
+            RemoteBagService.PageRead result = readContents(yaml);
+            assertThat(result.getStatus()).isEqualTo(RemoteBagService.PageStatus.DAMAGED_SLOTS);
+            assertThat(result.getItems()).hasSize(54).containsOnlyNulls();
         }
     }
 
