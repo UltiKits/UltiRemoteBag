@@ -1,6 +1,5 @@
 package com.ultikits.plugins.remotebag.testsupport;
 
-import com.ultikits.plugins.remotebag.MockBukkitSupport;
 import com.ultikits.plugins.remotebag.UltiRemoteBag;
 import com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper;
 import com.ultikits.plugins.remotebag.config.RemoteBagConfig;
@@ -12,31 +11,28 @@ import com.ultikits.plugins.remotebag.listener.BagListener;
 import com.ultikits.plugins.remotebag.service.BagEditClaimService;
 import com.ultikits.plugins.remotebag.service.BagLockService;
 import com.ultikits.plugins.remotebag.service.RemoteBagService;
+import com.ultikits.plugins.remotebag.text.BagText;
+import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
 import com.ultikits.ultitools.context.SimpleContainer;
+import com.ultikits.ultitools.scheduling.Scheduler;
+import com.ultikits.ultitools.ui.UiService;
 import com.ultikits.ultitools.entities.WhereCondition;
 import com.ultikits.ultitools.interfaces.DataOperator;
 import com.ultikits.ultitools.interfaces.impl.data.json.SimpleJsonDataOperator;
 import com.ultikits.ultitools.interfaces.impl.data.sqlite.SQLiteDataOperator;
 import com.ultikits.ultitools.interfaces.impl.logger.PluginLogger;
 
-import mc.obliviate.inventory.InventoryAPI;
-
-import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
-import org.bukkit.event.HandlerList;
+import org.bukkit.Material;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
-import org.bukkit.event.inventory.InventoryCloseEvent;
-import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.inventory.InventoryType;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
-import org.mockbukkit.mockbukkit.MockBukkit;
 import org.mockbukkit.mockbukkit.ServerMock;
 import org.mockbukkit.mockbukkit.entity.PlayerMock;
 import org.sqlite.SQLiteDataSource;
@@ -63,9 +59,10 @@ import static org.mockito.Mockito.mock;
  * (UltiKits/UltiRemoteBag#54, Phase 17 plan 17-84).
  *
  * <h2>What is real</h2>
- * One live MockBukkit server hosts the players and the GUI library ({@link InventoryAPI}), so pages are
- * opened, clicked and closed through real events and the library's own listener, as in
- * {@code OwnerPresenceLockHandoverTest}. Each "server" is its own {@link RemoteBagService},
+ * The live MockBukkit server is the one {@code @UltiToolsTest(UltiRemoteBag.class)} booted, so every page
+ * window here is a real framework window: its container is the framework's own {@code SlotContainer}, and
+ * pages are opened, clicked and closed through real events and the framework's own UI listener, as in
+ * {@code KitEditorGestureTest}. Each "server" is its own {@link RemoteBagService},
  * {@link BagLockService} and {@link BagListener}, with its own logger, exactly as two server processes
  * have their own beans. Both read and write one store: one instance of the framework's real
  * {@link SimpleJsonDataOperator}, which hands out detached copies of its rows and performs
@@ -117,8 +114,17 @@ public final class SharedDatabaseServers {
         SQLITE
     }
 
+    /**
+     * What {@code @UltiToolsTest(UltiRemoteBag.class)} supplies and a page window cannot be built without:
+     * the live server, and the framework's own UI service and scheduler. One pair serves every simulated
+     * server, because one MockBukkit server hosts every player here, and a player has one open window.
+     */
+    public record FrameworkLive(ServerMock server, UiService ui, Scheduler scheduler) {
+    }
+
     private final ServerMock server;
-    private final InventoryAPI inventoryApi;
+    private final UiService ui;
+    private final Scheduler scheduler;
     private final RemoteBagConfig config;
     private final Backend backend;
     private final Path sqliteFile;
@@ -129,11 +135,10 @@ public final class SharedDatabaseServers {
     /** Every server started, so their storage pools can be waited for together. */
     private final List<Server> started = new java.util.concurrent.CopyOnWriteArrayList<>();
 
-    private SharedDatabaseServers(Path storeDir, Backend backend) throws Exception {
-        server = MockBukkitSupport.bootstrapLiveServer();
-        UltiRemoteBagTestHelper.setUp();
-        inventoryApi = new InventoryAPI(MockBukkit.createMockPlugin("ObliviateHost"));
-        inventoryApi.init();
+    private SharedDatabaseServers(FrameworkLive live, Path storeDir, Backend backend) throws Exception {
+        server = live.server();
+        ui = live.ui();
+        scheduler = live.scheduler();
         config = UltiRemoteBagTestHelper.createDefaultConfig();
         this.backend = backend;
         this.sqliteFile = storeDir.resolve("shared.db");
@@ -146,23 +151,23 @@ public final class SharedDatabaseServers {
         }
     }
 
-    /** Boots the live server and empty shared JSON stores in {@code storeDir}; claims have a primary key. */
-    public static SharedDatabaseServers start(Path storeDir) throws Exception {
-        return start(storeDir, Backend.JSON);
+    /** Empty shared JSON stores in {@code storeDir}; claims have a primary key. */
+    public static SharedDatabaseServers start(FrameworkLive live, Path storeDir) throws Exception {
+        return start(live, storeDir, Backend.JSON);
     }
 
     /** As {@link #start}, but the claims store ignores a duplicate insert, as the JSON backend does. */
-    public static SharedDatabaseServers startWithoutPrimaryKey(Path storeDir) throws Exception {
-        return start(storeDir, Backend.JSON_WITHOUT_PRIMARY_KEY);
+    public static SharedDatabaseServers startWithoutPrimaryKey(FrameworkLive live, Path storeDir) throws Exception {
+        return start(live, storeDir, Backend.JSON_WITHOUT_PRIMARY_KEY);
     }
 
-    /** Boots the live server and one empty SQLite file in {@code storeDir} that every server opens. */
-    public static SharedDatabaseServers startSqlite(Path storeDir) throws Exception {
-        return start(storeDir, Backend.SQLITE);
+    /** One empty SQLite file in {@code storeDir} that every server opens. */
+    public static SharedDatabaseServers startSqlite(FrameworkLive live, Path storeDir) throws Exception {
+        return start(live, storeDir, Backend.SQLITE);
     }
 
-    public static SharedDatabaseServers start(Path storeDir, Backend backend) throws Exception {
-        return new SharedDatabaseServers(storeDir, backend);
+    public static SharedDatabaseServers start(FrameworkLive live, Path storeDir, Backend backend) throws Exception {
+        return new SharedDatabaseServers(live, storeDir, backend);
     }
 
     public Backend backend() {
@@ -214,11 +219,14 @@ public final class SharedDatabaseServers {
         return claims.getById(ownerUuid + ":" + page);
     }
 
-    /** Tears the live server down. */
+    /**
+     * Lets every open page window settle before the test class's framework shuts down, so no window's
+     * close-time write races the temporary store being deleted. The MockBukkit server itself belongs to
+     * {@code @UltiToolsTest}, which is why this does not unmock anything.
+     */
     public void stop() throws Exception {
-        HandlerList.unregisterAll(inventoryApi.getListener());
-        UltiRemoteBagTestHelper.tearDown();
-        MockBukkitSupport.safeUnmock();
+        com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI.keepOpenEditWindowsForDisable();
+        server.getScheduler().performTicks(2L);
     }
 
     public ServerMock live() {
@@ -292,6 +300,8 @@ public final class SharedDatabaseServers {
         public final BagLockService lockService;
         public final BagListener listener;
         public final BagEditClaimService claimService;
+        /** What every string this server sends answers with: the 6.x name of the call site (see {@link #command()}). */
+        public final BagText text;
         /** This server's wall clock, in epoch milliseconds. */
         public final AtomicLong wallClock = new AtomicLong(1_700_000_000_000L);
         /** This server's monotonic clock, in nanoseconds; its origin is arbitrary, as {@code System.nanoTime}'s is. */
@@ -319,15 +329,21 @@ public final class SharedDatabaseServers {
             plugin = mock(UltiRemoteBag.class);
             logger = mock(PluginLogger.class);
             lenient().when(plugin.getLogger()).thenReturn(logger);
-            lenient().when(plugin.i18n(anyString())).thenAnswer(inv -> inv.getArgument(0));
+            // Every string these tests assert on is a 6.x message name; the identity channel answers calls
+            // with the name the call site used, so the assertions below stay the sentences they always were.
+            BagText serverText = com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText();
+            text = serverText;
             bagService = new RemoteBagService(plugin, config);
             UltiRemoteBagTestHelper.setField(bagService, "dataOperator", serverBags);
+            UltiRemoteBagTestHelper.setFieldIfPresent(bagService, "bagText", serverText);
             lockService = new BagLockService();
             UltiRemoteBagTestHelper.setField(lockService, "plugin", plugin);
             UltiRemoteBagTestHelper.setField(lockService, "config", config);
+            UltiRemoteBagTestHelper.setFieldIfPresent(lockService, "bagText", serverText);
             claimService = new BagEditClaimService();
             UltiRemoteBagTestHelper.setField(claimService, "plugin", plugin);
             UltiRemoteBagTestHelper.setField(claimService, "config", config);
+            UltiRemoteBagTestHelper.setFieldIfPresent(claimService, "bagText", serverText);
             DataOperator<RemoteBagEditClaim> serverClaims = backend == Backend.SQLITE
                     ? new PrimaryKeyStore<>(openSqlite(serverSource, transactions, RemoteBagEditClaim.class), false, hooks)
                     : new PrimaryKeyStore<>(claims, backend == Backend.JSON, hooks);
@@ -343,7 +359,70 @@ public final class SharedDatabaseServers {
             // within the test's patience.
             UltiRemoteBagTestHelper.setFieldIfPresent(claimService, "bagService", bagService);
             UltiRemoteBagTestHelper.setFieldIfPresent(claimService, "callDeadlineMillis", CALL_DEADLINE_MILLIS);
+            // The background task that renews claims and settles kept writes runs here as it does in production,
+            // only faster: a test that wants the page's write settled does not wait a second for each pass.
+            startClaimService(100L);
             listener = new BagListener(bagService, lockService);
+        }
+
+        /** The framework services every page window of this server is shown and written through. */
+        public UiService ui() {
+            return ui;
+        }
+
+        public Scheduler scheduler() {
+            return scheduler;
+        }
+
+        /**
+         * This server's {@code /bag} command, wired the way the container wires it: the three framework
+         * services a window needs are the ones the test booted, not mocks, because the command opens real
+         * windows.
+         */
+        /**
+         * Waits (up to twenty seconds) until {@code condition} holds, pumping this server's ticks and the work its
+         * main thread was given. A page's write is settled by the module's background task, which runs about once a
+         * second and then hands any refunded items back on the main thread, so a test that wants the outcome of a
+         * refused write waits here instead of guessing a duration.
+         *
+         * @param what      what is waited for, named in the log if it never happens
+         * @param condition the fact to wait for
+         * @return true if it happened
+         */
+        public boolean awaitUntil(String what, java.util.function.BooleanSupplier condition) {
+            long until = System.currentTimeMillis() + 20_000L;
+            while (System.currentTimeMillis() < until) {
+                if (condition.getAsBoolean()) {
+                    return true;
+                }
+                pause(20L);
+                runMainThread();
+                server.getScheduler().performTicks(1L);
+            }
+            System.err.println("UltiRemoteBag test harness: still not true after 20s: " + what);
+            return condition.getAsBoolean();
+        }
+
+        /** Sleeps, ignoring the interrupt (tests are not interrupted except at teardown). */
+        public static void pause(long millis) {
+            try {
+                java.util.concurrent.TimeUnit.MILLISECONDS.sleep(millis);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        public com.ultikits.plugins.remotebag.commands.BagCommand command() {
+            com.ultikits.plugins.remotebag.commands.BagCommand command =
+                    new com.ultikits.plugins.remotebag.commands.BagCommand(plugin, bagService, lockService, config);
+            try {
+                UltiRemoteBagTestHelper.setField(command, "bagText", text);
+                UltiRemoteBagTestHelper.setField(command, "ui", ui);
+                UltiRemoteBagTestHelper.setField(command, "scheduler", scheduler);
+            } catch (Exception e) {
+                throw new IllegalStateException("BagCommand no longer has the framework fields it wires", e);
+            }
+            return command;
         }
 
         /**
@@ -477,21 +556,21 @@ public final class SharedDatabaseServers {
 
         private Window open(PlayerMock viewer, UUID ownerUuid, int page, BagOpenResult result) {
             if (!result.isSuccess()) {
-                return new Window(viewer, null, result);
+                return new Window(viewer, null, ownerUuid, page, result);
             }
             RemoteBagContentGUI gui = new RemoteBagContentGUI(viewer, plugin, ownerUuid, page,
-                    bagService, lockService, config, result.getAccessMode());
+                    bagService, lockService, config, result.getAccessMode(), ui, scheduler, text);
             gui.open();
-            Bukkit.getPluginManager().callEvent(new InventoryOpenEvent(viewer.getOpenInventory()));
-            return new Window(viewer, gui, result);
+            // Opening a framework window is dispatched to the viewer's lane; two ticks let it appear.
+            server.getScheduler().performTicks(2L);
+            return new Window(viewer, gui, ownerUuid, page, result);
         }
 
         /** The player leaves this server: Paper closes their open window, then fires the quit event. */
         public void quit(PlayerMock player) {
-            if (InventoryAPI.getInstance().getPlayersCurrentGui(player) != null) {
-                Bukkit.getPluginManager().callEvent(new InventoryCloseEvent(player.getOpenInventory()));
-            }
-            listener.onPlayerQuit(new PlayerQuitEvent(player, "quit"));
+            player.closeInventory();
+            server.getScheduler().performTicks(2L);
+            listener.onPlayerQuit(new org.bukkit.event.player.PlayerQuitEvent(player, "quit"));
         }
 
         /** This server's module is disabled (server stop, {@code /upm uninstall}). */
@@ -501,7 +580,6 @@ public final class SharedDatabaseServers {
             observeStoragePool();
             UltiRemoteBag module = mock(UltiRemoteBag.class);
             lenient().when(module.getLogger()).thenReturn(logger);
-            lenient().when(module.i18n(anyString())).thenAnswer(inv -> inv.getArgument(0));
             SimpleContainer context = mock(SimpleContainer.class);
             lenient().when(module.getContext()).thenReturn(context);
             lenient().when(context.getBean(any(Class.class))).thenAnswer(inv -> beanOf(inv.getArgument(0)));
@@ -526,6 +604,9 @@ public final class SharedDatabaseServers {
             if (type == BagEditClaimService.class) {
                 return claimService;
             }
+            if (type == BagText.class) {
+                return com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText();
+            }
             return null;
         }
     }
@@ -534,11 +615,15 @@ public final class SharedDatabaseServers {
     public final class Window {
         public final PlayerMock viewer;
         public final RemoteBagContentGUI gui;
+        public final UUID ownerUuid;
+        public final int page;
         public final BagOpenResult result;
 
-        private Window(PlayerMock viewer, RemoteBagContentGUI gui, BagOpenResult result) {
+        private Window(PlayerMock viewer, RemoteBagContentGUI gui, UUID ownerUuid, int page, BagOpenResult result) {
             this.viewer = viewer;
             this.gui = gui;
+            this.ownerUuid = ownerUuid;
+            this.page = page;
             this.result = result;
         }
 
@@ -565,14 +650,33 @@ public final class SharedDatabaseServers {
             click(TOOLBAR_SAVE_SLOT, ClickType.LEFT, InventoryAction.PICKUP_ALL);
         }
 
+        /**
+         * The viewer closes the window (escape, or the framework replacing it): the framework ends the
+         * session, the window settles its own write through its container, and the items the viewer was
+         * holding on the cursor stay where the framework left them.
+         */
         public void close() {
-            Bukkit.getPluginManager().callEvent(new InventoryCloseEvent(viewer.getOpenInventory()));
+            // Paper gives the item a player is holding back to them when their window closes; MockBukkit
+            // simply loses the cursor with the view, so the harness performs that part of the rule here.
             returnCursorToInventory(viewer);
+            viewer.closeInventory();
+            server.getScheduler().performTicks(2L);
+            returnCursorToInventory(viewer);
+        }
+
+        /** Whether this window is still the page the viewer is looking at. */
+        public boolean isClosed() {
+            return !RemoteBagContentGUI.isPageOpenBy(ownerUuid, page, viewer.getUniqueId());
         }
 
         /** What this window shows in a content slot. */
         public ItemStack shown(int slot) {
-            return gui.getInventory().getItem(slot);
+            return viewer.getOpenInventory().getItem(slot);
+        }
+
+        /** The viewer's open view, as the framework shows it. */
+        public InventoryView view() {
+            return viewer.getOpenInventory();
         }
 
         /** Clicks a toolbar icon (its action runs; nothing moves). */
@@ -580,25 +684,19 @@ public final class SharedDatabaseServers {
             return click(rawSlot, ClickType.LEFT, InventoryAction.PICKUP_ALL);
         }
 
-        private InventoryClickEvent click(int rawSlot, ClickType type, InventoryAction action) {
+        /**
+         * Dispatches one click and lets the framework's own listener act on it: the framework applies the
+         * item movement itself (that is what the 7.x UI does with a gesture), so this models no vanilla
+         * effect of its own, and anything the module refuses shows up as a cancelled event.
+         */
+        public InventoryClickEvent click(int rawSlot, ClickType type, InventoryAction action) {
             InventoryView view = viewer.getOpenInventory();
-            InventoryType.SlotType slotType = rawSlot < gui.getInventory().getSize()
+            InventoryType.SlotType slotType = rawSlot < view.getTopInventory().getSize()
                     ? InventoryType.SlotType.CONTAINER
                     : InventoryType.SlotType.QUICKBAR;
             InventoryClickEvent event = new InventoryClickEvent(view, slotType, rawSlot, type, action);
-            Bukkit.getPluginManager().callEvent(event);
-            if (event.isCancelled() || rawSlot >= PAGE_SIZE) {
-                return event;
-            }
-            if (action == InventoryAction.PLACE_ALL) {
-                view.setItem(rawSlot, viewer.getItemOnCursor());
-                viewer.setItemOnCursor(null);
-            } else if (action == InventoryAction.PICKUP_ALL) {
-                viewer.setItemOnCursor(view.getItem(rawSlot));
-                view.setItem(rawSlot, null);
-            } else {
-                throw new IllegalStateException("no vanilla effect modelled for " + action);
-            }
+            org.bukkit.Bukkit.getPluginManager().callEvent(event);
+            server.getScheduler().performTicks(2L);
             return event;
         }
     }

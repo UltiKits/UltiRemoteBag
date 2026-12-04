@@ -2,12 +2,19 @@ package com.ultikits.plugins.remotebag.service;
 
 import com.ultikits.plugins.remotebag.commands.BagCommand;
 import com.ultikits.plugins.remotebag.entity.RemoteBagEditClaim;
+import com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI;
+import com.ultikits.plugins.remotebag.UltiRemoteBag;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers;
+import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.FrameworkLive;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Server;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Window;
 import com.ultikits.plugins.remotebag.testsupport.StorageFaults;
 
-import mc.obliviate.inventory.InventoryAPI;
+
+import com.ultikits.ultitools.annotations.Autowired;
+import com.ultikits.ultitools.scheduling.Scheduler;
+import com.ultikits.ultitools.testkit.UltiToolsTest;
+import com.ultikits.ultitools.ui.UiService;
 
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
@@ -16,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockbukkit.mockbukkit.ServerMock;
 import org.mockbukkit.mockbukkit.entity.PlayerMock;
 
 import java.nio.file.Path;
@@ -69,6 +77,7 @@ import static org.mockito.Mockito.verify;
  * deletion) before it reads the store ({@link #renewOffMainThread}); a case that times a pass does not.
  */
 @DisplayName("Storage failures of the edit claim and the page save have their decided answers (UltiRemoteBag#54, gate 1 F1-F4, F8)")
+@UltiToolsTest(UltiRemoteBag.class)
 class BagStorageFailureTest {
 
     private static final int PAGE = 1;
@@ -77,6 +86,12 @@ class BagStorageFailureTest {
     private static final long TIMEOUT_MS = 300_000L;
     /** Longer than a renewal schedule allows (a third of the timeout, its deadline, one tick of the task). */
     private static final long PAST_THE_RENEWAL_SCHEDULE_MS = TIMEOUT_MS / 2 + 1_001L;
+
+    /** The framework's own UI service and scheduler: what every page window here is shown through. */
+    @Autowired
+    private UiService ui;
+    @Autowired
+    private Scheduler scheduler;
 
     @TempDir
     Path dir;
@@ -94,8 +109,8 @@ class BagStorageFailureTest {
     }
 
     @BeforeEach
-    void setUp() throws Exception {
-        servers = SharedDatabaseServers.start(dir, backend());
+    void setUp(ServerMock server) throws Exception {
+        servers = SharedDatabaseServers.start(new FrameworkLive(server, ui, scheduler), dir, backend());
         serverA = servers.newServer("A");
         serverB = servers.newServer("B");
         serverA.healthyCallsGetAGenerousDeadline();
@@ -517,7 +532,7 @@ class BagStorageFailureTest {
         Window reopened = serverA.openAsOwner(owner, PAGE);
 
         assertThat(reopened.isReadOnly()).as("read-only while the write is kept").isTrue();
-        assertThat(reopened.result.renderMessage(serverA.plugin)).isEqualTo("bag_read_only_save_pending");
+        assertThat(reopened.result.getNotice().messageKey()).isEqualTo("bag_read_only_save_pending");
         assertThat(reopened.shown(OTHER_SLOT)).as("the kept content: the emerald").isNotNull();
         assertThat(reopened.shown(OTHER_SLOT).getType()).isEqualTo(Material.EMERALD);
         assertThat(reopened.shown(SLOT)).as("the diamond was taken out").isNull();
@@ -603,7 +618,8 @@ class BagStorageFailureTest {
 
         assertTheEditIsStoredOnce();
         assertThat(held(claim())).isFalse();
-        assertThat(InventoryAPI.getInstance().getPlayersCurrentGui(owner)).as("the window is closed").isNull();
+        assertThat(RemoteBagContentGUI.isPageOpenBy(ownerId(), PAGE, owner.getUniqueId()))
+                .as("the window is closed").isFalse();
     }
 
     // ==================== F4: clear and delete claim the page ====================
@@ -612,7 +628,7 @@ class BagStorageFailureTest {
     @DisplayName("F4: /bag clear and /bag delete claim the page for their action: another server cannot edit it meanwhile")
     void clearAndDeleteClaimThePage() throws Exception {
         StorageFaults bagsA = bagsOf(serverA);
-        BagCommand commandOnA = new BagCommand(serverA.plugin, serverA.bagService, serverA.lockService, servers.config());
+        BagCommand commandOnA = serverA.command();
         AtomicBoolean editedDuringClear = new AtomicBoolean(true);
         bagsA.onlyMethods("updateIf").onceBefore(() -> editedDuringClear.set(triesToEdit(serverB, otherPlayer())));
 
@@ -997,16 +1013,23 @@ class BagStorageFailureTest {
     // ==================== Gate 2, Codex run 1 ====================
 
     @Test
-    @DisplayName("Codex P1: a Save's baseline is a copy, not the window's live stacks -- items stacked on after a Save are given back exactly when the claim is lost")
-    void itemsStackedOnAfterASaveAreGivenBackExactly() throws Exception {
+    @DisplayName("Codex P1: what an earlier write already stored is not refunded twice -- only the change made after it comes back when the claim is lost")
+    void itemsPutInAfterASavedChangeAreGivenBackExactly() throws Exception {
         servers.writePageElsewhere(ownerId(), PAGE, pageWith(SLOT, new ItemStack(Material.DIAMOND, 32)));
-        owner.getInventory().addItem(new ItemStack(Material.DIAMOND, 32));
+        owner.getInventory().addItem(new ItemStack(Material.DIAMOND, 64));
         Window editing = serverA.openAsOwner(owner, PAGE);
-        editing.save();
-        // Vanilla stacking onto an existing stack changes that stack in place: the inventory's own item grows.
-        owner.getInventory().removeItem(new ItemStack(Material.DIAMOND, 32));
-        editing.gui.getInventory().getItem(SLOT).setAmount(64);
-        assertThat(editing.shown(SLOT).getAmount()).as("precondition: the window's stack grew in place").isEqualTo(64);
+        // 7.x writes every change as it is made, so the first 32 are stored by their own write; the refund
+        // a lost claim triggers must count from what that write moved the baseline to, not from the page
+        // as it looked when the window opened, or the first 32 would be given back as well as stored.
+        owner.setItemOnCursor(new ItemStack(Material.DIAMOND, 32));
+        editing.place(OTHER_SLOT);
+        servers.awaitStorageCallsSettled();
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND))
+                .as("precondition: the first 32 are stored").isEqualTo(64);
+        owner.setItemOnCursor(new ItemStack(Material.DIAMOND, 32));
+        editing.place(OTHER_SLOT + 1);
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND))
+                .as("precondition: the second 32 have not landed yet").isLessThanOrEqualTo(64);
         // Something outside this server rewrites the claim: the claim is lost.
         RemoteBagEditClaim stolen = claim();
         stolen.setHolderRun("intruder-run");
@@ -1016,9 +1039,11 @@ class BagStorageFailureTest {
 
         backgroundPass(serverA);
 
-        assertThat(count(owner.getInventory(), Material.DIAMOND)).as("the 32 stacked on after the Save are given back").isEqualTo(32);
-        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).as("the saved 32 stay stored").isEqualTo(32);
-        assertThat(servers.total(Material.DIAMOND, ownerId(), owner, admin)).as("64 diamonds, none lost").isEqualTo(64);
+        assertThat(count(owner.getInventory(), Material.DIAMOND))
+                .as("only the 32 put in after the stored change are given back").isEqualTo(32);
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND))
+                .as("the stored 64 stay stored").isEqualTo(64);
+        assertThat(servers.total(Material.DIAMOND, ownerId(), owner, admin)).as("96 diamonds, none lost").isEqualTo(96);
     }
 
     @Test
@@ -1072,7 +1097,7 @@ class BagStorageFailureTest {
         bagsA.set(StorageFaults.Mode.THROW);
         editing.close();
         messages(owner);
-        BagCommand commandOnA = new BagCommand(serverA.plugin, serverA.bagService, serverA.lockService, servers.config());
+        BagCommand commandOnA = serverA.command();
 
         commandOnA.openPage(owner, PAGE);
 
@@ -1097,7 +1122,7 @@ class BagStorageFailureTest {
         bagsA.set(StorageFaults.Mode.THROW);
         editing.save();
         messages(owner);
-        BagCommand commandOnA = new BagCommand(serverA.plugin, serverA.bagService, serverA.lockService, servers.config());
+        BagCommand commandOnA = serverA.command();
 
         commandOnA.saveBag(owner);
 

@@ -5,9 +5,16 @@ import com.ultikits.plugins.remotebag.commands.BagCommand;
 import com.ultikits.plugins.remotebag.entity.BagOpenResult;
 import com.ultikits.plugins.remotebag.entity.RemoteBagEditClaim;
 import com.ultikits.plugins.remotebag.enums.LockType;
+import com.ultikits.plugins.remotebag.UltiRemoteBag;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers;
+import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.FrameworkLive;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Server;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Window;
+
+import com.ultikits.ultitools.annotations.Autowired;
+import com.ultikits.ultitools.scheduling.Scheduler;
+import com.ultikits.ultitools.testkit.UltiToolsTest;
+import com.ultikits.ultitools.ui.UiService;
 
 import org.bukkit.Material;
 import org.bukkit.entity.Item;
@@ -19,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockbukkit.mockbukkit.ServerMock;
 import org.mockbukkit.mockbukkit.entity.PlayerMock;
 
 import java.nio.file.Path;
@@ -58,6 +66,7 @@ import static org.mockito.Mockito.verify;
  * main-thread queue, which nobody drains while its main thread is "stalled". {@link BagEditClaimJsonTest} runs
  * every case on the JSON backend as well.
  */
+@UltiToolsTest(UltiRemoteBag.class)
 @DisplayName("A bag page is edited on one server at a time; the claim is renewed off the main thread and expires by an observed counter (UltiRemoteBag#54)")
 class BagEditClaimTest {
 
@@ -67,6 +76,12 @@ class BagEditClaimTest {
     private static final long TIMEOUT_MS = 300_000L;
     /** Bottom row slot 3 -- the Refresh icon of a read-only page. */
     private static final int REFRESH_SLOT = 48;
+
+    /** The framework's own UI service and scheduler: what every page window here is shown through. */
+    @Autowired
+    private UiService ui;
+    @Autowired
+    private Scheduler scheduler;
 
     @TempDir
     Path dir;
@@ -85,8 +100,8 @@ class BagEditClaimTest {
     }
 
     @BeforeEach
-    void setUp() throws Exception {
-        servers = SharedDatabaseServers.start(dir, backend());
+    void setUp(ServerMock server) throws Exception {
+        servers = SharedDatabaseServers.start(new FrameworkLive(server, ui, scheduler), dir, backend());
         serverA = servers.newServer("A");
         serverB = servers.newServer("B");
         serverC = servers.newServer("C");
@@ -177,7 +192,7 @@ class BagEditClaimTest {
 
         assertThat(view.isReadOnly()).as("B opens it read-only").isTrue();
         assertThat(view.result.getNotice()).isEqualTo(BagOpenResult.Notice.READ_ONLY_OTHER_SERVER);
-        assertThat(view.result.renderMessage(serverB.plugin)).isEqualTo("bag_read_only_other_server");
+        assertThat(view.result.getNotice().messageKey()).isEqualTo("bag_read_only_other_server");
         assertThat(view.pickUp(SLOT).isCancelled()).as("taking the diamond is refused").isTrue();
         view.close();
         assertThat(servers.storedRow(ownerId(), PAGE).getContents()).as("B's close writes nothing").isEqualTo(storedBefore);
@@ -508,7 +523,7 @@ class BagEditClaimTest {
     @DisplayName("An administrator's /bag clear and /bag delete are refused while another server edits the page")
     void clearAndDeleteRefusedWhileClaimedElsewhere() {
         Window editing = serverA.openAsOwner(owner, PAGE);
-        BagCommand commandOnB = new BagCommand(serverB.plugin, serverB.bagService, serverB.lockService, servers.config());
+        BagCommand commandOnB = serverB.command();
 
         commandOnB.clearBag(admin, "Owner", PAGE);
         commandOnB.deleteBag(admin, "Owner", PAGE);
@@ -528,7 +543,7 @@ class BagEditClaimTest {
     @DisplayName("/bag <page> on another server while the page is being edited: read-only, and the owner is told why")
     void openPageTellsTheOwnerWhy() {
         assertThat(serverA.openAsAdmin(admin, ownerId(), PAGE).isEdit()).isTrue();
-        BagCommand commandOnB = new BagCommand(serverB.plugin, serverB.bagService, serverB.lockService, servers.config());
+        BagCommand commandOnB = serverB.command();
 
         commandOnB.openPage(owner, PAGE);
 
