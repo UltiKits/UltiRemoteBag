@@ -113,6 +113,9 @@ class BagEditClaimTest {
 
     @AfterEach
     void tearDown() throws Exception {
+        // One MockBukkit server serves the whole test class: take the players off it, or the next case's
+        // name lookups find this case's still-online player.
+        servers.kickAllPlayers();
         for (Server server : new Server[] {serverA, serverB, serverC}) {
             if (server != null) {
                 server.claimService.shutdown();
@@ -138,6 +141,13 @@ class BagEditClaimTest {
         window.viewer.getInventory().removeItem(new ItemStack(material));
         window.viewer.setItemOnCursor(new ItemStack(material));
         window.place(slot);
+    }
+
+    /** Emeralds lying in the owner's world (dropped by a give-back that did not fit). */
+    private long droppedEmeralds() {
+        return owner.getWorld().getEntitiesByClass(Item.class).stream()
+                .filter(item -> item.getItemStack().getType() == Material.EMERALD)
+                .mapToLong(item -> item.getItemStack().getAmount()).sum();
     }
 
     /** Waits (real time, at most two seconds) until the page's claim counter is above {@code than}. */
@@ -260,7 +270,12 @@ class BagEditClaimTest {
                 .contains("claim renewal");
 
         serverA.runMainThread();
-        assertThat(editing.pickUp(SLOT).isCancelled()).as("A's window is still for editing when its main thread resumes").isFalse();
+        // 7.x applies the gesture itself and reports the raw event cancelled either way, so "still
+        // editable" is judged by the item actually moving: pick it up and see it on the cursor.
+        editing.pickUp(SLOT);
+        assertThat(owner.getItemOnCursor().getType()).as("A's window is still for editing when its main thread resumes")
+                .isEqualTo(Material.DIAMOND);
+        SharedDatabaseServers.returnCursorToInventory(owner);
         editing.close();
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).as("and its save is written").isZero();
     }
@@ -415,11 +430,16 @@ class BagEditClaimTest {
     // ==================== Holder side: a lost claim, a refused save ====================
 
     @Test
-    @DisplayName("A failed renewal turns the holder's window read-only at once and gives back the items put in during the session")
+    @DisplayName("A failed renewal turns the holder's window read-only at once; a put-in whose write already landed owes nothing back and is not duplicated")
     void aFailedRenewalMakesTheWindowReadOnly() throws Exception {
         owner.getInventory().addItem(new ItemStack(Material.EMERALD));
         Window editing = serverA.openAsOwner(owner, PAGE);
         putIn(editing, OTHER_SLOT, Material.EMERALD);
+        // 7.x writes every change on the spot: by the time the claim goes bad the put-in is stored (6.x kept it
+        // unsaved until close, which is why the 6.x case expected a refund here). Nothing is owed back; the case
+        // proves the loss does not both store the item and hand a second copy out.
+        assertThat(serverA.awaitUntil("the put-in is written",
+                () -> count(servers.storedPage(ownerId(), PAGE), Material.EMERALD) == 1)).isTrue();
         // Something outside this server rewrites the claim (another token, the counter moved).
         RemoteBagEditClaim stolen = claim();
         stolen.setHolderRun("intruder-run");
@@ -433,10 +453,10 @@ class BagEditClaimTest {
 
         assertThat(owner.nextMessage()).as("the owner is told").isEqualTo("bag_claim_lost_read_only");
         assertThat(editing.pickUp(SLOT).isCancelled()).as("the window is read-only now").isTrue();
-        assertThat(count(owner.getInventory(), Material.EMERALD)).as("the emerald put in is given back").isEqualTo(1);
-        verify(serverA.logger, times(1)).warn(contains("log_bag_items_returned"));
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("nothing is owed back: the write landed").isZero();
+        verify(serverA.logger, never()).warn(contains("log_bag_items_returned"));
         editing.close();
-        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).as("nothing of the window is stored").isZero();
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).as("the landed put-in stays stored").isEqualTo(1);
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).isEqualTo(1);
         assertThat(servers.total(Material.EMERALD, ownerId(), owner, admin)).as("the emerald exists once").isEqualTo(1);
     }
@@ -446,22 +466,28 @@ class BagEditClaimTest {
     void aRefusedSaveReturnsThePutInItems() {
         owner.getInventory().addItem(new ItemStack(Material.EMERALD, 3));
         Window editing = serverA.openAsOwner(owner, PAGE);
-        putIn(editing, OTHER_SLOT, Material.EMERALD);
-        // A writer outside the claim changes the stored page while the window is open.
+        // A writer outside the claim changes the stored page while the window is open. 7.x writes every change
+        // on the spot, so the refused write has to be the window's own change made AFTER that rewrite (6.x
+        // saved once at close, which is why it put the emerald in first).
         servers.writePageElsewhere(ownerId(), PAGE, pageWith(SLOT + 1, new ItemStack(Material.GOLD_INGOT)));
+        putIn(editing, OTHER_SLOT, Material.EMERALD);
 
-        editing.close();
-
-        assertThat(count(owner.getInventory(), Material.EMERALD)).as("all three emeralds are with the owner").isEqualTo(3);
+        // The refusal is decided by the claim service's background pass and handed back on this server's
+        // main thread: wait for the visible fact instead of guessing the duration.
+        assertThat(serverA.awaitUntil("the three emeralds are back with the owner",
+                () -> count(owner.getInventory(), Material.EMERALD) == 3)).isTrue();
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).as("none in the stored page").isZero();
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.GOLD_INGOT)).as("the other writer's page stays").isEqualTo(1);
         verify(serverA.logger, times(1)).warn(contains("log_bag_items_returned"));
+        editing.close();
     }
 
     @Test
     @DisplayName("Given back with a full inventory, the rest drops at the player's feet")
     void givenBackItemsThatDoNotFitDropAtTheFeet() {
         Window editing = serverA.openAsOwner(owner, PAGE);
+        // 7.x writes on the spot, so the refused write is the window's own put-in after the outside rewrite.
+        servers.writePageElsewhere(ownerId(), PAGE, pageWith(SLOT + 1, new ItemStack(Material.GOLD_INGOT)));
         owner.setItemOnCursor(new ItemStack(Material.EMERALD));
         editing.place(OTHER_SLOT);
         // Every slot the inventory has (storage, armour, off-hand): nothing fits.
@@ -469,14 +495,12 @@ class BagEditClaimTest {
             owner.getInventory().setItem(slot, new ItemStack(Material.STONE, 64));
         }
         assertThat(owner.getInventory().addItem(new ItemStack(Material.EMERALD))).as("precondition: the inventory is full").isNotEmpty();
-        servers.writePageElsewhere(ownerId(), PAGE, pageWith(SLOT + 1, new ItemStack(Material.GOLD_INGOT)));
 
+        // Handed back on this server's main thread by the claim service's background pass: wait for the drop.
+        assertThat(serverA.awaitUntil("the emerald is dropped at the owner's feet",
+                () -> droppedEmeralds() >= 1)).isTrue();
+        assertThat(droppedEmeralds()).as("the emerald lies at the owner's feet").isEqualTo(1);
         editing.close();
-
-        long dropped = owner.getWorld().getEntitiesByClass(Item.class).stream()
-                .filter(item -> item.getItemStack().getType() == Material.EMERALD)
-                .mapToLong(item -> item.getItemStack().getAmount()).sum();
-        assertThat(dropped).as("the emerald lies at the owner's feet").isEqualTo(1);
     }
 
     @Test
@@ -564,8 +588,17 @@ class BagEditClaimTest {
         assertThat(claim().getHolderToken()).as("still A's claim").isEqualTo(tokenOfA);
 
         editing.close();
+        // A's release reaches the store on A's storage pool; B then decides from its own read of that store.
+        // Wait until B itself sees the page free (7.x releases are not waited for across servers), or B's
+        // refresh refuses and nothing retries it.
+        assertThat(serverA.awaitUntil("B sees A's claim released",
+                () -> !serverB.claimService.isHeldElsewhere(ownerId(), PAGE))).isTrue();
+        // 7.x suppresses a second LEFT on the same slot within 250 ms (HANDBOOK section 10): the refresh
+        // icon was just clicked once, so let that window pass before clicking it again.
+        serverA.pause(300L);
         readOnly.click(REFRESH_SLOT);
 
+        assertThat(serverB.awaitUntil("the owner on B claimed the page", () -> held(claim()))).isTrue();
         assertThat(held(claim())).as("the owner on B claimed the page").isTrue();
         assertThat(claim().getHolderToken()).isNotEqualTo(tokenOfA);
         assertThat(serverB.lockService.getLockInfo(ownerId(), PAGE))

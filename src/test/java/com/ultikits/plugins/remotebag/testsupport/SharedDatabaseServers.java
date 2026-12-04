@@ -242,6 +242,19 @@ public final class SharedDatabaseServers {
         return bags;
     }
 
+    /**
+     * Takes every player off the shared MockBukkit server. One booted server lives for the whole test class,
+     * so without this a later case's {@code Bukkit.getPlayerExact("Owner")} answers with an earlier case's
+     * still-online player (and their UUID), and reads that case's deleted store.
+     */
+    public void kickAllPlayers() {
+        for (org.mockbukkit.mockbukkit.entity.PlayerMock each
+                : new java.util.ArrayList<>(server.getOnlinePlayers())) {
+            each.kick(net.kyori.adventure.text.Component.text("test over"));
+        }
+        server.getScheduler().performTicks(2L);
+    }
+
     /** A new "server" on the shared store. */
     public Server newServer(String name) throws Exception {
         Server next = new Server(name);

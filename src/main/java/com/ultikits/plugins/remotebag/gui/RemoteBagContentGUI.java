@@ -127,7 +127,7 @@ public final class RemoteBagContentGUI {
     /** The page's items, as shown and as written. */
     private SlotContainer container;
     /** What this window read of the page, or what its last write stored; its next write is conditioned on it. */
-    private RemoteBagService.PageRead pageRead;
+    private volatile RemoteBagService.PageRead pageRead;
     /** What the window shows, padded to the container's size; kept so a view can be redrawn and refunds counted. */
     private ItemStack[] shownContents;
     /** Slots the stored page holds that this server cannot read: shown as unusable, never written over. */
@@ -348,8 +348,15 @@ public final class RemoteBagContentGUI {
                 ? writeWithoutClaim(items, contents, base)
                 : claims.writeFromUiWindow(viewer.getUniqueId(), ownerUuid, pageNum, items, contents, base, claimToken);
         // The answer is applied on the container's own thread, which is what the framework does with a stage it is
-        // given from its own store call.
-        return settled.thenApply(RemoteBagContentGUI::storeAnswer);
+        // given from its own store call. A write that landed is the page's new version: the window writes against
+        // it from now on (the framework moves its own baseline on Written too), or the next change of a healthy
+        // page would be conditioned on a version this server itself has already replaced.
+        return settled.thenApply(outcome -> {
+            if (outcome.written() && outcome.stored() != null) {
+                pageRead = outcome.stored();
+            }
+            return storeAnswer(outcome);
+        });
     }
 
     /** What the container is told about its write: stored, or not known to be stored (never a refund). */

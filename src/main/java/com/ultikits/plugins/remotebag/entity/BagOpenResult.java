@@ -2,6 +2,7 @@ package com.ultikits.plugins.remotebag.entity;
 
 import com.ultikits.plugins.remotebag.enums.AccessMode;
 import com.ultikits.plugins.remotebag.enums.LockType;
+import com.ultikits.plugins.remotebag.text.BagKeys;
 import com.ultikits.plugins.remotebag.text.BagText;
 import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
 import lombok.Data;
@@ -161,7 +162,13 @@ public class BagOpenResult {
             return;
         }
         String holder = existingLock == null ? "" : String.valueOf(existingLock.getHolderName());
-        text.send(audience, notice.messageKey(), holder);
+        // 6.x filled {PLAYER} after reading the text, so notices whose text names no player sent none.
+        // The catalogue declares its placeholders, so pass the holder only where the message asks for one.
+        if (BagKeys.placeholders(BagKeys.key(notice.messageKey())).isEmpty()) {
+            text.send(audience, notice.messageKey());
+        } else {
+            text.send(audience, notice.messageKey(), holder);
+        }
     }
     
     /**
