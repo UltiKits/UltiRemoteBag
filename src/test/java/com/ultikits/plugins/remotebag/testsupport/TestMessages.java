@@ -32,20 +32,60 @@ public final class TestMessages implements Messages {
     private final String code;
     private final Map<String, String> catalogue;
     private final boolean keysOnly;
+    /** Answers each message with its key alone and sends it as a plain string, as 6.x's {@code i18n} double did. */
+    private final boolean identity;
+    /** When set, chat goes out as a plain string too, so a test can verify the text a player was sent. */
+    private boolean plainChannel;
+    /** The 6.x name of each catalogue key, so the identity channel answers the name the call site used. */
+    private Map<String, String> legacyNames = Map.of();
 
-    private TestMessages(String code) {
+    private TestMessages(String code, boolean identity) {
         this.code = code;
         this.catalogue = keysOnly(code) ? java.util.Collections.emptyMap() : load(code);
         this.keysOnly = keysOnly(code);
+        this.identity = identity;
+        this.plainChannel = identity;
     }
 
     private static boolean keysOnly(String code) {
-        return "keys".equals(code);
+        return "keys".equals(code) || "identity".equals(code);
+    }
+
+    /**
+     * The 6.x double's shape: every message answers as its own key, sent as a plain string -- for tests
+     * that were written against {@code plugin.i18n(key)} returning the key.
+     */
+    public static TestMessages identity() {
+        TestMessages messages = new TestMessages("identity", true);
+        messages.legacyNames = legacyNames();
+        return messages;
+    }
+
+    /** The catalogue key -> 6.x message name table, read back out of the generated {@code BagKeys.KEYS}. */
+    private static Map<String, String> legacyNames() {
+        Map<String, String> reversed = new LinkedHashMap<>();
+        try {
+            java.lang.reflect.Field field = com.ultikits.plugins.remotebag.text.BagKeys.class
+                    .getDeclaredField("KEYS");
+            field.setAccessible(true);
+            for (Map.Entry<String, String> entry : ((Map<String, String>) field.get(null)).entrySet()) {
+                reversed.put(entry.getValue(), entry.getKey());
+            }
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("cannot read the generated message-name table from BagKeys", e);
+        }
+        return reversed;
+    }
+
+    /** Chat is sent as a plain string (not a component), so assertions compare the text a player was sent. */
+    public TestMessages plainChannel() {
+        this.plainChannel = true;
+        return this;
     }
 
     /** Renders from {@code messages/<code>.yml} (en or zh). */
     public static TestMessages forCode(String code) {
-        return new TestMessages(code);
+        return new TestMessages(code, false);
     }
 
     /**
@@ -54,7 +94,7 @@ public final class TestMessages implements Messages {
      * assertions survive without the real text.
      */
     public static TestMessages keysOnly() {
-        return new TestMessages("keys");
+        return new TestMessages("keys", false);
     }
 
     /** The raw catalogue template behind a key, for tests that assert on the catalogue itself. */
@@ -92,6 +132,10 @@ public final class TestMessages implements Messages {
     public Component render(Text text, Locale locale) {
         if (text instanceof Text.Literal literal) {
             return literal.component();
+        }
+        if (identity && text instanceof Text.Translated translated) {
+            String path = translated.key().path();
+            return Component.text(legacyNames.getOrDefault(path, path));
         }
         if (keysOnly && text instanceof Text.Translated translated) {
             StringBuilder line = new StringBuilder("[").append(translated.key().path()).append("]");
@@ -142,6 +186,15 @@ public final class TestMessages implements Messages {
 
     @Override
     public void send(Audience audience, Text text) {
+        if (plainChannel && !keysOnly) {
+            String plain = PlainTextComponentSerializer.plainText().serialize(render(text, audience));
+            if (audience instanceof org.bukkit.command.CommandSender sender) {
+                sender.sendMessage(plain);
+            } else {
+                audience.sendMessage(Component.text(plain));
+            }
+            return;
+        }
         if (keysOnly) {
             // 6.x parity: the shipped string on the legacy channel, so sendMessage(String)
             // verifications written against the 6.x module keep matching.

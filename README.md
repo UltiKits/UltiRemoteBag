@@ -1,6 +1,6 @@
 # UltiRemoteBag
 
-[![UltiTools-API](https://img.shields.io/badge/UltiTools--API-6.3.0%2B-blue)](https://github.com/UltiKits/UltiTools-Reborn)
+[![UltiTools-API](https://img.shields.io/badge/UltiTools--API-7.1.0%2B-blue)](https://github.com/UltiKits/UltiTools-Reborn)
 
 **UltiRemoteBag** 是 UltiTools-API 框架的一个插件模块，为 Minecraft 服务器提供虚拟云存储（远程背包）功能。玩家可以随时随地访问自己的远程背包，安全存储物品。
 
@@ -41,7 +41,7 @@
 ## 📦 安装
 
 ### 依赖项
-- **UltiTools-API 6.3.0+** - 核心框架（本模块声明 `api-version: 630`，更早的框架会拒绝加载它）
+- **UltiTools-API 7.1.0+** - 核心框架（本模块声明 `api-version: 710`，更早的框架会拒绝加载它）
 - **Vault** (可选) - 经济功能支持
 
 ### 安装步骤
@@ -547,7 +547,7 @@ CREATE TABLE ulti_remote_bag (
 
 ### 未发布 / Unreleased
 
-- 需要 UltiTools-API 6.3.0 或更高版本（`api-version: 630`）
+- 需要 UltiTools-API 7.1.0 或更高版本（`api-version: 710`）
 - 购买背包页时若另一台服务器同时创建了该页，自动退还已扣的钱并告知玩家；退款失败只记录给服主（#81）
 - 非“刷新”按钮触发的界面重绘读取超时时，改用“界面未能重新绘制”的提示（#82）
 

@@ -859,8 +859,9 @@ class BagLockServiceTest {
     private BagLockService newLockService(int timeoutSeconds) throws Exception {
         BagLockService created = new BagLockService();
         UltiToolsPlugin mockPlugin = mock(UltiToolsPlugin.class);
-        lenient().when(mockPlugin.i18n(anyString())).thenAnswer(inv -> inv.getArgument(0));
         UltiRemoteBagTestHelper.setField(created, "plugin", mockPlugin);
+        UltiRemoteBagTestHelper.setField(created, "bagText",
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
         UltiRemoteBagTestHelper.setFieldIfPresent(created, "config", config);
         // The timeout is read from the configuration at each use (UltiKits/UltiRemoteBag#39).
         lenient().when(config.getLockTimeout()).thenReturn(timeoutSeconds);

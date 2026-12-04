@@ -70,12 +70,13 @@ class RemoteBagDeserializationTest {
         UltiToolsPlugin mockPlugin = mock(UltiToolsPlugin.class);
         pluginLogger = mock(PluginLogger.class);
         lenient().when(mockPlugin.getLogger()).thenReturn(pluginLogger);
-        // The console lines come from the language file; the assertions quote its English text.
-        lenient().when(mockPlugin.i18n(anyString())).thenAnswer(com.ultikits.plugins.remotebag.i18n.CatalogueText.answer("en"));
         this.mockPlugin = mockPlugin;
 
         service = new RemoteBagService(mockPlugin, config);
         UltiRemoteBagTestHelper.setField(service, "dataOperator", store);
+        // The console lines come from the module's message service; the assertions quote its English text.
+        UltiRemoteBagTestHelper.setField(service, "bagText",
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("en"));
 
         playerUuid = UUID.randomUUID();
     }
@@ -177,15 +178,16 @@ class RemoteBagDeserializationTest {
 
     @Test
     @DisplayName("Under language: zh the skipped-slot line is the Chinese catalogue text")
-    void aSkippedSlotWarningFollowsTheLanguageSetting() {
-        when(mockPlugin.i18n(anyString())).thenAnswer(com.ultikits.plugins.remotebag.i18n.CatalogueText.answer("zh"));
+    void aSkippedSlotWarningFollowsTheLanguageSetting() throws Exception {
+        UltiRemoteBagTestHelper.setField(service, "bagText",
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("zh"));
         YamlConfiguration yaml = new YamlConfiguration();
         yaml.set("items.0", new ItemStack(Material.DIAMOND));
         yaml.set("items.not-a-slot", "garbage");
         store.seed(playerUuid.toString(), PAGE, yaml.saveToString());
-        String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_skipped_slot").replace("{PAGE}", String.valueOf(PAGE))
-                .replace("{REASON}", com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_skipped_slot_not_a_number"))
-                .replace("{KEY}", "not-a-slot");
+        String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_skipped_slot",
+                String.valueOf(PAGE), "not-a-slot",
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_skipped_slot_not_a_number"));
 
         service.loadBagIfNeeded(playerUuid);
 
@@ -196,20 +198,18 @@ class RemoteBagDeserializationTest {
 
     @Test
     @DisplayName("Under language: zh every skipped-slot reason, and an unreadable page, is the Chinese catalogue text")
-    void everyRoutedDeserializationLineIsTheCatalogueText() {
-        when(mockPlugin.i18n(anyString())).thenAnswer(com.ultikits.plugins.remotebag.i18n.CatalogueText.answer("zh"));
+    void everyRoutedDeserializationLineIsTheCatalogueText() throws Exception {
+        UltiRemoteBagTestHelper.setField(service, "bagText",
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("zh"));
         YamlConfiguration yaml = new YamlConfiguration();
         yaml.set("items.0", new ItemStack(Material.DIAMOND));
         yaml.set("items.-1", "garbage");
         yaml.set("items.07", "garbage");
         yaml.set("items.99999", "garbage");
         store.seed(playerUuid.toString(), PAGE, yaml.saveToString());
-        String line = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_skipped_slot").replace("{PAGE}", String.valueOf(PAGE));
-        String negative = line.replace("{REASON}", com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_skipped_slot_negative")).replace("{KEY}", "-1");
-        String padded = line.replace("{REASON}", com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_skipped_slot_not_canonical")).replace("{KEY}", "07");
-        String beyond = line.replace("{REASON}", com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_skipped_slot_beyond_max")
-                .replace("{MAX}", String.valueOf(com.ultikits.plugins.remotebag.config.RemoteBagConfig.MAX_ADDRESSABLE_SLOTS)))
-                .replace("{KEY}", "99999");
+        String negative = skippedSlot("log_skipped_slot_negative", "-1");
+        String padded = skippedSlot("log_skipped_slot_not_canonical", "07");
+        String beyond = skippedSlot("log_skipped_slot_beyond_max", "99999");
 
         service.loadBagIfNeeded(playerUuid);
 
@@ -221,8 +221,9 @@ class RemoteBagDeserializationTest {
 
     @Test
     @DisplayName("Under language: zh a page whose stored data cannot be read is reported with the Chinese catalogue text")
-    void anUnreadablePageIsReportedInTheServerLanguage() {
-        when(mockPlugin.i18n(anyString())).thenAnswer(com.ultikits.plugins.remotebag.i18n.CatalogueText.answer("zh"));
+    void anUnreadablePageIsReportedInTheServerLanguage() throws Exception {
+        UltiRemoteBagTestHelper.setField(service, "bagText",
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("zh"));
         store.seed(playerUuid.toString(), PAGE, "items: [unclosed\n  0: {");
         String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_bag_deserialize_failed");
 
@@ -426,6 +427,16 @@ class RemoteBagDeserializationTest {
         YamlConfiguration yaml = new YamlConfiguration();
         yaml.set("items." + slot, item);
         return yaml.saveToString();
+    }
+
+    /** The skipped-slot line for one reason, in the Chinese catalogue, as the service writes it. */
+    private String skippedSlot(String reasonKey, String slotKey) {
+        String reason = "log_skipped_slot_beyond_max".equals(reasonKey)
+                ? com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", reasonKey,
+                        String.valueOf(com.ultikits.plugins.remotebag.config.RemoteBagConfig.MAX_ADDRESSABLE_SLOTS))
+                : com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", reasonKey);
+        return com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_skipped_slot",
+                String.valueOf(PAGE), slotKey, reason);
     }
 
     private String pageLocation() {

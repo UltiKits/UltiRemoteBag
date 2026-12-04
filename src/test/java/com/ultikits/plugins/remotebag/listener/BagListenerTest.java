@@ -102,15 +102,13 @@ class BagListenerTest {
         void releasesEvenIfTheQuitSaveThrows() throws Exception {
             PlayerQuitEvent event = mock(PlayerQuitEvent.class);
             when(event.getPlayer()).thenReturn(player);
-            mc.obliviate.inventory.InventoryAPI broken = mock(mc.obliviate.inventory.InventoryAPI.class);
-            when(broken.getPlayersCurrentGui(any())).thenThrow(new IllegalStateException("test: the quit save fails"));
-            Object before = UltiRemoteBagTestHelper.getStaticField(mc.obliviate.inventory.InventoryAPI.class, "instance");
-            UltiRemoteBagTestHelper.setStaticField(mc.obliviate.inventory.InventoryAPI.class, "instance", broken);
-            try {
+            // 7.x: the open page is a window of this module's own, so the save is made to throw at its entry point.
+            try (org.mockito.MockedStatic<com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI> windows =
+                         org.mockito.Mockito.mockStatic(com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI.class)) {
+                windows.when(() -> com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI
+                        .saveOpenEditPageOnQuit(player)).thenThrow(new IllegalStateException("test: the quit save fails"));
                 org.assertj.core.api.Assertions.assertThatThrownBy(() -> listener.onPlayerQuit(event))
                         .isInstanceOf(IllegalStateException.class);
-            } finally {
-                UltiRemoteBagTestHelper.setStaticField(mc.obliviate.inventory.InventoryAPI.class, "instance", before);
             }
 
             verify(lockService).releaseAll(playerUuid);

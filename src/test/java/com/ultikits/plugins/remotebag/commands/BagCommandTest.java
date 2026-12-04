@@ -77,9 +77,11 @@ class BagCommandTest {
         config = UltiRemoteBagTestHelper.createDefaultConfig();
 
         UltiToolsPlugin mockPlugin = mock(UltiToolsPlugin.class);
-        when(mockPlugin.i18n(anyString())).thenAnswer(inv -> inv.getArgument(0));
 
         command = new BagCommand(mockPlugin, bagService, lockService, config);
+        // These cases assert WHICH message the sender was told, so the message answers as its own key.
+        UltiRemoteBagTestHelper.setField(command, "bagText",
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
 
         playerUuid = UUID.randomUUID();
         player = UltiRemoteBagTestHelper.createMockPlayer("TestPlayer", playerUuid);
@@ -279,8 +281,8 @@ class BagCommandTest {
                     .thenReturn(BagOpenResult.blocked(lockInfo));
 
             // The notice comes from the language file: answered from the real en catalogue.
-            when(mockPluginOf(command).i18n(anyString())).thenAnswer(com.ultikits.plugins.remotebag.i18n.CatalogueText.answer("en"));
-            String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("en", "bag_blocked_by_admin").replace("{PLAYER}", "AdminPlayer");
+            setBagText(command, com.ultikits.plugins.remotebag.i18n.CatalogueText.plainBagText("en"));
+            String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("en", "bag_blocked_by_admin", "AdminPlayer");
 
             command.openPage(player, 1);
 
@@ -464,9 +466,8 @@ class BagCommandTest {
             BagOpenResult readOnlyResult = BagOpenResult.readOnlyMode(ownerLock);
             when(lockService.adminOpen(eq(targetUuid), eq(1), eq(player)))
                     .thenReturn(readOnlyResult);
-
-            when(mockPluginOf(command).i18n(anyString())).thenAnswer(com.ultikits.plugins.remotebag.i18n.CatalogueText.answer("en"));
-            String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("en", "bag_read_only_in_use").replace("{PLAYER}", "OwnerPlayer");
+            setBagText(command, com.ultikits.plugins.remotebag.i18n.CatalogueText.plainBagText("en"));
+            String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("en", "bag_read_only_in_use", "OwnerPlayer");
             try {
                 command.seePlayerBagPage(player, "TargetPlayer", 1);
             } catch (Exception e) {
@@ -492,9 +493,8 @@ class BagCommandTest {
                     .build();
             when(lockService.adminOpen(eq(targetUuid), eq(1), eq(player)))
                     .thenReturn(BagOpenResult.blocked(adminLock));
-
-            when(mockPluginOf(command).i18n(anyString())).thenAnswer(com.ultikits.plugins.remotebag.i18n.CatalogueText.answer("en"));
-            String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("en", "bag_blocked_by_admin").replace("{PLAYER}", "OtherAdmin");
+            setBagText(command, com.ultikits.plugins.remotebag.i18n.CatalogueText.plainBagText("en"));
+            String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("en", "bag_blocked_by_admin", "OtherAdmin");
 
             command.seePlayerBagPage(player, "TargetPlayer", 1);
 
@@ -961,13 +961,12 @@ class BagCommandTest {
         }
     }
 
-    /** The plugin double the command was built with, so a test can answer its i18n differently. */
-    @SuppressWarnings("PMD.AvoidAccessibilityAlteration")
-    private static UltiToolsPlugin mockPluginOf(BagCommand command) {
+    /** Gives the command the message service a test wants it to answer with. */
+    private static void setBagText(BagCommand command, com.ultikits.plugins.remotebag.text.BagText text) {
         try {
-            java.lang.reflect.Field f = BagCommand.class.getDeclaredField("plugin");
+            java.lang.reflect.Field f = BagCommand.class.getDeclaredField("bagText");
             f.setAccessible(true);
-            return (UltiToolsPlugin) f.get(command);
+            f.set(command, text);
         } catch (ReflectiveOperationException e) {
             throw new AssertionError(e);
         }

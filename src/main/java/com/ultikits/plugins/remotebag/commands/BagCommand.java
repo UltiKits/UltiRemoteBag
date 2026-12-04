@@ -412,7 +412,8 @@ public class BagCommand extends BaseCommandExecutor {
         bagService.refreshBag(targetUuid);
         List<Integer> pages = bagService.getPlayerBagPages(targetUuid);
         
-        admin.sendMessage(ChatColor.GOLD + "=== " + playerName + " " + log("bag_list_title") + " ===");
+        // The whole line is one catalogue message: its colour and the player's name are in its text.
+        bagText.send(admin, "bag_list_title", playerName);
         
         if (pages.isEmpty()) {
             bagText.send(admin, "no_bags");

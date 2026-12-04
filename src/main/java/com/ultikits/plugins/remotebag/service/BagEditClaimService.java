@@ -929,7 +929,7 @@ public class BagEditClaimService {
         if (lostFor(id, token) || claim == null) {
             // No claim of this session fences the write, so it may not be made at all: the page was written by
             // whoever holds it now, and what this window put into it is owed back.
-            plugin.getLogger().warn(bagText.log("log_bag_update_failed", String.valueOf(page), nameOf(ownerUuid)));
+            plugin.getLogger().warn(line("log_bag_update_failed", ownerUuid, page));
             giveBackItemsOf(holderUuid, ownerUuid, page, base, items);
             settled.complete(new PageWrite(false, null));
             return settled;
@@ -1532,8 +1532,7 @@ public class BagEditClaimService {
         if (held.remove(id, claim)) {
             claim.released = true;
             onMainThread(() -> {
-                plugin.getLogger().error(bagText.log("log_bag_claim_lost", String.valueOf(claim.page),
-                        nameOf(claim.ownerUuid)));
+                plugin.getLogger().error(line("log_bag_claim_lost", claim.ownerUuid, claim.page));
                 // The notice names the lost claim's token: a window of a later session of the page holds another
                 // token and is left alone (gate 2 Codex run 2).
                 lostListener.claimLost(claim.holderUuid, claim.ownerUuid, claim.page, claim.token);
@@ -1993,12 +1992,27 @@ public class BagEditClaimService {
         return row;
     }
 
-    /**
-     * One catalogue line about one page of one player, as a console line: the page and the player are passed as
-     * values in the order the message names them, so a brace sequence inside a name stays as written.
-     */
     private void log(Throwable e, String messageKey, UUID ownerUuid, int page) {
-        plugin.getLogger().warn(e, bagText.log(messageKey, String.valueOf(page), nameOf(ownerUuid)));
+        plugin.getLogger().warn(e, line(messageKey, ownerUuid, page));
+    }
+
+    /**
+     * One catalogue line about one page of one player, as a console line. Values are given under the names the
+     * catalogue declares for that message, so the order a caller passes them in cannot silently put a page
+     * number where a player's name belongs. A message whose text names neither gets them appended: a console
+     * line that does not say which page it is about is a line nobody can act on.
+     */
+    private String line(String messageKey, UUID ownerUuid, int page) {
+        List<String> names = com.ultikits.plugins.remotebag.text.BagKeys
+                .placeholders(com.ultikits.plugins.remotebag.text.BagKeys.key(messageKey));
+        if (names.isEmpty()) {
+            return bagText.log(messageKey) + " (bag page " + page + " of " + nameOf(ownerUuid) + ")";
+        }
+        Object[] values = new Object[names.size()];
+        for (int i = 0; i < names.size(); i++) {
+            values[i] = "page".equals(names.get(i)) ? String.valueOf(page) : nameOf(ownerUuid);
+        }
+        return bagText.log(messageKey, values);
     }
 
     /** The player's name when it is known without a lookup, otherwise the UUID (safe off the main thread). */

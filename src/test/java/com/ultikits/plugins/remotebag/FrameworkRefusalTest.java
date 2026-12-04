@@ -40,7 +40,9 @@ class FrameworkRefusalTest {
         when(module.getContext()).thenReturn(context);
         when(module.getPluginName()).thenReturn("UltiRemoteBag");
         when(module.getVersion()).thenReturn("2.0.0");
-        when(module.i18n(anyString())).thenAnswer(CatalogueText.answer(language));
+        // 7.x: the module's text comes from its own message service, looked up from the context.
+        when(context.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+                .thenReturn(CatalogueText.bagText(language));
         org.bukkit.plugin.PluginManager bukkitPlugins = mock(org.bukkit.plugin.PluginManager.class);
         BukkitScheduler scheduler = mock(BukkitScheduler.class);
         Plugin corePlugin = mock(Plugin.class);
@@ -53,9 +55,13 @@ class FrameworkRefusalTest {
             bukkit.when(Bukkit::getLogger).thenReturn(Logger.getLogger("refusal-test"));
             // This assertion is the RED control before a guard exists, not a constructor/lookup failure.
             assertThat(module.registerSelf()).isFalse();
-            verifyNoInteractions(context, scheduler);
-            verify(log).error(CatalogueText.text(language, "framework_compatibility_refused")
-                    .replace("{0}", "1.20.6-R0.1-SNAPSHOT").replace("{1}", "6.3.0"));
+            verifyNoInteractions(scheduler);
+            // Nothing of the module's own is asked for; only the message service, to say why it refused.
+            verify(context, never()).getBean(com.ultikits.plugins.remotebag.service.RemoteBagService.class);
+            verify(context, never()).getBean(com.ultikits.plugins.remotebag.service.BagLockService.class);
+            verify(context, never()).getBean(com.ultikits.plugins.remotebag.config.RemoteBagConfig.class);
+            verify(log).error(CatalogueText.text(language, "framework_compatibility_refused",
+                    "1.20.6-R0.1-SNAPSHOT", "6.3.0"));
             verify(log, never()).info(anyString());
             clearInvocations(module, log);
 
@@ -76,9 +82,13 @@ class FrameworkRefusalTest {
                 assertThat(attempt.invoke(manager, module)).isEqualTo(false);
                 verify(module).registerSelf();
                 verify(context).close();
-                verifyNoMoreInteractions(context);
+                verify(context, never()).getBean(com.ultikits.plugins.remotebag.service.RemoteBagService.class);
+                verify(context, never()).getBean(com.ultikits.plugins.remotebag.service.BagLockService.class);
+                verify(context, never()).getBean(com.ultikits.plugins.remotebag.config.RemoteBagConfig.class);
                 assertThat(manager.getPluginList()).doesNotContain(module).isEmpty();
-                verifyNoInteractions(commands, listeners, tasks, scheduler);
+                // 7.x: the framework's own registration path touches its task manager (it cleans up the task it
+                // prepared for the module). Nothing of THIS module's is touched, which is what the case is about.
+                verifyNoInteractions(commands, listeners, scheduler);
                 verify(bukkitPlugins, never()).disablePlugin(any(Plugin.class));
                 verify(bukkitPlugins, never()).registerEvents(any(), any());
                 verify(module, never()).unregisterSelf();
@@ -104,7 +114,8 @@ class FrameworkRefusalTest {
         when(module.registerSelf()).thenCallRealMethod();
         when(module.getContext()).thenReturn(context);
         when(module.getLogger()).thenReturn(log);
-        when(module.i18n(anyString())).thenAnswer(CatalogueText.answer("en"));
+        when(context.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+                .thenReturn(CatalogueText.bagText("en"));
         com.ultikits.plugins.remotebag.service.RemoteBagService bags = mock(com.ultikits.plugins.remotebag.service.RemoteBagService.class);
         com.ultikits.plugins.remotebag.service.BagEditClaimService claims = mock(com.ultikits.plugins.remotebag.service.BagEditClaimService.class);
         when(context.getBean(com.ultikits.plugins.remotebag.service.RemoteBagService.class)).thenReturn(bags);
@@ -124,8 +135,8 @@ class FrameworkRefusalTest {
             verify(log).info(CatalogueText.text("en", "bag_enabled"));
             verify(log, never()).error(anyString());
             if (warning) {
-                verify(log).warn(CatalogueText.text("en", "framework_compatibility_unknown")
-                        .replace("{0}", server).replace("{1}", String.valueOf(framework)));
+                verify(log).warn(CatalogueText.text("en", "framework_compatibility_unknown",
+                        server, String.valueOf(framework)));
             } else {
                 verify(log, never()).warn(anyString());
             }

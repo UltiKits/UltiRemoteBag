@@ -25,6 +25,16 @@ public final class BagTexts {
         return with(TestMessages.keysOnly());
     }
 
+    /** The 6.x double's shape: each message answers as its own key, sent as a plain string. */
+    public static BagText identity() {
+        return with(TestMessages.identity());
+    }
+
+    /** The module's message service that sends chat as a plain string, for text-level assertions. */
+    public static BagText plain(String code) {
+        return with(TestMessages.forCode(code).plainChannel());
+    }
+
     /** The module's message service backed by {@code messages}. */
     public static BagText with(Messages messages) {
         try {

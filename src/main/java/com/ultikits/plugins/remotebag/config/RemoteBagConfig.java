@@ -32,7 +32,7 @@ public class RemoteBagConfig extends AbstractConfigEntity {
     public static final int SLOTS_PER_ROW = 9;
 
     @Range(min = 1, max = 6)
-    @ConfigEntry(path = "content_rows", comment = "{config_comment_content_rows}")
+    @ConfigEntry(path = "content_rows", comment = "{remotebag.config.comment.content_rows}")
     private int contentRows = 5;
 
     /** Configured slots; invalid values use the default in memory only, never rewrite the file. */
@@ -80,52 +80,52 @@ public class RemoteBagConfig extends AbstractConfigEntity {
     private String permissionPrefix = "ultibag.pages.";
 
     /** Opt-in manual close mode; legacy save_on_close remains an ignored removed key. */
-    @ConfigEntry(path = "require_manual_save", comment = "{config_comment_require_manual_save}")
+    @ConfigEntry(path = "require_manual_save", comment = "{remotebag.config.comment.require_manual_save}")
     private boolean requireManualSave = false;
 
     // ==================== 经济设置 ====================
 
-    @ConfigEntry(path = "economy.enabled", comment = "{config_comment_economy_enabled}")
+    @ConfigEntry(path = "economy.enabled", comment = "{remotebag.config.comment.economy_enabled}")
     private boolean economyEnabled = true;
 
     @Range(min = 0, max = 1000000000)
-    @ConfigEntry(path = "economy.base_price", comment = "{config_comment_economy_base_price}")
+    @ConfigEntry(path = "economy.base_price", comment = "{remotebag.config.comment.economy_base_price}")
     private int basePrice = 10000;
 
-    @ConfigEntry(path = "economy.price_increase_enabled", comment = "{config_comment_economy_price_increase_enabled}")
+    @ConfigEntry(path = "economy.price_increase_enabled", comment = "{remotebag.config.comment.economy_price_increase_enabled}")
     private boolean priceIncreaseEnabled = true;
 
     @Range(min = 0.0, max = 10.0)
-    @ConfigEntry(path = "economy.price_increase_rate", comment = "{config_comment_economy_price_increase_rate}")
+    @ConfigEntry(path = "economy.price_increase_rate", comment = "{remotebag.config.comment.economy_price_increase_rate}")
     private double priceIncreaseRate = 0.1;
     
     // ==================== 音效设置 ====================
 
-    @ConfigEntry(path = "sound.enabled", comment = "{config_comment_sound_enabled}")
+    @ConfigEntry(path = "sound.enabled", comment = "{remotebag.config.comment.sound_enabled}")
     private boolean soundEnabled = true;
 
     @NotEmpty
-    @ConfigEntry(path = "sound.open", comment = "{config_comment_sound_open}")
+    @ConfigEntry(path = "sound.open", comment = "{remotebag.config.comment.sound_open}")
     private String openSound = "BLOCK_CHEST_OPEN";
 
     @NotEmpty
-    @ConfigEntry(path = "sound.close", comment = "{config_comment_sound_close}")
+    @ConfigEntry(path = "sound.close", comment = "{remotebag.config.comment.sound_close}")
     private String closeSound = "BLOCK_CHEST_CLOSE";
 
     @NotEmpty
-    @ConfigEntry(path = "sound.purchase", comment = "{config_comment_sound_purchase}")
+    @ConfigEntry(path = "sound.purchase", comment = "{remotebag.config.comment.sound_purchase}")
     private String purchaseSound = "ENTITY_PLAYER_LEVELUP";
 
     @NotEmpty
-    @ConfigEntry(path = "sound.error", comment = "{config_comment_sound_error}")
+    @ConfigEntry(path = "sound.error", comment = "{remotebag.config.comment.sound_error}")
     private String errorSound = "ENTITY_VILLAGER_NO";
 
     @Range(min = 0.0, max = 1.0)
-    @ConfigEntry(path = "sound.volume", comment = "{config_comment_sound_volume}")
+    @ConfigEntry(path = "sound.volume", comment = "{remotebag.config.comment.sound_volume}")
     private double soundVolume = 1.0;
 
     @Range(min = 0.5, max = 2.0)
-    @ConfigEntry(path = "sound.pitch", comment = "{config_comment_sound_pitch}")
+    @ConfigEntry(path = "sound.pitch", comment = "{remotebag.config.comment.sound_pitch}")
     private double soundPitch = 1.0;
 
     // ==================== 锁定设置 ====================
@@ -135,7 +135,7 @@ public class RemoteBagConfig extends AbstractConfigEntity {
     // catalogues hold now; registering them lets the framework recognise an upgraded server's comment as its own
     // and rewrite it in the server's language (UltiKits/UltiRemoteBag#52).
     @Range(min = 10, max = 3600)
-    @ConfigEntry(path = "lock.timeout_seconds", comment = "{config_comment_lock_timeout_seconds}",
+    @ConfigEntry(path = "lock.timeout_seconds", comment = "{remotebag.config.comment.lock_timeout_seconds}",
             previousComments = {"背包锁超时时间（秒），超时后自动释放",
                     "Bag lock recovery timeout in seconds. Reclaims a lock whose holder's session "
                     + "ended without releasing it; a holder who is online with the page open keeps "
@@ -144,7 +144,7 @@ public class RemoteBagConfig extends AbstractConfigEntity {
                     + "持有者在线且页面仍打开时，无论空闲多久都会保留该锁"})
     private int lockTimeout = 300;
     
-    @ConfigEntry(path = "lock.notify_readonly_viewers", comment = "{config_comment_lock_notify_readonly_viewers}")
+    @ConfigEntry(path = "lock.notify_readonly_viewers", comment = "{remotebag.config.comment.lock_notify_readonly_viewers}")
     private boolean notifyReadonlyViewers = true;
 
     public RemoteBagConfig(String configFilePath) {

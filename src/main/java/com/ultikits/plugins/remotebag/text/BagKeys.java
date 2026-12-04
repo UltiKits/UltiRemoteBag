@@ -281,7 +281,6 @@ public final class BagKeys {
             Map.entry("remotebag.log.skipped_slot_negative", List.of()),
             Map.entry("remotebag.log.skipped_slot_not_a_number", List.of()),
             Map.entry("remotebag.log.skipped_slot_not_canonical", List.of()),
-            Map.entry("remotebag.log.unwritten_returned", List.of("player", "owner", "page", "items")),
             Map.entry("remotebag.message.admin.bag_clear_failed", List.of("player", "page")),
             Map.entry("remotebag.message.admin.bag_cleared", List.of("player", "page")),
             Map.entry("remotebag.message.admin.bag_create_failed", List.of("player")),

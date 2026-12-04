@@ -38,11 +38,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Files outside the test classpath are found from the project directory Surefire reports
  * ({@code basedir}), not from whatever directory the runner started in.
  */
-@DisplayName("Release metadata: api-version 630, identify-string and the README's framework floor")
+@DisplayName("Release metadata: api-version 7.1.0, identify-string and the README's framework floor")
 class PluginMetadataTest {
 
     /** The UltiTools level this module needs: 6.3, encoded the way {@code api-version} encodes it. */
-    private static final int REQUIRED_API_VERSION = 630;
+    private static final int REQUIRED_API_VERSION = 710;
 
     /** The README's UltiTools-API badge, e.g. {@code UltiTools--API-6.3.0%2B-blue}. */
     private static final Pattern BADGE = Pattern.compile("UltiTools--API-(\\d+\\.\\d+\\.\\d+)(?:%2B|\\+)?-");
@@ -93,8 +93,8 @@ class PluginMetadataTest {
     }
 
     @Test
-    @DisplayName("plugin.yml declares api-version 630")
-    void declaresApiVersion630() throws Exception {
+    @DisplayName("plugin.yml declares api-version 7.1.0")
+    void declaresApiVersion710() throws Exception {
         YamlConfiguration yml = shippedPluginYml();
         // Control: this is the module's own descriptor, not some other plugin.yml on the classpath.
         assertThat(yml.getString("main")).as("control: main class").isEqualTo(UltiRemoteBag.class.getName());

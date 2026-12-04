@@ -58,7 +58,6 @@ class RemoteBagServiceTest {
         UltiToolsPlugin mockPlugin = mock(UltiToolsPlugin.class);
         when(mockPlugin.getDataOperator(RemoteBagData.class)).thenReturn(dataOperator);
         lenient().when(mockPlugin.getLogger()).thenReturn(mock(PluginLogger.class));
-        lenient().when(mockPlugin.i18n(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
 
         // Stub the fluent Query DSL chain: dataOperator.query().where(...).eq(...).where(...).eq(...).list()
         lenient().when(dataOperator.query()).thenReturn(mockQuery);
@@ -68,6 +67,9 @@ class RemoteBagServiceTest {
         lenient().when(mockQuery.list()).thenReturn(Collections.emptyList());
 
         service = new RemoteBagService(mockPlugin, config);
+        // Most cases here assert WHICH message is logged, not its wording.
+        UltiRemoteBagTestHelper.setField(service, "bagText",
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
 
         // Inject dataOperator via reflection (set by init())
         UltiRemoteBagTestHelper.setField(service, "dataOperator", dataOperator);
@@ -749,10 +751,9 @@ class RemoteBagServiceTest {
         @BeforeEach
         @SuppressWarnings("PMD.AvoidAccessibilityAlteration")
         void echoCatalogueKeys() throws Exception {
-            java.lang.reflect.Field pluginField = RemoteBagService.class.getDeclaredField("plugin");
-            pluginField.setAccessible(true);
-            UltiToolsPlugin plugin = (UltiToolsPlugin) pluginField.get(service);
-            lenient().when(plugin.i18n(anyString())).thenAnswer(inv -> inv.getArgument(0));
+            // These cases assert WHICH message was logged, not its wording.
+            UltiRemoteBagTestHelper.setField(service, "bagText",
+                    com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
         }
 
         private RemoteBagService.PageRead readOf(RemoteBagData row) {
@@ -830,10 +831,9 @@ class RemoteBagServiceTest {
         @DisplayName("Under language: zh a field-access failure is logged with the Chinese catalogue text and not reported as saved")
         @SuppressWarnings("PMD.AvoidAccessibilityAlteration")
         void updateFailureFollowsTheLanguageSetting() throws Exception {
-            java.lang.reflect.Field pluginField = RemoteBagService.class.getDeclaredField("plugin");
-            pluginField.setAccessible(true);
-            UltiToolsPlugin plugin = (UltiToolsPlugin) pluginField.get(service);
-            when(plugin.i18n(anyString())).thenAnswer(com.ultikits.plugins.remotebag.i18n.CatalogueText.answer("zh"));
+            UltiToolsPlugin plugin = (UltiToolsPlugin) UltiRemoteBagTestHelper.getField(service, "plugin");
+            UltiRemoteBagTestHelper.setField(service, "bagText",
+                    com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("zh"));
             RemoteBagService.PageRead read = readOf(RemoteBagData.create(playerUuid, 1, STORED_EMPTY_PAGE));
             when(dataOperator.updateIf(any(RemoteBagData.class), any(WhereCondition[].class))).thenThrow(
                     new com.ultikits.ultitools.exceptions.DataAccessException(
@@ -1238,10 +1238,9 @@ class RemoteBagServiceTest {
 
         @SuppressWarnings("PMD.AvoidAccessibilityAlteration")
         private void speakKeys() throws Exception {
-            java.lang.reflect.Field pluginField = RemoteBagService.class.getDeclaredField("plugin");
-            pluginField.setAccessible(true);
-            UltiToolsPlugin plugin = (UltiToolsPlugin) pluginField.get(service);
-            lenient().when(plugin.i18n(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
+            // These cases assert WHICH message was logged, not its wording.
+            UltiRemoteBagTestHelper.setField(service, "bagText",
+                    com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
         }
 
         @Test

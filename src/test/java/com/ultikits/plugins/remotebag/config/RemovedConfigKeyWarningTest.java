@@ -135,7 +135,8 @@ class RemovedConfigKeyWarningTest {
     void warnsNothingWithoutABoundPlugin() {
         PluginLogger logger = mock(PluginLogger.class);
 
-        RemovedConfigKeys.warnIfStillPresent(new RemoteBagConfig(CONFIG_FILE), logger);
+        RemovedConfigKeys.warnIfStillPresent(new RemoteBagConfig(CONFIG_FILE), logger,
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("en"));
 
         org.mockito.Mockito.verifyNoInteractions(logger);
     }
@@ -145,8 +146,10 @@ class RemovedConfigKeyWarningTest {
     void warnsNothingForNullArguments() {
         PluginLogger logger = mock(PluginLogger.class);
 
-        RemovedConfigKeys.warnIfStillPresent(null, logger);
-        RemovedConfigKeys.warnIfStillPresent(new RemoteBagConfig(CONFIG_FILE), null);
+        RemovedConfigKeys.warnIfStillPresent(null, logger,
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("en"));
+        RemovedConfigKeys.warnIfStillPresent(new RemoteBagConfig(CONFIG_FILE), null,
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("en"));
 
         org.mockito.Mockito.verifyNoInteractions(logger);
     }
@@ -199,9 +202,10 @@ class RemovedConfigKeyWarningTest {
     void warningFollowsTheLanguageSetting() {
         YamlConfiguration onDisk = new YamlConfiguration();
         onDisk.set("gui_title", "anything");
-        String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "removed_key_warning").replace("{FILE}", CONFIG_FILE)
-                .replace("{REASON}", com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "removed_key_reason_gui_title"))
-                .replace("{KEY}", "gui_title");
+        // Values are given under the names the catalogue declares for this message: file, key, reason.
+        String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "removed_key_warning",
+                CONFIG_FILE, "gui_title",
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "removed_key_reason_gui_title"));
 
         assertThat(bootWith(onDisk, "zh")).containsExactly(expected);
     }
@@ -266,6 +270,8 @@ class RemovedConfigKeyWarningTest {
             when(context.getBean(RemoteBagService.class)).thenReturn(null);
             when(context.getBean(BagLockService.class)).thenReturn(null);
             when(context.getBean(RemoteBagConfig.class)).thenReturn(config);
+            when(context.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+                    .thenReturn(ConfigFileFixture.text(language));
 
             when(plugin.registerSelf()).thenCallRealMethod();
             // These tests exercise residual-key warnings, on a known compatible runtime.

@@ -54,10 +54,12 @@ class BagEditClaimServiceFailureTest {
         UltiToolsPlugin plugin = mock(UltiToolsPlugin.class);
         logger = mock(PluginLogger.class);
         lenient().when(plugin.getLogger()).thenReturn(logger);
-        lenient().when(plugin.i18n(anyString())).thenAnswer(inv -> inv.getArgument(0));
         claims = mock(DataOperator.class);
         service = new BagEditClaimService();
         UltiRemoteBagTestHelper.setField(service, "plugin", plugin);
+        // These cases assert WHICH message is logged, so each message answers as its own key.
+        UltiRemoteBagTestHelper.setField(service, "bagText",
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
         UltiRemoteBagTestHelper.setField(service, "config", UltiRemoteBagTestHelper.createDefaultConfig());
         UltiRemoteBagTestHelper.setField(service, "claims", claims);
         UltiRemoteBagTestHelper.setField(service, "nanoTime", (LongSupplier) () -> nanos);
