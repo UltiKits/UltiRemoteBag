@@ -523,6 +523,16 @@ public final class SharedDatabaseServers {
         }
 
         /** Moves this server's monotonic clock on (its wall clock is left alone). */
+        /** Runs this server's scheduled tasks on the real clock, without moving its fake clock at all. */
+        public void pumpTicks(long millis) {
+            long until = System.currentTimeMillis() + millis;
+            while (System.currentTimeMillis() < until) {
+                pause(25L);
+                server.getScheduler().performTicks(2L);
+                runMainThread();
+            }
+        }
+
         public void advance(long millis) {
             nanos.addAndGet(millis * 1_000_000L);
         }

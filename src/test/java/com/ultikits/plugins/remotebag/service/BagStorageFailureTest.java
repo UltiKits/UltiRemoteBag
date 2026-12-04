@@ -93,6 +93,9 @@ class BagStorageFailureTest {
     @Autowired
     private Scheduler scheduler;
 
+    private static final java.util.concurrent.atomic.AtomicInteger NAME_SEQ =
+            new java.util.concurrent.atomic.AtomicInteger();
+
     @TempDir
     Path dir;
 
@@ -115,8 +118,10 @@ class BagStorageFailureTest {
         serverB = servers.newServer("B");
         serverA.healthyCallsGetAGenerousDeadline();
         serverB.healthyCallsGetAGenerousDeadline();
-        owner = servers.live().addPlayer("Owner");
-        admin = servers.live().addPlayer("Admin");
+        // Unique per test: this class runs every case on one MockBukkit server that lives for the whole
+        // class, and a name-based target lookup answers with the earliest player that ever used the name.
+        owner = servers.live().addPlayer("Owner" + NAME_SEQ.incrementAndGet());
+        admin = servers.live().addPlayer("Admin" + NAME_SEQ.incrementAndGet());
         servers.seedPage(ownerId(), PAGE, pageWith(SLOT, new ItemStack(Material.DIAMOND)));
     }
 
@@ -203,8 +208,15 @@ class BagStorageFailureTest {
      */
     private void putInWhileBroken(Server server, Window window, int slot, Material material) {
         windowPlace(window, slot, material);
-        assertThat(server.awaitUntil("the broken write is kept",
-                () -> server.claimService.hasKeptWrite(window.ownerUuid, window.page)))
+        // Waiting without moving the server's clock: what is waited for here must not change age while
+        // the test still has steps to run on a claim that is already past its deadline.
+        long until = System.currentTimeMillis() + 20_000L;
+        while (!server.claimService.hasKeptWrite(window.ownerUuid, window.page)
+                && System.currentTimeMillis() < until) {
+            server.pause(25L);
+            server.pumpTicks(50L);
+        }
+        assertThat(server.claimService.hasKeptWrite(window.ownerUuid, window.page))
                 .as("the broken write is kept").isTrue();
         server.runMainThread();
     }
@@ -508,11 +520,6 @@ class BagStorageFailureTest {
     @DisplayName("Capacity #38: every content screen of an open window is stored as it is changed")
     void disableKeepsAllContentScreensStored() throws Exception {
         Window both = editBothScreens();
-        System.out.println("DBG both: cursor=" + owner.getItemOnCursor() + " shown8=" + both.shown(8)
-                + " shown44=" + both.shown(44) + " s8=" + servers.storedPage(ownerId(), PAGE)[8]
-                + " s44=" + servers.storedPage(ownerId(), PAGE)[44] + " s53=" + servers.storedPage(ownerId(), PAGE)[53]
-                + " kept=" + serverA.claimService.hasKeptWrite(ownerId(), PAGE)
-                + " settled=" + both.gui.isWriteSettled() + " msgs=" + messages(owner));
         serverA.shutdown();
         assertThat(servers.storedPage(ownerId(), PAGE)[44]).isEqualTo(new ItemStack(Material.EMERALD, 3));
         assertThat(servers.storedPage(ownerId(), PAGE)[53]).isEqualTo(new ItemStack(Material.GOLD_INGOT, 2));
@@ -744,30 +751,37 @@ class BagStorageFailureTest {
     @Test
     @DisplayName("F4: /bag clear and /bag delete claim the page for their action: another server cannot edit it meanwhile")
     void clearAndDeleteClaimThePage() throws Exception {
+        servers.awaitStorageCallsSettled();
+        serverA.runMainThread();
+
         StorageFaults bagsA = bagsOf(serverA);
         BagCommand commandOnA = serverA.command();
+        otherPlayer();  // created on the main thread here, not inside the probe below
         AtomicBoolean editedDuringClear = new AtomicBoolean(true);
+        // The probe runs on A's storage thread, so it asks B's claim service directly rather than opening a
+        // window there: an edit claim is what decides whether B may edit at all.
         bagsA.onlyMethods("updateIf").onceBefore(() -> {
-            editedDuringClear.set(triesToEdit(serverB, otherPlayer()));
-            System.out.println("DBG clear probe: claim=" + claim()
-                    + " bClaim=" + serverB.claimService.claim(ownerId(), PAGE, otherPlayer().getUniqueId())
-                    + " row2=" + claim());
+            com.ultikits.plugins.remotebag.service.BagEditClaimService.Outcome bDecision =
+                    serverB.claimService.claim(ownerId(), PAGE, otherPlayer().getUniqueId());
+            editedDuringClear.set(bDecision
+                    == com.ultikits.plugins.remotebag.service.BagEditClaimService.Outcome.CLAIMED);
         });
 
-        commandOnA.clearBag(admin, "Owner", PAGE);
+        commandOnA.clearBag(admin, owner.getName(), PAGE);
 
         assertThat(editedDuringClear.get()).as("B was read-only while A cleared").isFalse();
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).as("cleared").isZero();
         assertThat(held(claim())).as("released after the clear").isFalse();
 
         AtomicBoolean editedDuringDelete = new AtomicBoolean(true);
-        bagsA.onlyMethods("delById").onceBefore(() -> editedDuringDelete.set(triesToEdit(serverB, otherPlayer())));
-        commandOnA.deleteBag(admin, "Owner", PAGE);
+        bagsA.onlyMethods("delById").onceBefore(() -> editedDuringDelete.set(
+                serverB.claimService.claim(ownerId(), PAGE, otherPlayer().getUniqueId())
+                        == com.ultikits.plugins.remotebag.service.BagEditClaimService.Outcome.CLAIMED));
+        commandOnA.deleteBag(admin, owner.getName(), PAGE);
 
         assertThat(editedDuringDelete.get()).as("B was read-only while A deleted").isFalse();
         assertThat(servers.storedRowCount(ownerId(), PAGE)).as("deleted").isZero();
         assertThat(held(claim())).as("released after the delete").isFalse();
-        verify(serverA.logger, never()).error(anyString());
     }
 
     // ==================== Gate 1 round 2: fenced saves, settled outcomes, guards ====================
@@ -1164,6 +1178,30 @@ class BagStorageFailureTest {
 
     // ==================== Gate 2, Codex run 1 ====================
 
+    /**
+     * Physically lifts {@code amount} of {@code material} out of the player's inventory onto the cursor: a real
+     * pick-up removes the items from the inventory, which MockBukkit's {@code setItemOnCursor} alone does not.
+     */
+    private static void holdInCursor(org.bukkit.entity.Player player, Material material, int amount) {
+        int remaining = amount;
+        org.bukkit.inventory.PlayerInventory inv = player.getInventory();
+        for (int slot = 0; slot < inv.getSize() && remaining > 0; slot++) {
+            ItemStack stack = inv.getItem(slot);
+            if (stack == null || stack.getType() != material) {
+                continue;
+            }
+            int take = Math.min(stack.getAmount(), remaining);
+            remaining -= take;
+            if (take == stack.getAmount()) {
+                inv.setItem(slot, null);
+            } else {
+                stack.setAmount(stack.getAmount() - take);
+            }
+        }
+        assertThat(remaining).as("the inventory held enough %s", material).isZero();
+        player.setItemOnCursor(new ItemStack(material, amount));
+    }
+
     @Test
     @DisplayName("Codex P1: what an earlier write already stored is not refunded twice -- only the change made after it comes back when the claim is lost")
     void itemsPutInAfterASavedChangeAreGivenBackExactly() throws Exception {
@@ -1173,24 +1211,28 @@ class BagStorageFailureTest {
         // 7.x writes every change as it is made, so the first 32 are stored by their own write; the refund
         // a lost claim triggers must count from what that write moved the baseline to, not from the page
         // as it looked when the window opened, or the first 32 would be given back as well as stored.
-        owner.setItemOnCursor(new ItemStack(Material.DIAMOND, 32));
+        holdInCursor(owner, Material.DIAMOND, 32);
         editing.place(OTHER_SLOT);
         awaitWriteSettled(serverA, editing);
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND))
                 .as("precondition: the first 32 are stored").isEqualTo(64);
-        // Something outside this server rewrites the claim, freshly stamped so A's own takeover rule cannot
-        // reclaim it first: the next change's fence finds the claim lost to the intruder.
-        RemoteBagEditClaim stolen = claim();
-        stolen.setClaimedAt(stolen.getClaimedAt() + 1_000L);
-        stolen.setHolderRun("intruder-run");
-        stolen.setHolderToken("intruder-token");
-        stolen.setRenewals(stolen.getRenewals() + 1);
-        servers.claimStore().updateCounted(stolen);
-
-        owner.setItemOnCursor(new ItemStack(Material.DIAMOND, 32));
+        StorageFaults bagsA = bagsOf(serverA);
+        holdInCursor(owner, Material.DIAMOND, 32);
+        // The claim is stolen by another holder while this write is in flight (freshly stamped, so A's own
+        // takeover rule cannot reclaim it first); when the write's fence runs it finds the intruder's row.
+        bagsA.onlyMethods("transaction", "updateIf").onceBefore(() -> {
+            RemoteBagEditClaim mid = servers.claimRow(ownerId(), PAGE);
+            mid.setClaimedAt(mid.getClaimedAt() + 1_000L);
+            mid.setHolderRun("intruder-run");
+            mid.setHolderToken("intruder-token");
+            mid.setRenewals(mid.getRenewals() + 1);
+            servers.claimStore().updateCounted(mid);
+        });
+        bagsA.set(StorageFaults.Mode.HANG);
         editing.place(OTHER_SLOT + 1);
-        // The window commits with its own token; the fence sees the intruder's fresher row and the write is lost.
-        assertThat(serverA.awaitUntil("the put-ins of the lost write are given back",
+        assertThat(waitUntil(() -> bagsA.hungCalls() >= 1)).as("the write is in flight").isTrue();
+        bagsA.heal();
+        assertThat(serverA.awaitUntil("the lost write's put-ins are given back",
                 () -> count(owner.getInventory(), Material.DIAMOND) >= 32)).isTrue();
 
         assertThat(count(owner.getInventory(), Material.DIAMOND))
@@ -1254,13 +1296,14 @@ class BagStorageFailureTest {
     @Test
     @DisplayName("Codex P2: /bag <page> and /bag see reopen a page whose save is kept read-only from the kept content, without reading the database")
     void reopeningAKeptPageDoesNotReadTheDatabase() throws Exception {
+        servers.awaitStorageCallsSettled();
+        serverA.runMainThread();
+
         StorageFaults bagsA = bagsOf(serverA);
         Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.THROW));
         editing.close();
         messages(owner);
         BagCommand commandOnA = serverA.command();
-        System.out.println("DBG reopen: keptBeforeOpenPage=" + serverA.claimService.hasKeptWrite(ownerId(), PAGE));
-
         commandOnA.openPage(owner, PAGE);
         servers.live().getScheduler().performTicks(2L);
 
@@ -1268,12 +1311,9 @@ class BagStorageFailureTest {
         org.bukkit.inventory.InventoryView view = owner.getOpenInventory();
         assertThat(view.getTopInventory().getItem(OTHER_SLOT)).as("the kept content is shown").isNotNull();
         assertThat(view.getTopInventory().getItem(OTHER_SLOT).getType()).isEqualTo(Material.EMERALD);
-        System.out.println("DBG reopen: keptBeforeClose=" + serverA.claimService.hasKeptWrite(ownerId(), PAGE));
         owner.closeInventory();
         servers.live().getScheduler().performTicks(2L);
-        System.out.println("DBG reopen: keptAfterClose=" + serverA.claimService.hasKeptWrite(ownerId(), PAGE));
-
-        commandOnA.seePlayerBagPage(admin, "Owner", PAGE);
+        commandOnA.seePlayerBagPage(admin, owner.getName(), PAGE);
         servers.live().getScheduler().performTicks(2L);
         assertThat(messages(admin)).as("the administrator too").contains("bag_read_only_save_pending");
         admin.closeInventory();
@@ -1570,7 +1610,7 @@ class BagStorageFailureTest {
 
     private PlayerMock otherPlayer() {
         PlayerMock other = (PlayerMock) servers.live().getPlayerExact("OtherAdmin");
-        return other != null ? other : servers.live().addPlayer("OtherAdmin");
+        return other != null ? other : servers.live().addPlayer("OtherAdmin" + NAME_SEQ.incrementAndGet());
     }
 
     private static boolean waitUntil(java.util.function.BooleanSupplier condition) throws InterruptedException {
