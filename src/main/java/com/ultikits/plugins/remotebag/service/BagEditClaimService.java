@@ -1,4 +1,5 @@
 package com.ultikits.plugins.remotebag.service;
+import com.ultikits.plugins.remotebag.text.BagText;
 
 import com.ultikits.plugins.remotebag.config.RemoteBagConfig;
 import com.ultikits.plugins.remotebag.entity.RemoteBagEditClaim;
@@ -108,6 +109,9 @@ import java.util.function.LongSupplier;
  */
 @Service
 public class BagEditClaimService {
+
+    @Autowired
+    private BagText bagText;
 
     /** What {@link #claim} achieved. */
     public enum Outcome {
@@ -501,11 +505,7 @@ public class BagEditClaimService {
         drainReturns();
         for (Map.Entry<UUID, List<Owed>> entry : owed.entrySet()) {
             for (Owed items : entry.getValue()) {
-                plugin.getLogger().error(plugin.i18n("log_bag_items_owed_dropped")
-                        .replace("{PAGE}", String.valueOf(items.page))
-                        .replace("{OWNER}", nameOf(items.ownerUuid))
-                        .replace("{ITEMS}", ItemReturns.describe(items.items))
-                        .replace("{PLAYER}", nameOf(entry.getKey())));
+                plugin.getLogger().error(bagText.log("log_bag_items_owed_dropped", nameOf(entry.getKey()), nameOf(items.ownerUuid), String.valueOf(items.page), ItemReturns.describe(items.items)));
             }
         }
         owed.clear();
@@ -853,7 +853,7 @@ public class BagEditClaimService {
                     claimLost(claim);
                     return new SaveResult(SaveOutcome.LOST, null);
                 default:
-                    plugin.getLogger().error(plugin.i18n("log_bag_update_failed"));
+                    plugin.getLogger().error(bagText.log("log_bag_update_failed"));
                     return new SaveResult(SaveOutcome.REFUSED, null);
             }
         } catch (ExecutionException e) {
@@ -957,10 +957,7 @@ public class BagEditClaimService {
     }
 
     private void logKept(Throwable cause, UUID holderUuid, UUID ownerUuid, int page) {
-        plugin.getLogger().warn(cause, plugin.i18n("log_bag_save_pending")
-                .replace("{PAGE}", String.valueOf(page))
-                .replace("{OWNER}", nameOf(ownerUuid))
-                .replace("{PLAYER}", nameOf(holderUuid)));
+        plugin.getLogger().warn(cause, bagText.log("log_bag_save_pending", nameOf(holderUuid), nameOf(ownerUuid), String.valueOf(page)));
     }
 
     /**
@@ -1509,7 +1506,7 @@ public class BagEditClaimService {
                     return true;
                 case REFUSED:
                     // Definitive: the claim was this session's and the stored page is not what the window read.
-                    plugin.getLogger().error(plugin.i18n("log_bag_update_failed"));
+                    plugin.getLogger().error(bagText.log("log_bag_update_failed"));
                     giveBackPutIns(write);
                     finishKept(write);
                     return true;
@@ -1639,9 +1636,7 @@ public class BagEditClaimService {
     }
 
     private void logLanded(Kept write) {
-        plugin.getLogger().info(plugin.i18n("log_bag_save_landed")
-                .replace("{PAGE}", String.valueOf(write.page))
-                .replace("{OWNER}", nameOf(write.ownerUuid)));
+        plugin.getLogger().info(bagText.log("log_bag_save_landed", nameOf(write.ownerUuid), String.valueOf(write.page)));
     }
 
     private void finishKept(Kept write) {
@@ -1691,11 +1686,7 @@ public class BagEditClaimService {
             if (!returner.giveBack(item.holderUuid, item.ownerUuid, item.page, item.items)) {
                 owed.computeIfAbsent(item.holderUuid, player -> new java.util.concurrent.CopyOnWriteArrayList<>())
                         .add(new Owed(item.ownerUuid, item.page, item.items));
-                plugin.getLogger().error(plugin.i18n("log_bag_items_owed")
-                        .replace("{PAGE}", String.valueOf(item.page))
-                        .replace("{OWNER}", nameOf(item.ownerUuid))
-                        .replace("{ITEMS}", ItemReturns.describe(item.items))
-                        .replace("{PLAYER}", nameOf(item.holderUuid)));
+                plugin.getLogger().error(bagText.log("log_bag_items_owed", nameOf(item.holderUuid), nameOf(item.ownerUuid), String.valueOf(item.page), ItemReturns.describe(item.items)));
             }
         }
     }
@@ -1766,12 +1757,7 @@ public class BagEditClaimService {
                 }
             }
         }
-        plugin.getLogger().error(plugin.i18n("log_bag_save_abandoned")
-                .replace("{PAGE}", String.valueOf(write.page))
-                .replace("{OWNER}", nameOf(write.ownerUuid))
-                .replace("{ITEMS}", ItemReturns.describe(ItemReturns.itemsOf(write.items)))
-                .replace("{RETURNED}", ItemReturns.describe(returned))
-                .replace("{PLAYER}", nameOf(write.holderUuid)));
+        plugin.getLogger().error(bagText.log("log_bag_save_abandoned", nameOf(write.holderUuid), nameOf(write.ownerUuid), String.valueOf(write.page), ItemReturns.describe(ItemReturns.itemsOf(write.items)), ItemReturns.describe(returned)));
     }
 
     /** The default {@link ItemReturner}: into the inventory of the player if they are on this server. */

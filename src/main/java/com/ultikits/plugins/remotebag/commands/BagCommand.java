@@ -7,6 +7,7 @@ import com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI;
 import com.ultikits.plugins.remotebag.gui.RemoteBagMainGUI;
 import com.ultikits.plugins.remotebag.service.BagLockService;
 import com.ultikits.plugins.remotebag.service.RemoteBagService;
+import com.ultikits.plugins.remotebag.text.BagText;
 import com.ultikits.plugins.remotebag.util.SoundUtil;
 import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
 import com.ultikits.ultitools.abstracts.command.BaseCommandExecutor;
@@ -37,7 +38,7 @@ import java.util.UUID;
 @CmdExecutor(
     alias = {"bag", "remotebag", "rb", "yunbag"},
     permission = "ultibag.use",
-    description = "command_description"
+    description = "remotebag.command_description"
 )
 public class BagCommand extends BaseCommandExecutor {
 
@@ -45,6 +46,9 @@ public class BagCommand extends BaseCommandExecutor {
     private final RemoteBagService bagService;
     private final BagLockService lockService;
     private final RemoteBagConfig config;
+
+    @com.ultikits.ultitools.annotations.Autowired
+    private BagText bagText;
 
     public BagCommand(UltiToolsPlugin plugin, RemoteBagService bagService, BagLockService lockService, RemoteBagConfig config) {
         this.plugin = plugin;
@@ -77,9 +81,7 @@ public class BagCommand extends BaseCommandExecutor {
         int maxPages = bagService.getPlayerMaxPages(player);
         
         if (page < 1 || page > maxPages) {
-            player.sendMessage(ChatColor.RED + i18n("page_out_of_range")
-                    .replace("{0}", String.valueOf(page))
-                    .replace("{1}", String.valueOf(maxPages)));
+            bagText.send(player, "page_out_of_range", String.valueOf(page), String.valueOf(maxPages));
             return;
         }
         
@@ -95,7 +97,7 @@ public class BagCommand extends BaseCommandExecutor {
         List<Integer> existingPages = RemoteBagService.pagesOfferedToOwner(bagService.getPlayerBagPages(player.getUniqueId()));
         
         if (!existingPages.contains(page)) {
-            player.sendMessage(ChatColor.RED + i18n("bag_not_exist").replace("{0}", String.valueOf(page)));
+            bagText.send(player, "bag_not_exist", String.valueOf(page));
             return;
         }
         
@@ -112,13 +114,13 @@ public class BagCommand extends BaseCommandExecutor {
         if (result.isSuccess()) {
             if (result.isReadOnlyMode()) {
                 // Being edited on another server (UltiKits/UltiRemoteBag#54): say why it is read-only.
-                player.sendMessage(result.renderMessage(plugin));
+                result.renderMessage(plugin).sendTo(bagText, player);
             }
             new RemoteBagContentGUI(player, plugin, player.getUniqueId(), page,
                     bagService, lockService, config, result.getAccessMode()).open();
         } else {
             SoundUtil.playErrorSound(player, config);
-            player.sendMessage(result.renderMessage(plugin));
+            result.renderMessage(plugin).sendTo(bagText, player);
         }
     }
     
@@ -147,20 +149,20 @@ public class BagCommand extends BaseCommandExecutor {
 
         if (lockService.hasSavePending(player.getUniqueId())) {
             // A save of the sender's is still being written: not saved yet, whatever else was (gate 2 Codex P2).
-            player.sendMessage(ChatColor.YELLOW + i18n("msg_save_pending"));
+            bagText.send(player, "msg_save_pending");
             return;
         }
 
         if (flushed == RemoteBagContentGUI.FlushOutcome.WRITTEN) {
-            player.sendMessage(ChatColor.GREEN + i18n("bag_saved_manually"));
+            bagText.send(player, "bag_saved_manually");
             return;
         }
 
         // Nothing was open: every page this server holds of the sender's is already stored.
         if (!bagService.hasCachedPages(player.getUniqueId())) {
-            player.sendMessage(ChatColor.YELLOW + i18n("msg_nothing_to_save"));
+            bagText.send(player, "msg_nothing_to_save");
         } else {
-            player.sendMessage(ChatColor.GREEN + i18n("bag_saved_manually"));
+            bagText.send(player, "bag_saved_manually");
         }
     }
     
@@ -182,7 +184,7 @@ public class BagCommand extends BaseCommandExecutor {
         
         if (pages.isEmpty()) {
             bagService.forgetUnlessOnline(targetUuid);
-            admin.sendMessage(ChatColor.YELLOW + i18n("player_no_bags").replace("{0}", playerName));
+            bagText.send(admin, "player_no_bags", playerName);
             return;
         }
         
@@ -216,7 +218,7 @@ public class BagCommand extends BaseCommandExecutor {
             return false;
         }
         viewer.closeInventory();
-        viewer.sendMessage(BagOpenResult.readOnlySavePending().renderMessage(plugin));
+        BagOpenResult.readOnlySavePending().renderMessage(plugin).sendTo(bagText, viewer);
         new RemoteBagContentGUI(viewer, plugin, ownerUuid, page, bagService, lockService, config, AccessMode.READ_ONLY).open();
         return true;
     }
@@ -245,7 +247,7 @@ public class BagCommand extends BaseCommandExecutor {
         if (target != null && target.hasPlayedBefore()) {
             return target.getUniqueId();
         }
-        admin.sendMessage(ChatColor.RED + i18n("player_not_found").replace("{0}", playerName));
+        bagText.send(admin, "player_not_found", playerName);
         return null;
     }
 
@@ -266,7 +268,7 @@ public class BagCommand extends BaseCommandExecutor {
         
         if (!pages.contains(page)) {
             bagService.forgetUnlessOnline(ownerUuid);
-            admin.sendMessage(ChatColor.RED + i18n("bag_not_exist").replace("{0}", String.valueOf(page)));
+            bagText.send(admin, "bag_not_exist", String.valueOf(page));
             return;
         }
         
@@ -281,13 +283,13 @@ public class BagCommand extends BaseCommandExecutor {
         if (result.isSuccess()) {
             AccessMode mode = result.getAccessMode();
             if (mode == AccessMode.READ_ONLY) {
-                admin.sendMessage(result.renderMessage(plugin));
+                result.renderMessage(plugin).sendTo(bagText, admin);
                 // Say WHY it is read-only when the reason is presence rather than a recent lock.
                 // A lock is no longer reclaimed while its page is open, so an admin who waited out
                 // lock.timeout_seconds still gets read-only; without this line that is
                 // indistinguishable from a bug.
                 if (lockService.isHeldByViewingHolder(ownerUuid, page)) {
-                    admin.sendMessage(ChatColor.YELLOW + i18n("msg_owner_has_page_open"));
+                    bagText.send(admin, "msg_owner_has_page_open");
                 }
             }
             new RemoteBagContentGUI(admin, plugin, ownerUuid, page,
@@ -295,7 +297,7 @@ public class BagCommand extends BaseCommandExecutor {
         } else {
             bagService.forgetUnlessOnline(ownerUuid);
             SoundUtil.playErrorSound(admin, config);
-            admin.sendMessage(result.renderMessage(plugin));
+            result.renderMessage(plugin).sendTo(bagText, admin);
         }
     }
     
@@ -312,11 +314,9 @@ public class BagCommand extends BaseCommandExecutor {
         int newPage = bagService.createBagPage(targetUuid);
         bagService.forgetUnlessOnline(targetUuid);
         if (newPage > 0) {
-            admin.sendMessage(ChatColor.GREEN + i18n("admin_bag_created")
-                    .replace("{0}", playerName)
-                    .replace("{1}", String.valueOf(newPage)));
+            bagText.send(admin, "admin_bag_created", playerName, String.valueOf(newPage));
         } else {
-            admin.sendMessage(ChatColor.RED + i18n("admin_bag_create_failed").replace("{0}", playerName));
+            bagText.send(admin, "admin_bag_create_failed", playerName);
         }
     }
     
@@ -336,7 +336,7 @@ public class BagCommand extends BaseCommandExecutor {
         // Held on this server, or being edited on another server sharing the database: the page is claimed for
         // the delete itself, so nobody can start editing it meanwhile (UltiKits/UltiRemoteBag#54).
         if (!lockService.claimForAction(targetUuid, page, admin.getUniqueId())) {
-            admin.sendMessage(ChatColor.RED + i18n("bag_in_use_cannot_delete"));
+            bagText.send(admin, "bag_in_use_cannot_delete");
             return;
         }
 
@@ -348,13 +348,9 @@ public class BagCommand extends BaseCommandExecutor {
             bagService.forgetUnlessOnline(targetUuid);
         }
         if (deleted) {
-            admin.sendMessage(ChatColor.GREEN + i18n("admin_bag_deleted")
-                    .replace("{0}", playerName)
-                    .replace("{1}", String.valueOf(page)));
+            bagText.send(admin, "admin_bag_deleted", playerName, String.valueOf(page));
         } else {
-            admin.sendMessage(ChatColor.RED + i18n("admin_bag_delete_failed")
-                    .replace("{0}", playerName)
-                    .replace("{1}", String.valueOf(page)));
+            bagText.send(admin, "admin_bag_delete_failed", playerName, String.valueOf(page));
         }
     }
     
@@ -374,7 +370,7 @@ public class BagCommand extends BaseCommandExecutor {
         // Held on this server, or being edited on another server sharing the database: the page is claimed for
         // the clear itself, so nobody can start editing it meanwhile (UltiKits/UltiRemoteBag#54).
         if (!lockService.claimForAction(targetUuid, page, admin.getUniqueId())) {
-            admin.sendMessage(ChatColor.RED + i18n("bag_in_use_cannot_clear"));
+            bagText.send(admin, "bag_in_use_cannot_clear");
             return;
         }
 
@@ -386,13 +382,9 @@ public class BagCommand extends BaseCommandExecutor {
             bagService.forgetUnlessOnline(targetUuid);
         }
         if (cleared) {
-            admin.sendMessage(ChatColor.GREEN + i18n("admin_bag_cleared")
-                    .replace("{0}", playerName)
-                    .replace("{1}", String.valueOf(page)));
+            bagText.send(admin, "admin_bag_cleared", playerName, String.valueOf(page));
         } else {
-            admin.sendMessage(ChatColor.RED + i18n("admin_bag_clear_failed")
-                    .replace("{0}", playerName)
-                    .replace("{1}", String.valueOf(page)));
+            bagText.send(admin, "admin_bag_clear_failed", playerName, String.valueOf(page));
         }
     }
     
@@ -411,21 +403,19 @@ public class BagCommand extends BaseCommandExecutor {
         bagService.refreshBag(targetUuid);
         List<Integer> pages = bagService.getPlayerBagPages(targetUuid);
         
-        admin.sendMessage(ChatColor.GOLD + "=== " + playerName + " " + i18n("bag_list_title") + " ===");
+        admin.sendMessage(ChatColor.GOLD + "=== " + playerName + " " + log("bag_list_title") + " ===");
         
         if (pages.isEmpty()) {
-            admin.sendMessage(ChatColor.GRAY + i18n("no_bags"));
+            bagText.send(admin, "no_bags");
         } else {
             for (int pageNum : pages) {
                 int itemCount = bagService.getItemCount(targetUuid, pageNum);
                 int stackCount = bagService.getStackCount(targetUuid, pageNum);
                 admin.sendMessage(ChatColor.YELLOW + "  #" + pageNum + ChatColor.WHITE + " - " +
-                        i18n("items_stacks")
-                                .replace("{0}", String.valueOf(itemCount))
-                                .replace("{1}", String.valueOf(stackCount)));
+                        bagText.log("items_stacks", String.valueOf(itemCount), String.valueOf(stackCount)));
             }
         }
-        admin.sendMessage(ChatColor.GOLD + i18n("total_bags").replace("{0}", String.valueOf(pages.size())));
+        bagText.send(admin, "total_bags", String.valueOf(pages.size()));
         bagService.forgetUnlessOnline(targetUuid);
     }
     
@@ -435,24 +425,24 @@ public class BagCommand extends BaseCommandExecutor {
     protected void handleHelp(CommandSender sender) {
         if (sender instanceof Player) {
             Player player = (Player) sender;
-            player.sendMessage(ChatColor.GOLD + "=== UltiRemoteBag " + i18n("help_title") + " ===");
-            player.sendMessage(ChatColor.YELLOW + "/bag" + ChatColor.WHITE + " - " + i18n("help_open"));
-            player.sendMessage(ChatColor.YELLOW + "/bag <" + i18n("page") + ">" + ChatColor.WHITE + " - " + i18n("help_open_page"));
-            player.sendMessage(ChatColor.YELLOW + "/bag save" + ChatColor.WHITE + " - " + i18n("help_save"));
+            player.sendMessage(ChatColor.GOLD + "=== UltiRemoteBag " + bagText.log("help_title") + " ===");
+            player.sendMessage(ChatColor.YELLOW + "/bag" + ChatColor.WHITE + " - " + bagText.log("help_open"));
+            player.sendMessage(ChatColor.YELLOW + "/bag <" + bagText.log("page") + ">" + ChatColor.WHITE + " - " + bagText.log("help_open_page"));
+            player.sendMessage(ChatColor.YELLOW + "/bag save" + ChatColor.WHITE + " - " + bagText.log("help_save"));
             
             if (player.hasPermission("ultibag.admin.see")) {
                 player.sendMessage("");
-                player.sendMessage(ChatColor.RED + "=== " + i18n("admin_commands") + " ===");
-                player.sendMessage(ChatColor.YELLOW + "/bag see <" + i18n("player") + "> [" + i18n("page") + "]" + 
-                        ChatColor.WHITE + " - " + i18n("help_see"));
-                player.sendMessage(ChatColor.YELLOW + "/bag create <" + i18n("player") + ">" + 
-                        ChatColor.WHITE + " - " + i18n("help_create"));
-                player.sendMessage(ChatColor.YELLOW + "/bag delete <" + i18n("player") + "> <" + i18n("page") + ">" + 
-                        ChatColor.WHITE + " - " + i18n("help_delete"));
-                player.sendMessage(ChatColor.YELLOW + "/bag clear <" + i18n("player") + "> <" + i18n("page") + ">" + 
-                        ChatColor.WHITE + " - " + i18n("help_clear"));
-                player.sendMessage(ChatColor.YELLOW + "/bag list <" + i18n("player") + ">" + 
-                        ChatColor.WHITE + " - " + i18n("help_list"));
+                player.sendMessage(ChatColor.RED + "=== " + bagText.log("admin_commands") + " ===");
+                player.sendMessage(ChatColor.YELLOW + "/bag see <" + bagText.log("player") + "> [" + bagText.log("page") + "]" + 
+                        ChatColor.WHITE + " - " + bagText.log("help_see"));
+                player.sendMessage(ChatColor.YELLOW + "/bag create <" + bagText.log("player") + ">" + 
+                        ChatColor.WHITE + " - " + bagText.log("help_create"));
+                player.sendMessage(ChatColor.YELLOW + "/bag delete <" + bagText.log("player") + "> <" + bagText.log("page") + ">" + 
+                        ChatColor.WHITE + " - " + bagText.log("help_delete"));
+                player.sendMessage(ChatColor.YELLOW + "/bag clear <" + bagText.log("player") + "> <" + bagText.log("page") + ">" + 
+                        ChatColor.WHITE + " - " + bagText.log("help_clear"));
+                player.sendMessage(ChatColor.YELLOW + "/bag list <" + bagText.log("player") + ">" + 
+                        ChatColor.WHITE + " - " + bagText.log("help_list"));
             }
         }
     }
@@ -460,7 +450,7 @@ public class BagCommand extends BaseCommandExecutor {
     /**
      * i18n 快捷方法
      */
-    private String i18n(String key) {
-        return plugin.i18n(key);
+    private String log(String key, Object... values) {
+        return bagText.log(key, values);
     }
 }

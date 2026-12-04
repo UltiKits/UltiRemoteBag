@@ -1,6 +1,6 @@
 package com.ultikits.plugins.remotebag.config;
 
-import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
+import com.ultikits.plugins.remotebag.text.BagText;
 import com.ultikits.ultitools.interfaces.impl.logger.PluginLogger;
 
 /**
@@ -49,22 +49,22 @@ public final class RemovedConfigKeys {
      * so a key added to {@link #REMOVED} without a case fails loudly instead of being given another
      * key's explanation.
      */
-    private static String reasonFor(String removedKey, UltiToolsPlugin plugin) {
+    private static String reasonFor(BagText bagText, String removedKey) {
         switch (removedKey) {
             case "auto_save_interval":
-                return plugin.i18n("removed_key_reason_auto_save_interval");
+                return bagText.log("removed_key_reason_auto_save_interval");
             case "gui_title":
-                return plugin.i18n("removed_key_reason_gui_title");
+                return bagText.log("removed_key_reason_gui_title");
             case "messages.no_permission":
-                return plugin.i18n("removed_key_reason_no_permission");
+                return bagText.log("removed_key_reason_no_permission");
             case "messages.page_locked":
-                return plugin.i18n("removed_key_reason_page_locked");
+                return bagText.log("removed_key_reason_page_locked");
             case "rows_per_page":
-                return plugin.i18n("removed_key_reason_rows_per_page");
+                return bagText.log("removed_key_reason_rows_per_page");
             case "save_on_close":
-                return plugin.i18n("removed_key_reason_save_on_close");
+                return bagText.log("removed_key_reason_save_on_close");
             case "messages.bag_saved":
-                return plugin.i18n("removed_key_reason_bag_saved");
+                return bagText.log("removed_key_reason_bag_saved");
             default:
                 throw new IllegalStateException("No guidance for removed key " + removedKey);
         }
@@ -85,7 +85,8 @@ public final class RemovedConfigKeys {
      *               null, or not yet bound to a plugin, in which case nothing is reported
      * @param logger the module's logger; may be null, in which case nothing is reported
      */
-    public static void warnIfStillPresent(RemoteBagConfig config, PluginLogger logger) {
+    public static void warnIfStillPresent(RemoteBagConfig config, PluginLogger logger,
+                                       BagText bagText) {
         if (config == null || logger == null) {
             return;
         }
@@ -98,10 +99,7 @@ public final class RemovedConfigKeys {
         String file = config.getConfigFilePath();
         for (String removed : REMOVED) {
             if (config.isPresentInFile(removed)) {
-                logger.warn(plugin.i18n("removed_key_warning")
-                        .replace("{FILE}", String.valueOf(file))
-                        .replace("{REASON}", reasonFor(removed, plugin))
-                        .replace("{KEY}", removed));
+                logger.warn(bagText.log("removed_key_warning", String.valueOf(file), removed, reasonFor(bagText, removed)));
             }
         }
     }

@@ -1,4 +1,5 @@
 package com.ultikits.plugins.remotebag.service;
+import com.ultikits.plugins.remotebag.text.BagText;
 
 import com.ultikits.plugins.remotebag.config.RemoteBagConfig;
 import com.ultikits.plugins.remotebag.entity.BagLockInfo;
@@ -35,6 +36,9 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @Service
 public class BagLockService {
+
+    @Autowired
+    private BagText bagText;
 
     @Autowired
     private UltiToolsPlugin plugin;
