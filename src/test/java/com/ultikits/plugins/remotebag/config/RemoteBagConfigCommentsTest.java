@@ -32,8 +32,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 @DisplayName("config/remotebag.yml comments follow the server language (UltiRemoteBag#48)")
 class RemoteBagConfigCommentsTest {
 
-    /** Thirteen translated comments adopted in #48, plus content_rows (#38) and require_manual_save (#37). */
-    private static final int TOKEN_COMMENTS = 15;
+    /** Thirteen translated comments adopted in #48, plus content_rows (#38); require_manual_save (#37)
+     * is a removed key now and comments nothing. */
+    private static final int TOKEN_COMMENTS = 14;
 
     @TempDir
     Path tempDir;
@@ -78,21 +79,6 @@ class RemoteBagConfigCommentsTest {
             assertThat(containsHan(e.getValue())).as("the comment of " + e.getKey()).isFalse();
         }
         assertThat(tokens).isEqualTo(TOKEN_COMMENTS);
-    }
-
-    @Test
-    void manualSaveDefaultsOffAndNeverOverwritesAnOperatorsChoice() throws Exception {
-        UltiRemoteBag plugin = ConfigFileFixture.plugin(tempDir, "en");
-        RemoteBagConfig fresh = ConfigFileFixture.load(plugin);
-        assertThat(fresh.isRequireManualSave()).isFalse();
-        File file = new File(tempDir.toFile(), ConfigFileFixture.CONFIG_FILE);
-        String written = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
-        String edited = written.replace("require_manual_save: false", "require_manual_save: true");
-        assertThat(edited).isNotEqualTo(written);
-        Files.write(file.toPath(), edited.getBytes(StandardCharsets.UTF_8));
-        RemoteBagConfig reloaded = ConfigFileFixture.load(plugin);
-        assertThat(reloaded.isRequireManualSave()).isTrue();
-        assertThat(Files.readAllBytes(file.toPath())).isEqualTo(edited.getBytes(StandardCharsets.UTF_8));
     }
 
     private static boolean containsHan(String text) {

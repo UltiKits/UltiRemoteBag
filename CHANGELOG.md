@@ -5,6 +5,20 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 本文件记录本项目的所有重要更改，格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 
+## [Unreleased] — 7.1.0 migration
+
+### Changed
+
+- **Pages write as they change; the manual-save switch is gone** (UltiKits/UltiRemoteBag#37). On 7.x every
+  item move inside a content page is stored at once under the page's edit claim, and closing a window only
+  settles what is already written, so `require_manual_save` has nothing left to control. The setting is
+  removed from `config/remotebag.yml`; a leftover copy in an operator's file is now ignored and reported at
+  start-up like the other removed keys, and its close-refusal limitation (UltiKits/UltiRemoteBag#83) no
+  longer exists.
+- **页面改动即写入；手动保存开关移除**（UltiKits/UltiRemoteBag#37）。7.x 下内容页内的每次物品移动都会在编辑占用保护下
+  立即写回，关闭窗口只结算已写入内容，`require_manual_save` 不再有事可管。该设置从 `config/remotebag.yml` 移除；配置文件里
+  残留的旧键会像其他已移除键一样被忽略并在启动时提示，其“拒绝关闭”限制（UltiKits/UltiRemoteBag#83）也随之不存在。
+
 ## [2.1.0] - 2026-11-09
 
 **Do not downgrade to 2.0.0 after any page has used a sixth content row.** 2.0.0 shows and saves only slots

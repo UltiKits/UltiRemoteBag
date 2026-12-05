@@ -79,10 +79,6 @@ public class RemoteBagConfig extends AbstractConfigEntity {
     @ConfigEntry(path = "permission_prefix", comment = "Permission prefix for page limits (e.g., ultibag.pages.3)")
     private String permissionPrefix = "ultibag.pages.";
 
-    /** Opt-in manual close mode; legacy save_on_close remains an ignored removed key. */
-    @ConfigEntry(path = "require_manual_save", comment = "{remotebag.config.comment.require_manual_save}")
-    private boolean requireManualSave = false;
-
     // ==================== 经济设置 ====================
 
     @ConfigEntry(path = "economy.enabled", comment = "{remotebag.config.comment.economy_enabled}")

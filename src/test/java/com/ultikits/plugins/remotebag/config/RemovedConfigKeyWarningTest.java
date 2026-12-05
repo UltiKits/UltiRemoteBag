@@ -86,6 +86,12 @@ class RemovedConfigKeyWarningTest {
     }
 
     @Test
+    @DisplayName("Should name require_manual_save when it is still in the operator's file (7.x removes the switch, #37)")
+    void warnsAboutResidualRequireManualSave() {
+        assertWarnedAbout("require_manual_save", true);
+    }
+
+    @Test
     @DisplayName("Should warn once per residual key when several are left in the file")
     void warnsOncePerResidualKey() {
         YamlConfiguration onDisk = new YamlConfiguration();
@@ -158,11 +164,12 @@ class RemovedConfigKeyWarningTest {
     @DisplayName("The warning order is the declared order, whatever order the file lists the keys in")
     void warningsFollowTheDeclaredOrder() {
         List<String> warnings = bootWithText("messages:\n  bag_saved: x\n  page_locked: x\n  no_permission: x\n"
-                + "save_on_close: true\nrows_per_page: 6\ngui_title: t\nauto_save_interval: 300\n");
+                + "save_on_close: true\nrows_per_page: 6\ngui_title: t\nauto_save_interval: 300\n"
+                + "require_manual_save: true\n");
 
-        assertThat(warnings).hasSize(7);
+        assertThat(warnings).hasSize(8);
         String[] order = {"auto_save_interval", "gui_title", "messages.no_permission", "messages.page_locked",
-                "rows_per_page", "save_on_close", "messages.bag_saved"};
+                "rows_per_page", "save_on_close", "messages.bag_saved", "require_manual_save"};
         for (int i = 0; i < order.length; i++) {
             assertThat(warnings.get(i)).contains("'" + order[i] + "'");
         }

@@ -40,6 +40,7 @@ public final class RemovedConfigKeys {
             "rows_per_page",
             "save_on_close",
             "messages.bag_saved",
+            "require_manual_save",
     };
 
     private RemovedConfigKeys() {
@@ -66,6 +67,8 @@ public final class RemovedConfigKeys {
                 return bagText.log("removed_key_reason_save_on_close");
             case "messages.bag_saved":
                 return bagText.log("removed_key_reason_bag_saved");
+            case "require_manual_save":
+                return bagText.log("removed_key_reason_require_manual_save");
             default:
                 throw new IllegalStateException("No guidance for removed key " + removedKey);
         }
