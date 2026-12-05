@@ -65,11 +65,14 @@ public final class RemoteBagLegacyProbe extends JavaPlugin implements CommandExe
             } else if (args.length == 1 && args[0].equals("corrupt")) {
                 corruptVariants();
                 sender.sendMessage("LEGACY_CORRUPT_OK");
+            } else if (args.length == 1 && args[0].equals("earlyair")) {
+                earlyAirCompatibility();
+                sender.sendMessage("LEGACY_EARLY_AIR_OK");
             } else if (args.length == 1 && args[0].equals("mysqlcheck")) {
                 verifyMysqlTransactionsAndClaims();
                 sender.sendMessage("LEGACY_MYSQL_CHECK_OK");
             } else {
-                sender.sendMessage("LEGACY_USAGE load|verify|save|corrupt|mysqlcheck");
+                sender.sendMessage("LEGACY_USAGE load|verify|save|corrupt|earlyair|mysqlcheck");
             }
         } catch (Throwable failure) {
             Throwable detail = failure;
@@ -319,6 +322,70 @@ public final class RemoteBagLegacyProbe extends JavaPlugin implements CommandExe
                 assertThat("corrupt page " + page + " bytes unchanged by reading", before[page],
                         rawContents(store, page));
             }
+        }
+    }
+
+    private void earlyAirCompatibility() throws Exception {
+        Object bean = service();
+        // Exact YAML format written by early 7.x PR builds on Paper 26.3 for empty slots (`minecraft:air`
+        // alongside occupied slots): must decode READY with null empty slots and rewrite without air keys.
+        StringBuilder bloated = new StringBuilder("items:\n");
+        for (int slot = 0; slot < 54; slot++) {
+            if (slot == 1 || slot == 2) {
+                bloated.append("  '").append(slot).append("':\n")
+                        .append("    ==: org.bukkit.inventory.ItemStack\n")
+                        .append("    DataVersion: 4671\n")
+                        .append("    id: minecraft:diamond\n")
+                        .append("    count: 1\n")
+                        .append("    schema_version: 1\n");
+            } else {
+                bloated.append("  '").append(slot).append("':\n")
+                        .append("    ==: org.bukkit.inventory.ItemStack\n")
+                        .append("    id: minecraft:air\n")
+                        .append("    DataVersion: 5023\n")
+                        .append("    schema_version: 1\n");
+            }
+        }
+        try (Connection store = store()) {
+            insertPage(store, 7, bloated.toString(), System.currentTimeMillis());
+
+            Object read = readPage(bean, 7);
+            assertThat("early-7.x air page reads READY", "READY", readStatus(read));
+            assertThat("early-7.x air page has zero damaged slots", 0, readDamaged(read).size());
+            ItemStack[] items = readItems(read);
+            assertThat("slot 0 empty -> null", null, items[0]);
+            assertThat("slot 3 empty -> null", null, items[3]);
+            assertThat("slot 1 diamond", Material.DIAMOND, items[1].getType());
+            assertThat("slot 2 diamond", Material.DIAMOND, items[2].getType());
+            assertThat("early-7.x air page counts two items", 2, stored(items));
+
+            items[5] = new ItemStack(Material.EMERALD, 2);
+            Method save = method(bean, "savePage", UUID.class, int.class, ItemStack[].class, read.getClass());
+            Object written = save.invoke(bean, OWNER, 7, items, read);
+            assertThat("conditional save over early-7.x air page succeeds", true,
+                    written != null && Boolean.TRUE.equals(invoke(written, "isStored")));
+
+            String rewritten = rawContents(store, 7);
+            assertThat("compacted YAML omits air keys", false,
+                    rewritten == null || rewritten.toLowerCase(Locale.ROOT).contains("minecraft:air"));
+            org.bukkit.configuration.file.YamlConfiguration parsed = new org.bukkit.configuration.file.YamlConfiguration();
+            parsed.loadFromString(rewritten);
+            assertThat("compacted YAML has exact occupied keys [1, 2, 5]",
+                    Set.of("1", "2", "5"), parsed.getConfigurationSection("items").getKeys(false));
+
+            ItemStack[] reread = readItems(readPage(bean, 7));
+            assertThat("reread retains all 3 non-empty items", 3, stored(reread));
+            assertThat("slot 5 emerald count", 2, reread[5].getAmount());
+
+            // Also verify direct serializePage on Paper 26.3 ItemStack.empty() / AIR emits zero air keys.
+            ItemStack[] direct = new ItemStack[54];
+            java.util.Arrays.fill(direct, ItemStack.empty());
+            direct[1] = new ItemStack(Material.DIAMOND);
+            direct[2] = new ItemStack(Material.AIR);
+            String serialized = (String) method(bean, "serializePage", ItemStack[].class)
+                    .invoke(bean, (Object) direct);
+            assertThat("serializePage omits ItemStack.empty() and AIR", false,
+                    serialized.toLowerCase(Locale.ROOT).contains("minecraft:air"));
         }
     }
 

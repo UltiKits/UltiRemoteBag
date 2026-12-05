@@ -60,6 +60,13 @@ class LegacyBag6xReadbackIT {
 
     @Test
     @Order(4)
+    void early7xPageWithAirEntriesReadsBackAndCompactsOnRealPaper(RealServer server) {
+        assertThat(server.console("legacyfixture earlyair")).contains("LEGACY_EARLY_AIR_OK");
+        server.assertNoErrors();
+    }
+
+    @Test
+    @Order(5)
     void damagedVariantsClassifyAndKeepTheirStoredBytes(RealServer server) throws IOException {
         assertThat(server.console("legacyfixture corrupt")).contains("LEGACY_CORRUPT_OK");
         String log = Files.readString(server.consoleLog());

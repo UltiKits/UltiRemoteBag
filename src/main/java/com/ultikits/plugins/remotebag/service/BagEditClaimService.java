@@ -350,6 +350,8 @@ public class BagEditClaimService {
         private volatile boolean uncertain;
         /** An attempt already failed or the claim was deferred, so this write is waiting for retry. */
         private volatile boolean awaitingRetry;
+        /** Whether this write actually became kept/deferred rather than landing cleanly on its first UI write. */
+        private volatile boolean deferred;
         /** A read of the session's receipt still running (R3-4: one at a time). */
         private volatile Future<Boolean> receiptRead;
         private final UUID holderUuid;
@@ -901,14 +903,14 @@ public class BagEditClaimService {
             }
         } catch (ExecutionException e) {
             // It may have committed before the error reached this server: kept, and decided by its record.
-            keep(id, claim.token, holderUuid, ownerUuid, page, items, contents, base, attempt, null);
+            keep(id, claim.token, holderUuid, ownerUuid, page, items, contents, base, attempt, null).deferred = true;
             logKept(e.getCause(), holderUuid, ownerUuid, page);
         } catch (TimeoutException e) {
-            keep(id, claim.token, holderUuid, ownerUuid, page, items, contents, base, attempt, write);
+            keep(id, claim.token, holderUuid, ownerUuid, page, items, contents, base, attempt, write).deferred = true;
             logKept(e, holderUuid, ownerUuid, page);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            keep(id, claim.token, holderUuid, ownerUuid, page, items, contents, base, attempt, write);
+            keep(id, claim.token, holderUuid, ownerUuid, page, items, contents, base, attempt, write).deferred = true;
         }
         return new SaveResult(SaveOutcome.KEPT, null);
     }
@@ -1142,7 +1144,9 @@ public class BagEditClaimService {
         kept.compute(id, (key, existing) -> {
             if (existing != null && existing.token.equals(token)) {
                 warnIfContentsDiffer(existing, contents, page, ownerUuid);
-                if (running != null && !running.isDone()) {
+                if (running == null) {
+                    existing.deferred = true;
+                } else if (!running.isDone()) {
                     plugin.getLogger().warn("UltiRemoteBag: a second write of bag page " + page + " of " + ownerUuid
                             + " was asked while one was still running; the running attempt covers it");
                 }
@@ -1163,6 +1167,7 @@ public class BagEditClaimService {
             }
             if (running == null) {
                 created.awaitingRetry = true;
+                created.deferred = true;
             }
             created.inFlight = running;
             resolved[0] = created;
@@ -1178,6 +1183,7 @@ public class BagEditClaimService {
 
     private void logPendingOnce(Kept write, Throwable cause) {
         if (write.markPendingLogged()) {
+            write.deferred = true;
             logKept(cause, write.holderUuid, write.ownerUuid, write.page);
         }
     }
@@ -1207,6 +1213,7 @@ public class BagEditClaimService {
         try {
             storage().execute(task);
         } catch (RejectedExecutionException e) {
+            write.deferred = true;
             if (write.inFlight == task) {
                 write.inFlight = null;
             }
@@ -1745,6 +1752,7 @@ public class BagEditClaimService {
                 continue;
             }
             String attempt = UUID.randomUUID().toString();
+            write.deferred = true;
             Set<String> earlier = new java.util.HashSet<>(write.attempts);
             write.attempts.add(attempt);
             AtomicReference<Kept> targetRef = new AtomicReference<>(write);
@@ -1770,6 +1778,7 @@ public class BagEditClaimService {
             } catch (TimeoutException e) {
                 write.uncertain = true;
                 write.awaitingRetry = true;
+                write.deferred = true;
                 continue;
             } catch (ExecutionException e) {
                 // Settled below.
@@ -1811,11 +1820,13 @@ public class BagEditClaimService {
             // It may have committed before the error reached this server (R2-1): decided by the record row later.
             write.uncertain = true;
             write.awaitingRetry = true;
+            write.deferred = true;
             logPendingOnce(write, e.getCause());
             return false;
         } catch (CancellationException e) {
             write.uncertain = true;
             write.awaitingRetry = true;
+            write.deferred = true;
             return false;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -1849,7 +1860,9 @@ public class BagEditClaimService {
             return;
         }
         write.landed = true;
-        logLanded(write);
+        if (write.deferred || write.awaitingRetry || write.pendingLogged.get()) {
+            logLanded(write);
+        }
         finishRemovedKept(write);
     }
 

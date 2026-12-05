@@ -425,15 +425,20 @@ public class RemoteBagService {
         }
     }
 
+    /** Whether a stack represents an empty page slot (null, air, or non-positive amount). */
+    private static boolean isEmptySlot(ItemStack item) {
+        return item == null || item.getType() == null || item.getType().isAir() || item.getAmount() <= 0;
+    }
+
     /**
-     * Serialize items to YAML string.
+     * Serialize items to YAML string, skipping empty slots so only occupied slots take keys.
      */
     private String serializeItems(ItemStack[] items) {
         if (items == null) return "";
-        
+
         YamlConfiguration yaml = new YamlConfiguration();
         for (int i = 0; i < items.length; i++) {
-            if (items[i] != null) {
+            if (!isEmptySlot(items[i])) {
                 yaml.set("items." + i, items[i]);
             }
         }
@@ -463,11 +468,13 @@ public class RemoteBagService {
                     status = PageStatus.DAMAGED_SLOTS;
                     warnSkippedSlot(owner, page, key, "duplicate slot");
                 } else {
-                    items[slot] = decodeSlot(yaml, entry.getValueNode());
-                    if (items[slot] == null) {
+                    ItemStack decoded = decodeSlot(yaml, entry.getValueNode());
+                    if (decoded == null) {
                         warnSkippedSlot(owner, page, key, "unreadable item");
                         damaged.add(slot);
                         status = PageStatus.DAMAGED_SLOTS;
+                    } else if (!isEmptySlot(decoded)) {
+                        items[slot] = decoded;
                     }
                 }
             }

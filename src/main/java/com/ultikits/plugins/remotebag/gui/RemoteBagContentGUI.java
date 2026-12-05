@@ -995,7 +995,7 @@ public final class RemoteBagContentGUI {
     public static void keptWriteSettled(UUID ownerUuid, int page) {
         for (RemoteBagContentGUI window : OPEN.values()) {
             if (window.pageNum == page && ownerUuid.equals(window.ownerUuid)
-                    && (!window.isEditable() || window.writeInFlight)) {
+                    && !window.isEditable() && !window.writeInFlight) {
                 try {
                     window.refreshFromStoredPage();
                 } catch (RuntimeException e) {
@@ -1171,9 +1171,16 @@ public final class RemoteBagContentGUI {
         return list;
     }
 
-    /** The page as an array of container size, detached from wherever the given stacks live. */
+    /** The page as an array of container size, normalizing empty/AIR stacks to {@code null}. */
     private static ItemStack[] contentsFromArray(List<ItemStack> contents) {
-        return padToContainer(contents.toArray(new ItemStack[0]));
+        ItemStack[] result = padToContainer(contents.toArray(new ItemStack[0]));
+        for (int index = 0; index < result.length; index++) {
+            ItemStack item = result[index];
+            if (item == null || item.getType().isAir() || item.getAmount() <= 0) {
+                result[index] = null;
+            }
+        }
+        return result;
     }
 
     /** {@code contents} as an array of exactly the container's size, {@code null}s and all. */

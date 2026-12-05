@@ -5,12 +5,19 @@ import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.FrameworkLive;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Server;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Window;
+import com.ultikits.plugins.remotebag.testsupport.StorageFaults;
 import com.ultikits.ultitools.annotations.Autowired;
 import com.ultikits.ultitools.scheduling.Scheduler;
 import com.ultikits.ultitools.testkit.UltiToolsTest;
 import com.ultikits.ultitools.ui.UiService;
 
+import org.bukkit.Bukkit;
 import org.bukkit.Material;
+import org.bukkit.event.inventory.ClickType;
+import org.bukkit.event.inventory.InventoryAction;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -28,6 +35,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.count;
 import static com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.pageWith;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 /**
  * What the 7.x content window shows in its toolbar and title, and what its buttons answer --
@@ -242,6 +255,84 @@ class RemoteBagContentGUITest {
         assertThat(shown(editing, 0).getType()).as("the list's first page chest").isEqualTo(Material.CHEST);
         owner.closeInventory();
         servers.live().getScheduler().performTicks(2L);
+    }
+
+    @Test
+    @DisplayName("A normal UI write emits no WARN or kept-landed log, keeps editing window matching storage, and refreshes another read-only view")
+    void normalEditWriteDoesNotWarnOrLogKeptAndRefreshesReadOnlyWindow() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        Window readOnlyView = serverA.openAsAdmin(admin, owner.getUniqueId(), PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        assertThat(readOnlyView.isReadOnly()).isTrue();
+        assertThat(readOnlyView.shown(0).getType()).isEqualTo(Material.DIAMOND);
+        try {
+            owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+            owner.getInventory().removeItem(new ItemStack(Material.EMERALD));
+            owner.setItemOnCursor(new ItemStack(Material.EMERALD));
+            InventoryView view = owner.getOpenInventory();
+            Bukkit.getPluginManager().callEvent(new InventoryClickEvent(
+                    view, InventoryType.SlotType.CONTAINER, 1, ClickType.LEFT, InventoryAction.PLACE_ALL));
+
+            // Wait until keptWriteSettled is queued on serverA.mainThreadTasks (after claimSettled &
+            // finishRemovedKept), then drain mainThreadTasks BEFORE pumping ticks for writeGateReleased,
+            // hitting the exact COMMITTING state window that caused WARN noise on every healthy write.
+            long deadline = System.currentTimeMillis() + 10_000L;
+            while (serverA.mainThreadTasks.isEmpty() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(5L);
+            }
+            assertThat(serverA.mainThreadTasks).as("keptWriteSettled was queued").isNotEmpty();
+            serverA.runMainThread();
+            assertThat(serverA.awaitUntil("editing write gate settles",
+                    () -> editing.gui.isWriteSettled()
+                            && !serverA.claimService.hasKeptWrite(owner.getUniqueId(), PAGE))).isTrue();
+            serverA.runMainThread();
+
+            assertThat(editing.gui.isWriteSettled()).isTrue();
+            assertThat(count(servers.storedPage(owner.getUniqueId(), PAGE), Material.EMERALD)).isEqualTo(1);
+            assertThat(servers.storedRow(owner.getUniqueId(), PAGE).getContents().toLowerCase(java.util.Locale.ROOT))
+                    .as("stored YAML omits empty container slots and contains no air entries")
+                    .doesNotContain("air");
+            assertThat(shown(editing, 1).getType()).isEqualTo(Material.EMERALD);
+            assertThat(shown(readOnlyView, 1).getType())
+                    .as("the other read-only window on this server is refreshed with the stored emerald")
+                    .isEqualTo(Material.EMERALD);
+            verify(serverA.logger, never()).warn(any(Throwable.class), anyString());
+            verify(serverA.logger, never()).warn(contains("log_bag_update_failed"));
+            verify(serverA.logger, never()).info(contains("log_bag_save_landed"));
+        } finally {
+            readOnlyView.close();
+            editing.close();
+        }
+    }
+
+    @Test
+    @DisplayName("A kept write that failed and retried to land still logs both pending and kept-landed")
+    void realKeptWriteAfterFailureStillLogsPendingAndLanded() throws Exception {
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .whileHangArmed(serverA::hangArmed);
+        try {
+            Window editing = serverA.openAsOwner(owner, PAGE);
+            bagsA.set(StorageFaults.Mode.THROW);
+            owner.setItemOnCursor(new ItemStack(Material.EMERALD));
+            editing.place(1);
+
+            assertThat(serverA.awaitUntil("failed write enters kept retry queue",
+                    () -> serverA.claimService.isSaveAwaitingRetry(owner.getUniqueId(), PAGE))).isTrue();
+
+            bagsA.heal();
+            assertThat(serverA.awaitUntil("kept write lands on retry pass",
+                    () -> !serverA.claimService.hasKeptWrite(owner.getUniqueId(), PAGE)
+                            && count(servers.storedPage(owner.getUniqueId(), PAGE), Material.EMERALD) == 1)).isTrue();
+            servers.live().getScheduler().performTicks(2L);
+            serverA.runMainThread();
+
+            verify(serverA.logger, atLeastOnce()).warn(any(Throwable.class), contains("log_bag_save_pending"));
+            verify(serverA.logger, atLeastOnce()).info(contains("log_bag_save_landed"));
+            verify(serverA.logger, never()).warn(any(Throwable.class), contains("log_bag_update_failed"));
+            editing.close();
+        } finally {
+            bagsA.heal();
+        }
     }
 
     // ==================== Harness ====================

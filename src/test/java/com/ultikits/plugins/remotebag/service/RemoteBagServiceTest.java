@@ -16,6 +16,7 @@ import net.milkbowl.vault.economy.EconomyResponse;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
@@ -1493,6 +1494,37 @@ class RemoteBagServiceTest {
 
             // Empty YAML config with no items set should produce empty or minimal output
             assertThat(result).isNotNull();
+        }
+
+        @Test
+        @DisplayName("Should skip empty/AIR stacks and serialize only non-empty slots")
+        void skipsEmptyAndAirStacksOnlyWritingNonEmptySlots() throws Exception {
+            ItemStack[] contents = new ItemStack[54];
+            contents[0] = ItemStack.empty();
+            contents[1] = new ItemStack(Material.DIAMOND, 1);
+            contents[2] = new ItemStack(Material.DIAMOND, 1);
+            contents[3] = new ItemStack(Material.AIR, 1);
+
+            String result = service.serializePage(contents);
+
+            YamlConfiguration parsed = new YamlConfiguration();
+            parsed.loadFromString(result);
+            assertThat(parsed.getConfigurationSection("items")).isNotNull();
+            assertThat(parsed.getConfigurationSection("items").getKeys(false))
+                    .containsExactlyInAnyOrder("1", "2");
+            assertThat(result.toLowerCase(Locale.ROOT)).doesNotContain("air");
+        }
+
+        @Test
+        @DisplayName("Should return empty YAML string when all slots hold null, AIR, or ItemStack.empty()")
+        void returnsEmptyForAllEmptyAndAirSlots() {
+            ItemStack[] contents = new ItemStack[54];
+            Arrays.fill(contents, ItemStack.empty());
+            contents[5] = new ItemStack(Material.AIR);
+
+            String result = service.serializePage(contents);
+
+            assertThat(result).isEmpty();
         }
     }
 

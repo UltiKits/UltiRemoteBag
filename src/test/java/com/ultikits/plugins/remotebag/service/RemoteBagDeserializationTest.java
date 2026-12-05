@@ -423,6 +423,48 @@ class RemoteBagDeserializationTest {
                 .contains("minecraft:diamond");
     }
 
+    @Test
+    @DisplayName("Early-7.x pages containing serialized AIR entries decode cleanly as READY and rewrite without AIR")
+    void early7xPageWithSerializedAirEntriesReadsBackReadyAndCompactsOnSave() throws Exception {
+        YamlConfiguration seededYaml = new YamlConfiguration();
+        seededYaml.set("items.0", ItemStack.empty());
+        seededYaml.set("items.1", new ItemStack(Material.DIAMOND, 1));
+        seededYaml.set("items.2", new ItemStack(Material.AIR, 1));
+        seededYaml.set("items.45", new ItemStack(Material.EMERALD, 2));
+        for (int s = 3; s < 54; s++) {
+            if (s != 45) {
+                seededYaml.set("items." + s, ItemStack.empty());
+            }
+        }
+        store.seed(playerUuid.toString(), PAGE, seededYaml.saveToString());
+
+        RemoteBagService.PageRead read = service.readPage(playerUuid, PAGE);
+        assertThat(read.getStatus()).isEqualTo(RemoteBagService.PageStatus.READY);
+        assertThat(read.getDamagedSlots()).isEmpty();
+        assertThat(read.getItems()[0]).isNull();
+        assertThat(read.getItems()[2]).isNull();
+        assertThat(read.getItems()[1]).isEqualTo(new ItemStack(Material.DIAMOND, 1));
+        assertThat(read.getItems()[45]).isEqualTo(new ItemStack(Material.EMERALD, 2));
+
+        ItemStack[] edited = read.getItems().clone();
+        edited[10] = new ItemStack(Material.GOLD_INGOT, 3);
+        RemoteBagService.PageRead saved = service.savePage(playerUuid, PAGE, edited, read);
+        assertThat(saved).isNotNull();
+        assertThat(saved.isStored()).isTrue();
+
+        String compacted = store.storedContents(playerUuid.toString(), PAGE);
+        YamlConfiguration parsed = new YamlConfiguration();
+        parsed.loadFromString(compacted);
+        assertThat(parsed.getConfigurationSection("items").getKeys(false))
+                .containsExactlyInAnyOrder("1", "10", "45");
+        assertThat(compacted.toLowerCase(java.util.Locale.ROOT)).doesNotContain("air");
+
+        RemoteBagService.PageRead reread = service.readPage(playerUuid, PAGE);
+        assertThat(reread.getItems()[1]).isEqualTo(new ItemStack(Material.DIAMOND, 1));
+        assertThat(reread.getItems()[10]).isEqualTo(new ItemStack(Material.GOLD_INGOT, 3));
+        assertThat(reread.getItems()[45]).isEqualTo(new ItemStack(Material.EMERALD, 2));
+    }
+
     private String yamlWith(int slot, ItemStack item) {
         YamlConfiguration yaml = new YamlConfiguration();
         yaml.set("items." + slot, item);
