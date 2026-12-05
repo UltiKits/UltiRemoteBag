@@ -664,19 +664,32 @@ class BagEditClaimStateMachineTest {
             }
         });
 
+        // Wrap mainThread BEFORE starting P1 so we wait deterministically for owner's claimTroubled to enqueue
+        // without calling awaitUntil (which drains mainThreadTasks between polls and races when held iterates
+        // other before owner).
+        java.util.concurrent.CountDownLatch claimTroubledQueued = new java.util.concurrent.CountDownLatch(1);
+        com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper.setField(serverA.claimService, "mainThread",
+                (java.util.concurrent.Executor) task -> {
+                    serverA.mainThreadTasks.add(task);
+                    claimTroubledQueued.countDown();
+                });
+
         // P1 settles R1 (queues claimTroubled), then waits on other's R2 under passLock/renewer.
         com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper.setField(serverA.claimService, "renewTickMillis", 5_000L);
         serverA.advance(TIMEOUT_MS / 3 + 1);
         java.util.concurrent.Future<?> p1 = serverA.submitManualPass();
         assertThat(r2Entered.await(5L, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-        assertThat(serverA.awaitUntil("claimTroubled queued", () -> !serverA.mainThreadTasks.isEmpty())).isTrue();
+        assertThat(claimTroubledQueued.await(5L, java.util.concurrent.TimeUnit.SECONDS))
+                .as("claimTroubled queued without draining mainThreadTasks").isTrue();
+        assertThat(serverA.mainThreadTasks).as("claimTroubled sits queued on mainThread").isNotEmpty();
 
         // Now write1 commits LANDED and its future completes (inFlight.isDone() == true) while passLock is held!
         java.lang.Object keptMap = com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper
                 .getField(serverA.claimService, "kept");
         @SuppressWarnings("unchecked")
         java.util.Map<String, Object> entries = (java.util.Map<String, Object>) keptMap;
-        Object keptEntry = entries.values().iterator().next();
+        Object keptEntry = entries.get(RemoteBagEditClaim.idOf(ownerId(), PAGE));
+        assertThat(keptEntry).as("owner's kept entry present").isNotNull();
         @SuppressWarnings("unchecked")
         java.util.concurrent.Future<?> write1Future = (java.util.concurrent.Future<?>) com.ultikits.plugins.remotebag
                 .UltiRemoteBagTestHelper.getField(keptEntry, "inFlight");
