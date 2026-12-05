@@ -1,0 +1,509 @@
+package com.ultikits.plugins.remotebag.service;
+
+import com.ultikits.plugins.remotebag.UltiRemoteBag;
+import com.ultikits.plugins.remotebag.entity.RemoteBagEditClaim;
+import com.ultikits.plugins.remotebag.service.BagEditClaimService.EditState;
+import com.ultikits.plugins.remotebag.service.BagEditClaimService.Outcome;
+import com.ultikits.plugins.remotebag.service.BagEditClaimService.SaveOutcome;
+import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers;
+import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.FrameworkLive;
+import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Server;
+import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Window;
+import com.ultikits.plugins.remotebag.testsupport.StorageFaults;
+
+import com.ultikits.ultitools.annotations.Autowired;
+import com.ultikits.ultitools.scheduling.Scheduler;
+import com.ultikits.ultitools.testkit.UltiToolsTest;
+import com.ultikits.ultitools.ui.UiService;
+
+import org.bukkit.Material;
+import org.bukkit.inventory.ItemStack;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockbukkit.mockbukkit.ServerMock;
+import org.mockbukkit.mockbukkit.entity.PlayerMock;
+
+import java.nio.file.Path;
+import java.util.List;
+import java.util.UUID;
+
+import static com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.count;
+import static com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.pageWith;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.verify;
+
+/**
+ * The claim service's session-state machine at the seam the windows use: what {@code claim},
+ * {@code editState(token)}, {@code mayTakeOut}, {@code saveWindow} and the background pass answer for
+ * a session that is the page's holder, a second session of the same server, a stale token after a
+ * takeover, an unconfirmed claim, or no claim at all -- and what the store and the player's inventory
+ * hold after each answer (UltiKits/UltiRemoteBag#54).
+ *
+ * <p>The suites beside this one drive the same service through windows and storage faults; this one
+ * pins the per-session decisions directly, because on 7.x the window asks these before every gesture
+ * and every store, and a wrong answer is a lost or duplicated item. Every case ends in something a
+ * player or an operator can observe: the stored page, the claim row, the inventory, the refusal.
+ */
+@UltiToolsTest(UltiRemoteBag.class)
+@DisplayName("The claim service answers per session: holder, second session, stale token, unconfirmed, none (UltiRemoteBag#54)")
+class BagEditClaimStateMachineTest {
+
+    private static final int PAGE = 1;
+    private static final int SLOT = 0;
+    private static final int OTHER_SLOT = 5;
+    private static final long TIMEOUT_MS = 300_000L;
+
+    @Autowired
+    private UiService ui;
+    @Autowired
+    private Scheduler scheduler;
+
+    @TempDir
+    Path dir;
+
+    private SharedDatabaseServers servers;
+    private Server serverA;
+    private Server serverB;
+    private PlayerMock owner;
+    private PlayerMock admin;
+    private PlayerMock other;
+    private final java.util.List<StorageFaults> faults = new java.util.ArrayList<>();
+
+    @BeforeEach
+    void setUp(ServerMock server) throws Exception {
+        servers = SharedDatabaseServers.start(new FrameworkLive(server, ui, scheduler), dir,
+                SharedDatabaseServers.Backend.SQLITE);
+        serverA = servers.newServer("A");
+        serverB = servers.newServer("B");
+        owner = servers.live().addPlayer("Owner");
+        admin = servers.live().addPlayer("Admin");
+        other = servers.live().addPlayer("Other");
+        servers.seedPage(owner.getUniqueId(), PAGE, pageWith(SLOT, new ItemStack(Material.DIAMOND)));
+    }
+
+    @AfterEach
+    void tearDown() throws Exception {
+        for (StorageFaults fault : faults) {
+            fault.heal();
+        }
+        servers.kickAllPlayers();
+        for (Server server : new Server[] {serverA, serverB}) {
+            if (server != null) {
+                server.claimService.shutdown();
+            }
+        }
+        servers.stop();
+    }
+
+    private UUID ownerId() {
+        return owner.getUniqueId();
+    }
+
+    private RemoteBagEditClaim claim() {
+        return servers.claimRow(ownerId(), PAGE);
+    }
+
+    private static boolean held(RemoteBagEditClaim row) {
+        return row != null && row.getHolderToken() != null && !row.getHolderToken().isEmpty();
+    }
+
+    /** One background pass of {@code server} (renewals and kept writes), then its main thread runs. */
+    private void backgroundPass(Server server) throws Exception {
+        server.advance(TIMEOUT_MS / 3 + 1);
+        server.renewOffMainThread();
+        servers.awaitStorageCallsSettled();
+        server.runMainThread();
+    }
+
+    /** Every line {@code player} has been sent, draining for up to {@code millis}. */
+    private List<String> messagesWithin(Server server, PlayerMock player, long millis)
+            throws InterruptedException {
+        List<String> all = new java.util.ArrayList<>();
+        long until = System.currentTimeMillis() + millis;
+        while (System.currentTimeMillis() < until) {
+            servers.live().getScheduler().performTicks(2L);
+            server.runMainThread();
+            String next;
+            while ((next = player.nextMessage()) != null) {
+                all.add(org.bukkit.ChatColor.stripColor(next));
+            }
+            if (!all.isEmpty() || System.currentTimeMillis() >= until) {
+                break;
+            }
+            Thread.sleep(20L);
+        }
+        return all;
+    }
+
+    /** How many of {@code material} a single stack holds. */
+    private static int countIn(ItemStack stack, Material material) {
+        return stack != null && stack.getType() == material ? stack.getAmount() : 0;
+    }
+
+    /** A page holding a diamond in {@link #SLOT} and an emerald in {@link #OTHER_SLOT}. */
+    private static ItemStack[] diamondAndEmerald() {
+        ItemStack[] page = new ItemStack[SharedDatabaseServers.PAGE_SIZE];
+        page[SLOT] = new ItemStack(Material.DIAMOND);
+        page[OTHER_SLOT] = new ItemStack(Material.EMERALD);
+        return page;
+    }
+
+    /** Moves one item from the viewer's inventory onto the cursor and places it into a content slot. */
+    private static void putIn(Window window, int slot, Material material) {
+        window.viewer.getInventory().removeItem(new ItemStack(material));
+        window.viewer.setItemOnCursor(new ItemStack(material));
+        window.place(slot);
+    }
+
+    /** Something outside this server rewrites the claim row with another run's token. */
+    private void stealClaim() {
+        RemoteBagEditClaim stolen = claim();
+        stolen.setHolderRun("intruder-run");
+        stolen.setHolderToken("intruder-token");
+        stolen.setRenewals(stolen.getRenewals() + 1);
+        servers.claimStore().updateCounted(stolen);
+    }
+
+    // ==================== the holder and a second session of the same server ====================
+
+    @Test
+    @DisplayName("A page the same session already holds: claiming it again answers CLAIMED and the row keeps its first token and counter")
+    void reClaimByTheSameSessionTouchesNothing() {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: the owner edits").isTrue();
+        String tokenBefore = claim().getHolderToken();
+        long counterBefore = claim().getRenewals();
+
+        assertThat(serverA.claimService.claim(ownerId(), PAGE, owner.getUniqueId()))
+                .as("the session's own claim stands").isEqualTo(Outcome.CLAIMED);
+
+        assertThat(claim().getHolderToken()).as("the row kept its token").isEqualTo(tokenBefore);
+        assertThat(claim().getRenewals()).as("the row kept its counter").isEqualTo(counterBefore);
+        putIn(editing, OTHER_SLOT, Material.EMERALD);
+        assertThat(serverA.awaitUntil("the still-valid session still stores",
+                () -> count(servers.storedPage(ownerId(), PAGE), Material.EMERALD) == 1)).isTrue();
+        editing.close();
+    }
+
+    @Test
+    @DisplayName("A page this server holds for one session: another player's claim of it answers HELD_ELSEWHERE and cannot move the row")
+    void secondSessionOnTheSameServerIsHeldElsewhere() {
+        Window editing = serverA.openAsAdmin(admin, ownerId(), PAGE);
+        assertThat(editing.isEdit()).as("precondition: A's administrator edits").isTrue();
+        String tokenBefore = claim().getHolderToken();
+        long counterBefore = claim().getRenewals();
+
+        assertThat(serverA.claimService.claim(ownerId(), PAGE, other.getUniqueId()))
+                .as("the second session of the same run is not handed the page").isEqualTo(Outcome.HELD_ELSEWHERE);
+
+        assertThat(claim().getHolderToken()).as("the row kept the holder's token").isEqualTo(tokenBefore);
+        assertThat(claim().getRenewals()).as("the row kept the holder's counter").isEqualTo(counterBefore);
+        putIn(editing, OTHER_SLOT, Material.EMERALD);
+        assertThat(serverA.awaitUntil("the holder still stores",
+                () -> count(servers.storedPage(ownerId(), PAGE), Material.EMERALD) == 1)).isTrue();
+        assertThat(count(other.getInventory(), Material.EMERALD)).as("the refused player lost nothing").isZero();
+        editing.close();
+    }
+
+    // ==================== tokens after a takeover ====================
+
+    @Test
+    @DisplayName("After a takeover the lost session's token answers LOST everywhere; a token that never held the page is not lost; the window tells and refuses")
+    void editStateAnswersPerTokenAfterATakeover() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: the owner edits").isTrue();
+        String myToken = serverA.claimService.tokenOf(ownerId(), PAGE);
+        assertThat(myToken).as("precondition: the session recorded a token").isNotNull();
+
+        stealClaim();
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        serverA.renewOffMainThread();
+        serverA.runMainThread();
+
+        assertThat(serverA.claimService.editState(ownerId(), PAGE, myToken))
+                .as("the lost session's token").isEqualTo(EditState.LOST);
+        assertThat(serverA.claimService.editState(ownerId(), PAGE))
+                .as("no token: the page's last session is the lost one").isEqualTo(EditState.LOST);
+        assertThat(serverA.claimService.isLost(ownerId(), PAGE)).isTrue();
+        assertThat(serverA.claimService.editState(ownerId(), PAGE, "a-token-that-never-held-this-page"))
+                .as("a later session of the page is not the lost one").isEqualTo(EditState.EDITABLE);
+        assertThat(owner.nextMessage()).as("the owner is told").isEqualTo("bag_claim_lost_read_only");
+        assertThat(editing.pickUp(SLOT).isCancelled()).as("the frozen window refuses").isTrue();
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND))
+                .as("the refused gesture moved nothing").isEqualTo(1);
+        editing.close();
+    }
+
+    @Test
+    @DisplayName("A save under a token that does not hold the page is answered LOST and writes nothing")
+    void saveWindowUnderALostTokenIsLost() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: the owner edits").isTrue();
+        String myToken = serverA.claimService.tokenOf(ownerId(), PAGE);
+        stealClaim();
+        backgroundPass(serverA);
+        ItemStack[] withEmerald = diamondAndEmerald();
+
+        assertThat(serverA.claimService.saveWindow(owner.getUniqueId(), ownerId(), PAGE, withEmerald, null, myToken)
+                .getOutcome()).as("the lost session may not write").isEqualTo(SaveOutcome.LOST);
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
+                .as("the refused save stored nothing").isZero();
+        assertThat(serverA.claimService.saveWindow(admin.getUniqueId(), ownerId(), PAGE, withEmerald, null,
+                "no-such-session").getOutcome()).isEqualTo(SaveOutcome.LOST);
+        editing.close();
+    }
+
+    @Test
+    @DisplayName("A token taken over while its renewal was unconfirmed is found lost by the next pass (the unconfirmed re-read path)")
+    void anUnconfirmedClaimTakenOverIsLostOnTheNextPass() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: the owner edits").isTrue();
+        serverA.advance(TIMEOUT_MS / 2 + 2_000); // past what a confirmed claim may claim
+        stealClaim();
+
+        backgroundPass(serverA);
+
+        assertThat(serverA.claimService.isLost(ownerId(), PAGE))
+                .as("the unconfirmed renewal re-read the row and found another token").isTrue();
+        assertThat(claim().getHolderToken()).as("the intruder's token stands").isEqualTo("intruder-token");
+        editing.close();
+    }
+
+    // ==================== another run's claim, seen but not yet takeable ====================
+
+    @Test
+    @DisplayName("Another run's live claim answers held-elsewhere until this server has seen it unchanged for a full timeout")
+    void aForeignClaimMaturesIntoTakeable() throws Exception {
+        assertThat(serverA.claimService.claim(ownerId(), PAGE, owner.getUniqueId()))
+                .as("precondition: A claims the page (a row exists)").isEqualTo(Outcome.CLAIMED);
+        RemoteBagEditClaim foreign = claim();
+        assertThat(foreign).as("precondition: a row exists after a real claim").isNotNull();
+        // This case wants only the observation rule, so it keeps a foreign run in the row.
+        foreign.setHolderRun("other-run");
+        foreign.setHolderToken("other-token");
+        servers.claimStore().updateCounted(foreign);
+        servers.awaitStorageCallsSettled();
+        serverA.runMainThread();
+        serverA.claimService.release(ownerId(), PAGE); // forget A's in-memory hold; the row stays foreign-held
+
+        assertThat(serverB.claimService.isHeldElsewhere(ownerId(), PAGE))
+                .as("first sight: held elsewhere").isTrue();
+        serverB.advance(TIMEOUT_MS + 1);
+        assertThat(serverB.claimService.isHeldElsewhere(ownerId(), PAGE))
+                .as("seen unchanged for a full timeout of B's own clock: takeable").isFalse();
+        assertThat(claim().getHolderToken()).as("nothing was taken").isEqualTo("other-token");
+
+        assertThat(serverA.claimService.isHeldElsewhere(ownerId(), PAGE)).as("A re-observed: held elsewhere").isTrue();
+        serverA.advance(TIMEOUT_MS + 1);
+        assertThat(serverA.claimService.isHeldElsewhere(ownerId(), PAGE)).isFalse();
+        serverA.advance(TIMEOUT_MS + 1);
+        assertThat(serverA.claimService.isHeldElsewhere(ownerId(), PAGE))
+                .as("still takeable while it stays unchanged").isFalse();
+    }
+
+    @Test
+    @DisplayName("A claim row whose token is empty is held by nobody: nothing is elsewhere-held")
+    void aRowWithoutATokenIsNotHeld() throws Exception {
+        assertThat(serverA.claimService.claim(ownerId(), PAGE, owner.getUniqueId()))
+                .as("precondition: A claims the page (a row exists)").isEqualTo(Outcome.CLAIMED);
+        RemoteBagEditClaim empty = claim();
+        assertThat(empty).isNotNull();
+        empty.setHolderToken("");
+        servers.claimStore().updateCounted(empty);
+        servers.awaitStorageCallsSettled();
+
+        assertThat(serverB.claimService.isHeldElsewhere(ownerId(), PAGE)).isFalse();
+        assertThat(serverA.claimService.isHeldElsewhere(ownerId(), PAGE)).isFalse();
+    }
+
+    // ==================== unconfirmed claims ====================
+
+    @Test
+    @DisplayName("A claim whose confirmations lapsed: the page turns UNCONFIRMED, taking out is refused, a save is KEPT not written, and the next healthy pass stores it")
+    void anUnconfirmedClaimKeepsInsteadOfWriting() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: the owner edits").isTrue();
+        String myToken = serverA.claimService.tokenOf(ownerId(), PAGE);
+        assertThat(serverA.claimService.mayTakeOut(ownerId(), PAGE, myToken))
+                .as("precondition: a fresh claim may take out").isTrue();
+
+        serverA.advance(TIMEOUT_MS / 2 + 2_000); // past what a confirmed claim may claim
+
+        assertThat(serverA.claimService.mayTakeOut(ownerId(), PAGE, myToken))
+                .as("taking out needs a recently confirmed claim").isFalse();
+        assertThat(serverA.claimService.editState(ownerId(), PAGE, myToken))
+                .as("first ask marks the claim").isEqualTo(EditState.UNCONFIRMED);
+        assertThat(serverA.claimService.editState(ownerId(), PAGE, myToken))
+                .as("the marked claim answers UNCONFIRMED again without re-telling").isEqualTo(EditState.UNCONFIRMED);
+
+        ItemStack[] withEmerald = diamondAndEmerald();
+        assertThat(serverA.claimService.saveWindow(owner.getUniqueId(), ownerId(), PAGE, withEmerald,
+                serverA.bagService.readPage(ownerId(), PAGE), myToken)
+                .getOutcome()).as("an unconfirmed claim keeps, it does not write").isEqualTo(SaveOutcome.KEPT);
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
+                .as("the kept write stored nothing yet").isZero();
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isTrue();
+        assertThat(serverA.claimService.hasKeptWriteOf(ownerId()))
+                .as("the owner has a kept page on this server").isTrue();
+        assertThat(count(serverA.claimService.keptItems(ownerId(), PAGE), Material.EMERALD))
+                .as("the kept items are the window's").isEqualTo(1);
+
+        backgroundPass(serverA); // the renewal re-confirms, the retry writes
+
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
+                .as("the retry stored the kept page").isEqualTo(1);
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isFalse();
+        assertThat(serverA.claimService.hasKeptWriteOf(ownerId())).isFalse();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).as("one emerald").isEqualTo(1);
+        editing.close();
+    }
+
+    @Test
+    @DisplayName("A kept write whose claim is then lost is abandoned and its put-in comes back to the player, once")
+    void aKeptWriteWithALostClaimComesBack() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: the owner edits").isTrue();
+        String myToken = serverA.claimService.tokenOf(ownerId(), PAGE);
+        serverA.advance(TIMEOUT_MS / 2 + 2_000);
+        ItemStack[] withEmerald = diamondAndEmerald();
+        assertThat(serverA.claimService.saveWindow(owner.getUniqueId(), ownerId(), PAGE, withEmerald, null, myToken)
+                .getOutcome()).as("precondition: the save is kept").isEqualTo(SaveOutcome.KEPT);
+
+        stealClaim();
+        backgroundPass(serverA); // the renewal finds the row changed: the claim is lost, the kept write abandoned
+
+        assertThat(serverA.claimService.isLost(ownerId(), PAGE)).isTrue();
+        assertThat(serverA.awaitUntil("the abandoned put-in is given back",
+                () -> count(owner.getInventory(), Material.EMERALD) == 1)).isTrue();
+        verify(serverA.logger, atLeastOnce()).warn(contains("log_bag_items_returned"));
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
+                .as("the abandoned write never reached the page").isZero();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).as("one emerald").isEqualTo(1);
+        serverA.runMainThread();
+        editing.close();
+    }
+
+    // ==================== pages nobody claimed ====================
+
+    @Test
+    @DisplayName("A page this server never claimed: no token, EDITABLE, nothing kept, nothing owed")
+    void anUnclaimedPageAnswersCleanly() throws Exception {
+        assertThat(serverA.claimService.tokenOf(ownerId(), 2)).as("no token for page 2").isNull();
+        assertThat(serverA.claimService.editState(ownerId(), 2)).isEqualTo(EditState.EDITABLE);
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), 2)).isFalse();
+        assertThat(serverA.claimService.hasKeptWriteOf(ownerId())).isFalse();
+        assertThat(serverA.claimService.isLost(ownerId(), 2)).isFalse();
+        assertThat(serverA.claimService.tokenOf(ownerId(), PAGE)).isNull();
+
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(serverA.claimService.tokenOf(ownerId(), PAGE))
+                .as("the claim token appears with the claim").isNotNull();
+        editing.close();
+        assertThat(serverA.awaitUntil("the close releases the claim", () -> !held(claim()))).isTrue();
+        assertThat(serverA.claimService.tokenOf(ownerId(), PAGE)).as("released: no token left").isNull();
+    }
+
+    @Test
+    @DisplayName("Owing nothing back owes nothing: an empty give-back records no debt and a join delivers nothing")
+    void anEmptyOwedReturnChangesNothing() throws Exception {
+        serverA.claimService.oweUndelivered(owner.getUniqueId(), ownerId(), PAGE, List.of());
+
+        serverA.runMainThread();
+        serverA.claimService.deliverOwed(owner);
+        serverA.runMainThread();
+
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isZero();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isZero();
+    }
+
+    // ==================== releases per holder ====================
+
+    @Test
+    @DisplayName("Releasing one holder frees only that holder's pages; a foreign token cannot release a live session")
+    void releasesAreScopedToTheirSession() throws Exception {
+        Window mine = serverA.openAsOwner(owner, PAGE);
+        assertThat(held(claim())).as("precondition: claimed").isTrue();
+
+        serverA.claimService.release(ownerId(), PAGE, "a-token-that-is-not-this-session");
+        assertThat(held(claim())).as("a foreign token's release leaves the session alone").isTrue();
+        mine.pickUp(SLOT);
+        assertThat(countIn(mine.viewer.getItemOnCursor(), Material.DIAMOND))
+                .as("the window still edits: the click took the diamond onto the cursor").isEqualTo(1);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+
+        Window theirs = serverB.openAsAdmin(admin, ownerId(), PAGE);
+        assertThat(theirs.isReadOnly()).as("precondition: B is read-only while A holds").isTrue();
+
+        serverA.claimService.releaseHeldBy(other.getUniqueId()); // a holder with nothing held
+        assertThat(held(claim())).as("releasing an empty holder changes nothing").isTrue();
+
+        serverA.claimService.releaseHeldBy(owner.getUniqueId());
+        assertThat(serverA.awaitUntil("the holder's release lands", () -> !held(claim()))).isTrue();
+        assertThat(serverB.openAsAdmin(admin, ownerId(), PAGE).isEdit())
+                .as("after A's release, B takes the page").isTrue();
+    }
+
+    // ==================== the window's own view of all this ====================
+
+    @Test
+    @DisplayName("A write the database refuses keeps the page, freezes the window out loud, and the retry stores it once the store heals")
+    void aFailedWriteFreezesTheWindowAndIsKept() throws Exception {
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: the owner edits").isTrue();
+        bagsA.set(StorageFaults.Mode.THROW);
+
+        putIn(editing, OTHER_SLOT, Material.EMERALD);
+
+        assertThat(serverA.awaitUntil("the failed write is kept", () -> {
+            serverA.runMainThread();
+            return serverA.claimService.hasKeptWrite(ownerId(), PAGE);
+        })).as("the refused write is kept, not lost").isTrue();
+        assertThat(messagesWithin(serverA, owner, 8_000L)).as("the window says the write failed")
+                .contains("msg_save_failed");
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
+                .as("nothing stored while the store is down").isZero();
+
+        // The failed container accepts nothing further until the page is reopened on what is stored.
+        editing.pickUp(SLOT);
+        assertThat(countIn(owner.getItemOnCursor(), Material.DIAMOND))
+                .as("the dead container moved nothing onto the cursor").isZero();
+        assertThat(count(owner.getInventory(), Material.DIAMOND)).isZero();
+        ItemStack shown = editing.shown(SLOT);
+        assertThat(shown == null ? 0 : countIn(shown, Material.DIAMOND))
+                .as("the view shows the stored page, not a phantom").isIn(0, 1);
+
+        bagsA.heal();
+        backgroundPass(serverA);
+
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
+                .as("the retry stored the kept page").isEqualTo(1);
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isFalse();
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).isEqualTo(1);
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).as("one emerald").isEqualTo(1);
+        editing.close();
+    }
+
+    @Test
+    @DisplayName("isPageOpenBy follows the window: the viewer who opened the page, not the page's owner who did not")
+    void openPageFollowsTheViewerThatOpenedIt() {
+        Window view = serverA.openAsAdmin(admin, ownerId(), PAGE);
+        assertThat(view.gui).as("precondition: the window opened").isNotNull();
+
+        assertThat(com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI.isPageOpenBy(ownerId(), PAGE, ownerId()))
+                .as("the owner is not the viewer").isFalse();
+        assertThat(com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI.isPageOpenBy(ownerId(), PAGE,
+                admin.getUniqueId())).as("the administrator is").isTrue();
+
+        view.close();
+        assertThat(com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI.isPageOpenBy(ownerId(), PAGE,
+                admin.getUniqueId())).as("closed: the viewer no longer has it").isFalse();
+    }
+}
