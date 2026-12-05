@@ -51,13 +51,18 @@ class UltiRemoteBagTest {
             when(plugin.getLogger()).thenReturn(logger);
 
             SimpleContainer mockContext = mock(SimpleContainer.class);
+            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+                    .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
             when(plugin.getContext()).thenReturn(mockContext);
             when(mockContext.getBean(any(Class.class))).thenReturn(null);
+            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+                    .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
 
             when(plugin.registerSelf()).thenCallRealMethod();
 
-            // The console line follows the server's language: answered from the real zh catalogue.
-            when(plugin.i18n(org.mockito.ArgumentMatchers.anyString())).thenAnswer(com.ultikits.plugins.remotebag.i18n.CatalogueText.answer("zh"));
+            // The console line follows the server's language: rendered from the real zh catalogue.
+            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+                    .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("zh"));
             String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "bag_enabled");
 
             boolean result = plugin.registerSelf();
@@ -74,6 +79,8 @@ class UltiRemoteBagTest {
             when(plugin.getLogger()).thenReturn(logger);
 
             SimpleContainer mockContext = mock(SimpleContainer.class);
+            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+                    .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
             when(plugin.getContext()).thenReturn(mockContext);
 
             RemoteBagService bagService = mock(RemoteBagService.class);
@@ -96,6 +103,8 @@ class UltiRemoteBagTest {
             when(plugin.getLogger()).thenReturn(logger);
 
             SimpleContainer mockContext = mock(SimpleContainer.class);
+            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+                    .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
             when(plugin.getContext()).thenReturn(mockContext);
 
             RemoteBagService bagService = mock(RemoteBagService.class);
@@ -125,6 +134,8 @@ class UltiRemoteBagTest {
             when(plugin.getLogger()).thenReturn(logger);
 
             SimpleContainer mockContext = mock(SimpleContainer.class);
+            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+                    .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
             when(plugin.getContext()).thenReturn(mockContext);
 
             BagLockService lockService = mock(BagLockService.class);
@@ -154,11 +165,16 @@ class UltiRemoteBagTest {
             when(plugin.getLogger()).thenReturn(logger);
 
             SimpleContainer mockContext = mock(SimpleContainer.class);
+            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+                    .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
             when(plugin.getContext()).thenReturn(mockContext);
             when(mockContext.getBean(any(Class.class))).thenReturn(null);
+            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+                    .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
 
             doCallRealMethod().when(plugin).onUnregister();
-            when(plugin.i18n(org.mockito.ArgumentMatchers.anyString())).thenAnswer(com.ultikits.plugins.remotebag.i18n.CatalogueText.answer("zh"));
+            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+                    .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("zh"));
             String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "bag_disabled");
 
             plugin.onUnregister();
@@ -180,13 +196,16 @@ class UltiRemoteBagTest {
             when(plugin.getLogger()).thenReturn(logger);
 
             SimpleContainer mockContext = mock(SimpleContainer.class);
+            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+                    .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
             when(plugin.getContext()).thenReturn(mockContext);
 
             RemoteBagService bagService = mock(RemoteBagService.class);
             when(mockContext.getBean(RemoteBagService.class)).thenReturn(bagService);
 
             doCallRealMethod().when(plugin).onUnregister();
-            when(plugin.i18n(org.mockito.ArgumentMatchers.anyString())).thenAnswer(com.ultikits.plugins.remotebag.i18n.CatalogueText.answer("zh"));
+            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+                    .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("zh"));
             String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "bag_disabled");
 
             plugin.onUnregister();
@@ -207,32 +226,4 @@ class UltiRemoteBagTest {
                 .isInstanceOf(NoSuchMethodException.class);
     }
 
-    // ==================== supported ====================
-
-    @Nested
-    @DisplayName("supported")
-    class Supported {
-
-        @Test
-        @DisplayName("Should return zh and en")
-        void returnsZhAndEn() throws Exception {
-            UltiRemoteBag plugin = mock(UltiRemoteBag.class);
-            when(plugin.supported()).thenCallRealMethod();
-
-            List<String> langs = plugin.supported();
-
-            assertThat(langs).containsExactly("zh", "en");
-        }
-
-        @Test
-        @DisplayName("Should return exactly 2 languages")
-        void returnsTwoLanguages() throws Exception {
-            UltiRemoteBag plugin = mock(UltiRemoteBag.class);
-            when(plugin.supported()).thenCallRealMethod();
-
-            List<String> langs = plugin.supported();
-
-            assertThat(langs).hasSize(2);
-        }
-    }
 }

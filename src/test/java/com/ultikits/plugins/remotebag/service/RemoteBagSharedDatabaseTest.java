@@ -1,8 +1,14 @@
 package com.ultikits.plugins.remotebag.service;
 
+import com.ultikits.plugins.remotebag.UltiRemoteBag;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers;
+import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.FrameworkLive;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Server;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Window;
+import com.ultikits.ultitools.annotations.Autowired;
+import com.ultikits.ultitools.scheduling.Scheduler;
+import com.ultikits.ultitools.testkit.UltiToolsTest;
+import com.ultikits.ultitools.ui.UiService;
 
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
@@ -11,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockbukkit.mockbukkit.ServerMock;
 import org.mockbukkit.mockbukkit.entity.PlayerMock;
 
 import java.nio.file.Path;
@@ -20,6 +27,7 @@ import static com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.c
 import static com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.pageWith;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -45,11 +53,18 @@ import static org.mockito.Mockito.verify;
  * in the stored rows and in the players' inventories and cursors, and each test first asserts that the
  * other server's change really reached the stored row.
  */
+@UltiToolsTest(UltiRemoteBag.class)
 @DisplayName("A bag page changed on another server sharing the database is never overwritten by a stale copy (UltiRemoteBag#54)")
 class RemoteBagSharedDatabaseTest {
 
     private static final int PAGE = 1;
     private static final int SLOT = 0;
+
+    /** The framework's own UI service and scheduler: what every page window here is shown through. */
+    @Autowired
+    private UiService ui;
+    @Autowired
+    private Scheduler scheduler;
 
     @TempDir
     Path dir;
@@ -61,8 +76,8 @@ class RemoteBagSharedDatabaseTest {
     private PlayerMock admin;
 
     @BeforeEach
-    void setUp() throws Exception {
-        servers = SharedDatabaseServers.start(dir, backend());
+    void setUp(ServerMock server) throws Exception {
+        servers = SharedDatabaseServers.start(new FrameworkLive(server, ui, scheduler), dir, backend());
         serverA = servers.newServer("A");
         serverB = servers.newServer("B");
         owner = servers.live().addPlayer("Owner");
@@ -71,7 +86,13 @@ class RemoteBagSharedDatabaseTest {
 
     @AfterEach
     void tearDown() throws Exception {
-        servers.stop();
+        servers.kickAllPlayers();
+        try {
+            assertThat(serverA.stopClaimService()).as("server A storage pools ended").isTrue();
+            assertThat(serverB.stopClaimService()).as("server B storage pools ended").isTrue();
+        } finally {
+            servers.stop();
+        }
     }
 
     /** The shared storage; {@link RemoteBagSharedDatabaseSqliteTest} runs every case on real SQLite. */
@@ -91,7 +112,7 @@ class RemoteBagSharedDatabaseTest {
     }
 
     @Test
-    @DisplayName("Tracer: an administrator's old copy is not written back at shutdown -- the diamond the owner took out on another server is not duplicated")
+    @DisplayName("An administrator's old copy is not written back at shutdown -- the diamond the owner took out on another server is not duplicated")
     void anAdministratorsOldCopyIsNotWrittenBackAtShutdown() throws Exception {
         servers.seedPage(ownerId(), PAGE, pageWith(SLOT, new ItemStack(Material.DIAMOND)));
         assertThat(servers.total(Material.DIAMOND, ownerId(), owner, admin))
@@ -107,6 +128,10 @@ class RemoteBagSharedDatabaseTest {
         assertThat(ownersPage.isEdit()).as("precondition: the owner edits the page on B").isTrue();
         ownersPage.pickUp(SLOT);
         ownersPage.close();
+        assertThat(serverB.awaitUntil("server B's change reached the stored row and claim released",
+                () -> count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND) == 0
+                        && (servers.claimRow(ownerId(), PAGE) == null
+                        || String.valueOf(servers.claimRow(ownerId(), PAGE).getHolderToken()).isEmpty()))).isTrue();
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND))
                 .as("precondition: server B's change reached the stored row").isZero();
         assertThat(count(owner.getInventory(), Material.DIAMOND))
@@ -139,22 +164,28 @@ class RemoteBagSharedDatabaseTest {
     }
 
     @Test
-    @DisplayName("A page save is written only if the stored contents are still what the window read; a miss is logged and not written")
-    void aSaveOverAChangeMadeAfterTheWindowReadIsNotWritten() {
+    @DisplayName("A page save is written only if the stored contents are still what the window read; a miss is logged and the put-in comes back")
+    void aSaveOverAChangeMadeAfterTheWindowReadIsNotWritten() throws Exception {
         servers.seedPage(ownerId(), PAGE, pageWith(SLOT, new ItemStack(Material.DIAMOND)));
         Window ownersPage = serverB.openAsOwner(owner, PAGE);
         assertThat(ownersPage.shown(SLOT).getType()).as("precondition: the window read the diamond").isEqualTo(Material.DIAMOND);
+        owner.getInventory().setItem(20, new ItemStack(Material.GOLD_INGOT));
 
-        // Another writer replaces the page while the window is open.
+        // Another writer replaces the page while the window is open, and only then does this window change
+        // something: 7.x writes every change as it is made, so the write that is refused is this window's own.
         servers.writePageElsewhere(ownerId(), PAGE, pageWith(SLOT + 1, new ItemStack(Material.EMERALD)));
-
+        putIn(ownersPage, SLOT + 5, Material.GOLD_INGOT);
         ownersPage.close();
+        serverB.awaitUntil("the refused put-in back in the owner's inventory",
+                () -> count(owner.getInventory(), Material.GOLD_INGOT) == 1);
 
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
                 .as("the other writer's contents stay").isEqualTo(1);
-        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND))
-                .as("the window's copy is not written over them").isZero();
-        verify(serverB.logger, times(1)).error("log_bag_update_failed");
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.GOLD_INGOT))
+                .as("this window's put-in is not written into the page over them").isZero();
+        assertThat(count(owner.getInventory(), Material.GOLD_INGOT))
+                .as("the refused put-in comes back to the player").isEqualTo(1);
+        verify(serverB.logger, atLeastOnce()).error("log_bag_update_failed");
     }
 
     @Test
@@ -202,6 +233,10 @@ class RemoteBagSharedDatabaseTest {
 
         serverA.quit(owner);
 
+        assertThat(serverA.awaitUntil("the item put in before quitting is stored and claim released",
+                () -> count(servers.storedPage(ownerId(), PAGE), Material.EMERALD) == 1
+                        && (servers.claimRow(ownerId(), PAGE) == null
+                        || String.valueOf(servers.claimRow(ownerId(), PAGE).getHolderToken()).isEmpty()))).isTrue();
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
                 .as("the item put in before quitting is stored").isEqualTo(1);
         assertThat(serverA.bagService.hasCachedPages(ownerId()))

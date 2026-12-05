@@ -1,4 +1,5 @@
 package com.ultikits.plugins.remotebag.service;
+import com.ultikits.plugins.remotebag.text.BagText;
 
 import com.ultikits.plugins.remotebag.config.RemoteBagConfig;
 import com.ultikits.plugins.remotebag.entity.RemoteBagEditClaim;
@@ -22,17 +23,26 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.time.Duration;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 
 /**
@@ -108,6 +118,9 @@ import java.util.function.LongSupplier;
  */
 @Service
 public class BagEditClaimService {
+
+    @Autowired
+    private BagText bagText;
 
     /** What {@link #claim} achieved. */
     public enum Outcome {
@@ -271,6 +284,9 @@ public class BagEditClaimService {
     /** Kept writes: page writes the database did not answer, by claim id. */
     private final Map<String, Kept> kept = new ConcurrentHashMap<>();
 
+    /** Serializes every background pass ({@link #pass(long)} and shutdown's abandon phase). */
+    private final ReentrantLock passLock = new ReentrantLock();
+
     /** Items a refused kept write owes a player who was not on this server, by player. */
     private final Map<UUID, List<Owed>> owed = new ConcurrentHashMap<>();
 
@@ -332,6 +348,10 @@ public class BagEditClaimService {
         private final Set<String> attempts = new java.util.concurrent.CopyOnWriteArraySet<>();
         /** An attempt threw or did not answer: it may have landed. */
         private volatile boolean uncertain;
+        /** An attempt already failed or the claim was deferred, so this write is waiting for retry. */
+        private volatile boolean awaitingRetry;
+        /** Whether this write actually became kept/deferred rather than landing cleanly on its first UI write. */
+        private volatile boolean deferred;
         /** A read of the session's receipt still running (R3-4: one at a time). */
         private volatile Future<Boolean> receiptRead;
         private final UUID holderUuid;
@@ -343,6 +363,21 @@ public class BagEditClaimService {
         private volatile Future<WriteOutcome> inFlight;
         /** The claim was lost: no new attempt; settled (given back unless landed) once no attempt is running. */
         private volatile boolean abandoned;
+        /**
+         * Set when an attempt of this write was proved stored, so whoever is waiting for the write is told it
+         * landed rather than that it was given up on.
+         */
+        private volatile boolean landed;
+        /**
+         * The UI container waiting for this write, or {@code null} for a write no container is waiting for (a
+         * window that closed, or one that lost its claim before writing). Completed exactly once, from the thread
+         * that settles the write: the framework applies the answer on the container's own thread.
+         */
+        private volatile java.util.concurrent.CompletableFuture<PageWrite> pageWrite;
+        /** Guarded by {@code synchronized (this)} once settled so UI callers never attach to a finished record. */
+        private boolean settled;
+        /** Ensures {@code log_bag_save_pending} is logged at most once per kept write. */
+        private final AtomicBoolean pendingLogged = new AtomicBoolean();
 
         private Kept(String id, String token, UUID holderUuid, UUID ownerUuid, int page, ItemStack[] items,
                      String contents, RemoteBagService.PageRead base) {
@@ -354,6 +389,10 @@ public class BagEditClaimService {
             this.items = items;
             this.contents = contents;
             this.base = base;
+        }
+
+        private boolean markPendingLogged() {
+            return pendingLogged.compareAndSet(false, true);
         }
     }
 
@@ -484,28 +523,29 @@ public class BagEditClaimService {
         flushKept(FINAL_FLUSH_MILLIS);
         // One deadline for every record read below, however many writes are left.
         long recordsUntil = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(mainThreadDeadlineMillis());
-        // Every decision is started before any is waited for (R4-3): one held up behind a save still running on the
-        // database does not use up the deadline of the others.
-        List<Kept> left = new ArrayList<>(kept.values());
-        Map<Kept, Future<Boolean>> decisions = new LinkedHashMap<>();
-        for (Kept write : left) {
-            if (needsDecision(write)) {
-                decisions.put(write, startDecision(write));
+        passLock.lock();
+        try {
+            // Every decision is started before any is waited for (R4-3): one held up behind a save still running on the
+            // database does not use up the deadline of the others.
+            List<Kept> left = new ArrayList<>(kept.values());
+            Map<Kept, Future<Boolean>> decisions = new LinkedHashMap<>();
+            for (Kept write : left) {
+                if (needsDecision(write)) {
+                    decisions.put(write, startDecision(write));
+                }
             }
-        }
-        for (Kept write : left) {
-            abandonAtDisable(write, decisions.get(write), recordsUntil);
+            for (Kept write : left) {
+                abandonAtDisable(write, decisions.get(write), recordsUntil);
+            }
+        } finally {
+            passLock.unlock();
         }
         // Every give-back still queued -- including one the scheduler dropped because the framework was already
         // disabled -- is made here, synchronously (R2-3); a player who is not online is logged as owed.
         drainReturns();
         for (Map.Entry<UUID, List<Owed>> entry : owed.entrySet()) {
             for (Owed items : entry.getValue()) {
-                plugin.getLogger().error(plugin.i18n("log_bag_items_owed_dropped")
-                        .replace("{PAGE}", String.valueOf(items.page))
-                        .replace("{OWNER}", nameOf(items.ownerUuid))
-                        .replace("{ITEMS}", ItemReturns.describe(items.items))
-                        .replace("{PLAYER}", nameOf(entry.getKey())));
+                plugin.getLogger().error(bagText.log("log_bag_items_owed_dropped", nameOf(entry.getKey()), nameOf(items.ownerUuid), String.valueOf(items.page), ItemReturns.describe(items.items)));
             }
         }
         owed.clear();
@@ -630,11 +670,11 @@ public class BagEditClaimService {
             }
             return decision.outcome;
         } catch (ExecutionException e) {
-            log(e.getCause(), plugin.i18n("log_bag_claim_failed"), ownerUuid, page);
+            log(e.getCause(), "log_bag_claim_failed", ownerUuid, page);
         } catch (TimeoutException e) {
             // A claim that lands later is this run's leftover: no session renews it, and another server takes it
             // over one timeout after it first sees it.
-            log(e, plugin.i18n("log_bag_claim_failed"), ownerUuid, page);
+            log(e, "log_bag_claim_failed", ownerUuid, page);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -701,9 +741,9 @@ public class BagEditClaimService {
                 return row != null && isHeld(row) && !run.equals(row.getHolderRun()) && !observedUnchangedForTimeout(id, row);
             }).get(mainThreadDeadlineMillis(), TimeUnit.MILLISECONDS);
         } catch (ExecutionException e) {
-            log(e.getCause(), plugin.i18n("log_bag_claim_failed"), ownerUuid, page);
+            log(e.getCause(), "log_bag_claim_failed", ownerUuid, page);
         } catch (TimeoutException e) {
-            log(e, plugin.i18n("log_bag_claim_failed"), ownerUuid, page);
+            log(e, "log_bag_claim_failed", ownerUuid, page);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -837,6 +877,11 @@ public class BagEditClaimService {
             return new SaveResult(SaveOutcome.LOST, null);
         }
         String contents = bagService.serializePage(items);
+        Kept existing = kept.get(id);
+        if (existing != null && existing.token.equals(claim.token)) {
+            warnIfContentsDiffer(existing, contents, page, ownerUuid);
+            return new SaveResult(SaveOutcome.KEPT, null);
+        }
         if (claim.troubled || !isConfirmed(claim, nanoTime.getAsLong())) {
             claim.troubled = true;
             keep(id, claim.token, holderUuid, ownerUuid, page, items, contents, base, null, null);
@@ -853,21 +898,131 @@ public class BagEditClaimService {
                     claimLost(claim);
                     return new SaveResult(SaveOutcome.LOST, null);
                 default:
-                    plugin.getLogger().error(plugin.i18n("log_bag_update_failed"));
+                    plugin.getLogger().error(bagText.log("log_bag_update_failed"));
                     return new SaveResult(SaveOutcome.REFUSED, null);
             }
         } catch (ExecutionException e) {
             // It may have committed before the error reached this server: kept, and decided by its record.
-            keep(id, claim.token, holderUuid, ownerUuid, page, items, contents, base, attempt, null);
+            keep(id, claim.token, holderUuid, ownerUuid, page, items, contents, base, attempt, null).deferred = true;
             logKept(e.getCause(), holderUuid, ownerUuid, page);
         } catch (TimeoutException e) {
-            keep(id, claim.token, holderUuid, ownerUuid, page, items, contents, base, attempt, write);
+            keep(id, claim.token, holderUuid, ownerUuid, page, items, contents, base, attempt, write).deferred = true;
             logKept(e, holderUuid, ownerUuid, page);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            keep(id, claim.token, holderUuid, ownerUuid, page, items, contents, base, attempt, write);
+            keep(id, claim.token, holderUuid, ownerUuid, page, items, contents, base, attempt, write).deferred = true;
         }
         return new SaveResult(SaveOutcome.KEPT, null);
+    }
+
+    /**
+     * What one write of a page settled to: stored, with the page as it is stored now (the version the window must
+     * condition its next write on), or not stored.
+     *
+     * @param written whether an attempt of this write was proved stored
+     * @param stored  the page as stored, when it was stored; {@code null} otherwise
+     */
+    public record PageWrite(boolean written, RemoteBagService.PageRead stored) {
+    }
+
+    /**
+     * The write of a page as its UI container asks for it (main thread): the page's items and their encoding,
+     * written conditionally on the version the container was opened with, while this session's claim is held.
+     *
+     * <p>Two things make this different from {@link #saveWindow}. Nothing waits on the main thread: the returned
+     * stage stays unfinished until an attempt has landed or this service has settled the write as one that will
+     * not land, so a database that does not answer freezes the container instead of being answered "unknown" and
+     * retried from the outside. And this service never answers "refused": a refusal keeps its own items where they
+     * are and gives back only what the page was given, which is this service's job ({@link #giveBackPutIns}), not
+     * the framework's -- the framework would compute a refund from a page this server did not read.
+     *
+     * <p>Everything else is the rule of {@link #saveWindow}: an unconfirmed claim keeps the write and retries it
+     * once the claim is confirmed again; a lost claim ends it and the items put in go back; an attempt that throws
+     * or does not answer is decided by the session's receipt row.
+     *
+     * @param holderUuid the player whose window it is
+     * @param ownerUuid  the bag owner
+     * @param page       the page number
+     * @param liveItems  what the container holds, read on the main thread
+     * @param contents   that page already encoded, for the column that holds it
+     * @param base       what the window read, or what its last write stored
+     * @param token      the window's claim token, or {@code null} if it recorded none
+     * @return the write's answer, completed exactly once
+     */
+    public CompletionStage<PageWrite> writeFromUiWindow(UUID holderUuid, UUID ownerUuid, int page,
+                                                       ItemStack[] liveItems, String contents,
+                                                       RemoteBagService.PageRead base, String token) {
+        // Copied here, on the main thread, from the container's live stacks: nothing off this thread reads them.
+        ItemStack[] items = ItemReturns.deepCopy(liveItems);
+        String id = RemoteBagEditClaim.idOf(ownerUuid, page);
+        CompletableFuture<PageWrite> settled = new CompletableFuture<>();
+        Held claim = heldFor(id, token);
+        if (lostFor(id, token) || claim == null) {
+            // No claim of this session fences the write, so it may not be made at all: the page was written by
+            // whoever holds it now, and what this window put into it is owed back.
+            plugin.getLogger().warn(line("log_bag_update_failed", ownerUuid, page));
+            giveBackItemsOf(holderUuid, ownerUuid, page, base, items);
+            settled.complete(new PageWrite(false, null));
+            return settled;
+        }
+        Kept pending = kept.get(id);
+        if (pending != null && pending.token.equals(claim.token)) {
+            // An unsettled kept write of this page and session is already held (whether its attempt is in flight,
+            // done waiting for pass settlement, or between retries): never start a duplicate write or overwrite it.
+            PageWrite alreadySettled = attachUiOutcome(pending, settled, contents, page, ownerUuid);
+            if (alreadySettled != null) {
+                settled.complete(alreadySettled);
+            }
+            return settled;
+        }
+        AtomicReference<Kept> targetRef = new AtomicReference<>();
+        String attempt = UUID.randomUUID().toString();
+        FutureTask<WriteOutcome> write = newWriteTask(targetRef, () -> fencedWrite(
+                claim, ownerUuid, page, items, contents, base, attempt, java.util.Collections.emptySet()));
+        Kept record = keep(id, claim.token, holderUuid, ownerUuid, page, items, contents, base, attempt, write);
+        PageWrite alreadySettled = attachUiOutcome(record, settled, contents, page, ownerUuid);
+        if (alreadySettled != null) {
+            settled.complete(alreadySettled);
+            return settled;
+        }
+        if (record.inFlight == write) {
+            targetRef.set(record);
+            submitPreparedWrite(record, write);
+        }
+        return settled;
+    }
+
+    /**
+     * Whether items may leave this page for a player's hand right now (main thread; memory only). Taking an item
+     * out hands it over before the write that removes it from the page is proved, so it needs a claim this server
+     * has confirmed within the time a claim is trusted for; putting an item in needs no such proof, because that
+     * write can only add.
+     */
+    public boolean mayTakeOut(UUID ownerUuid, int page, String token) {
+        Held claim = heldFor(RemoteBagEditClaim.idOf(ownerUuid, page), token);
+        return claim != null && !claim.troubled && isConfirmed(claim, nanoTime.getAsLong());
+    }
+
+    /**
+     * How long a page's container should wait for its write before the framework calls the write unknown: what one
+     * storage call is given here, plus two seconds of grace, never less than a second and never more than ten
+     * minutes. A write that outlives it is not lost: this service keeps and retries it, and the container stays
+     * frozen until the page is reopened on what is stored.
+     */
+    public Duration pageWriteCommitTimeout() {
+        long millis = backgroundDeadlineMillis() + 2_000L;
+        return Duration.ofMillis(Math.max(1_000L, Math.min(millis, TimeUnit.MINUTES.toMillis(10))));
+    }
+
+    /** Gives back what a page was given beyond what it read, for a write that will not be made. */
+    private void giveBackItemsOf(UUID holderUuid, UUID ownerUuid, int page, RemoteBagService.PageRead base,
+                                 ItemStack[] items) {
+        List<ItemStack> putIn = ItemReturns.putIn(base == null ? null : base.getItems(), items);
+        if (putIn.isEmpty()) {
+            return;
+        }
+        returns.add(new Return(holderUuid, ownerUuid, page, putIn));
+        onMainThread(this::drainReturns);
     }
 
     /**
@@ -889,12 +1044,39 @@ public class BagEditClaimService {
      */
     public boolean keepWindow(UUID holderUuid, UUID ownerUuid, int page, ItemStack[] items,
                               RemoteBagService.PageRead base, String token) {
+        if (items == null || base == null) {
+            return false;
+        }
         String id = RemoteBagEditClaim.idOf(ownerUuid, page);
         Held claim = heldFor(id, token);
         if (lostFor(id, token) || claim == null) {
             return false;
         }
         keep(id, claim.token, holderUuid, ownerUuid, page, items, bagService.serializePage(items), base, null, null);
+        return true;
+    }
+
+    /**
+     * Marks an already-started UI write of this session as deferred when its claim encounters renewal trouble while
+     * the container is still mid-commit, without taking a new container snapshot. Never falls back to creating a new
+     * kept write if the in-flight write already finished settling ({@code LANDED} or {@code REFUSED}), because creating
+     * a fresh kept write from the window after {@link #settleRefunded} has returned its items would duplicate them.
+     *
+     * @return false if the session's claim is already lost or another session holds the kept write
+     */
+    public boolean deferPendingWrite(UUID ownerUuid, int page, String token) {
+        String id = RemoteBagEditClaim.idOf(ownerUuid, page);
+        Held claim = heldFor(id, token);
+        if (lostFor(id, token) || claim == null) {
+            return false;
+        }
+        Kept pending = kept.get(id);
+        if (pending != null) {
+            if (!pending.token.equals(token)) {
+                return false;
+            }
+            pending.deferred = true;
+        }
         return true;
     }
 
@@ -937,30 +1119,163 @@ public class BagEditClaimService {
     }
 
     /**
-     * Keeps a write. {@code attempt}: an attempt already made whose outcome is not known (it threw or did not answer
-     * in time); {@code running}: that attempt, if it is still running.
+     * Whether this page's kept write has already failed an attempt or has no attempt currently running, so it is
+     * waiting for the background retry pass rather than an active first write.
      */
-    private void keep(String id, String token, UUID holderUuid, UUID ownerUuid, int page, ItemStack[] items,
-                      String contents, RemoteBagService.PageRead base, String attempt, Future<WriteOutcome> running) {
-        // Detached from the window's live stacks (gate 2 Codex P1).
-        Kept write = new Kept(id, token, holderUuid, ownerUuid, page, ItemReturns.deepCopy(items), contents, base);
-        if (attempt != null) {
-            write.attempts.add(attempt);
-            write.uncertain = true;
+    public boolean isSaveAwaitingRetry(UUID ownerUuid, int page) {
+        Kept write = kept.get(RemoteBagEditClaim.idOf(ownerUuid, page));
+        return write != null && write.awaitingRetry;
+    }
+
+    /** Logs {@code log_bag_save_pending} once when a UI action stops waiting on an unsettled kept write. */
+    public void noteSavePending(UUID ownerUuid, int page) {
+        Kept write = kept.get(RemoteBagEditClaim.idOf(ownerUuid, page));
+        if (write != null) {
+            logPendingOnce(write, null);
         }
-        write.inFlight = running;
-        kept.put(id, write);
-        if (lostFor(id, token)) {
+    }
+
+    private PageWrite attachUiOutcome(Kept pending, CompletableFuture<PageWrite> settled, String contents,
+                                      int page, UUID ownerUuid) {
+        warnIfContentsDiffer(pending, contents, page, ownerUuid);
+        synchronized (pending) {
+            if (pending.settled) {
+                return pending.landed
+                        ? new PageWrite(true, bagService.storedRead(pending.items, pending.contents))
+                        : new PageWrite(false, null);
+            }
+            if (pending.pageWrite != null) {
+                plugin.getLogger().warn("UltiRemoteBag: bag page " + page + " of " + ownerUuid
+                        + " asked its container to write twice at once; the first answer is the one kept");
+            }
+            pending.pageWrite = settled;
+            return null;
+        }
+    }
+
+    private void warnIfContentsDiffer(Kept existing, String contents, int page, UUID ownerUuid) {
+        if (existing.contents != null && contents != null && !existing.contents.equals(contents)) {
+            plugin.getLogger().error("UltiRemoteBag: unsettled kept write of bag page " + page + " of "
+                    + ownerUuid + " has different contents; keeping existing unsettled record");
+        }
+    }
+
+    /**
+     * Keeps a write. {@code attempt}: an attempt already made whose outcome is not known (it threw or did not answer
+     * in time); {@code running}: that attempt, if it is still running. Any unsettled {@link Kept} record of the same
+     * session already present in {@code kept} is always reused and never overwritten.
+     */
+    private Kept keep(String id, String token, UUID holderUuid, UUID ownerUuid, int page, ItemStack[] items,
+                      String contents, RemoteBagService.PageRead base, String attempt, Future<WriteOutcome> running) {
+        Kept[] resolved = new Kept[1];
+        kept.compute(id, (key, existing) -> {
+            if (existing != null && existing.token.equals(token)) {
+                warnIfContentsDiffer(existing, contents, page, ownerUuid);
+                if (running == null) {
+                    existing.deferred = true;
+                } else if (!running.isDone()) {
+                    plugin.getLogger().warn("UltiRemoteBag: a second write of bag page " + page + " of " + ownerUuid
+                            + " was asked while one was still running; the running attempt covers it");
+                }
+                resolved[0] = existing;
+                return existing;
+            }
+            if (existing != null) {
+                plugin.getLogger().error("UltiRemoteBag: unsettled kept write of bag page " + page + " of "
+                        + ownerUuid + " belongs to another session; keeping existing unsettled record");
+                resolved[0] = existing;
+                return existing;
+            }
+            // Detached from the window's live stacks (gate 2 Codex P1).
+            Kept created = new Kept(id, token, holderUuid, ownerUuid, page, ItemReturns.deepCopy(items), contents, base);
+            if (attempt != null) {
+                created.attempts.add(attempt);
+                created.uncertain = true;
+            }
+            if (running == null) {
+                created.awaitingRetry = true;
+                created.deferred = true;
+            }
+            created.inFlight = running;
+            resolved[0] = created;
+            return created;
+        });
+        Kept write = resolved[0];
+        if (write != null && write.token.equals(token) && lostFor(id, token)) {
             // The claim was found lost between this caller's check and the put (R2-6): the background settles it.
             write.abandoned = true;
+        }
+        return write;
+    }
+
+    private void logPendingOnce(Kept write, Throwable cause) {
+        if (write.markPendingLogged()) {
+            write.deferred = true;
+            logKept(cause, write.holderUuid, write.ownerUuid, write.page);
         }
     }
 
     private void logKept(Throwable cause, UUID holderUuid, UUID ownerUuid, int page) {
-        plugin.getLogger().warn(cause, plugin.i18n("log_bag_save_pending")
-                .replace("{PAGE}", String.valueOf(page))
-                .replace("{OWNER}", nameOf(ownerUuid))
-                .replace("{PLAYER}", nameOf(holderUuid)));
+        String message = bagText.log("log_bag_save_pending", nameOf(holderUuid), nameOf(ownerUuid), String.valueOf(page));
+        if (cause == null) {
+            plugin.getLogger().warn(message);
+        } else {
+            plugin.getLogger().warn(cause, message);
+        }
+    }
+
+    private FutureTask<WriteOutcome> newWriteTask(AtomicReference<Kept> targetRef, Callable<WriteOutcome> call) {
+        return new FutureTask<>(call) {
+            @Override
+            protected void done() {
+                Kept target = targetRef.get();
+                if (target != null) {
+                    onWriteAttemptCompleted(target);
+                }
+            }
+        };
+    }
+
+    private void submitPreparedWrite(Kept write, FutureTask<WriteOutcome> task) {
+        try {
+            storage().execute(task);
+        } catch (RejectedExecutionException e) {
+            write.deferred = true;
+            if (write.inFlight == task) {
+                write.inFlight = null;
+            }
+        }
+    }
+
+    private void onWriteAttemptCompleted(Kept target) {
+        ScheduledExecutorService task = renewer;
+        if (task == null || task.isShutdown()) {
+            return;
+        }
+        try {
+            task.execute(() -> settleCompletedWrite(target));
+        } catch (RejectedExecutionException ignored) {
+            // Shutting down: flushKept runs under passLock on the disabling thread.
+        }
+    }
+
+    private void settleCompletedWrite(Kept write) {
+        passLock.lock();
+        try {
+            if (kept.get(write.id) != write) {
+                return;
+            }
+            Future<WriteOutcome> running = write.inFlight;
+            if (running == null || !running.isDone()) {
+                return;
+            }
+            write.inFlight = null;
+            if (!settleKept(write, running) && write.abandoned) {
+                settleAbandoned(write, backgroundDeadlineMillis());
+            }
+        } finally {
+            passLock.unlock();
+        }
     }
 
     /**
@@ -1163,7 +1478,7 @@ public class BagEditClaimService {
                         WhereCondition.builder().column("holder_token").value(claim.token).build(),
                         WhereCondition.builder().column("holder_run").value(run).build());
             } catch (RuntimeException e) {
-                log(e, plugin.i18n("log_bag_claim_release_failed"), claim.ownerUuid, claim.page);
+                log(e, "log_bag_claim_release_failed", claim.ownerUuid, claim.page);
             } finally {
                 try {
                     forgetRecord(claim.token);
@@ -1220,9 +1535,9 @@ public class BagEditClaimService {
                 write.getValue().get(Math.max(0L, until - System.nanoTime()), TimeUnit.NANOSECONDS);
             } catch (ExecutionException e) {
                 // Another server then takes it over one timeout after it first sees it.
-                log(e.getCause(), plugin.i18n("log_bag_claim_release_failed"), claim.ownerUuid, claim.page);
+                log(e.getCause(), "log_bag_claim_release_failed", claim.ownerUuid, claim.page);
             } catch (TimeoutException e) {
-                log(e, plugin.i18n("log_bag_claim_release_failed"), claim.ownerUuid, claim.page);
+                log(e, "log_bag_claim_release_failed", claim.ownerUuid, claim.page);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
@@ -1259,10 +1574,15 @@ public class BagEditClaimService {
     }
 
     private void pass(long waitMillis) {
-        // Renewal and saves spend one allowance, including the last pass of the five-second stop flush (#57).
-        long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis);
-        renewClaims(waitMillis);
-        attemptKeptWrites(Math.max(0L, TimeUnit.NANOSECONDS.toMillis(until - System.nanoTime())));
+        passLock.lock();
+        try {
+            // Renewal and saves spend one allowance, including the last pass of the five-second stop flush (#57).
+            long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis);
+            renewClaims(waitMillis);
+            attemptKeptWrites(Math.max(0L, TimeUnit.NANOSECONDS.toMillis(until - System.nanoTime())));
+        } finally {
+            passLock.unlock();
+        }
     }
 
     private void renewClaims(long waitMillis) {
@@ -1318,7 +1638,7 @@ public class BagEditClaimService {
         if (!claim.unconfirmed && running >= TimeUnit.MILLISECONDS.toNanos(backgroundDeadlineMillis())) {
             claim.unconfirmed = true;
             log(new TimeoutException("no answer within " + backgroundDeadlineMillis() + " ms"),
-                    plugin.i18n("log_bag_claim_failed"), claim.ownerUuid, claim.page);
+                    "log_bag_claim_failed", claim.ownerUuid, claim.page);
             trouble(claim);
         }
     }
@@ -1335,7 +1655,7 @@ public class BagEditClaimService {
             }
         } catch (ExecutionException e) {
             claim.unconfirmed = true;
-            log(e.getCause(), plugin.i18n("log_bag_claim_failed"), claim.ownerUuid, claim.page);
+            log(e.getCause(), "log_bag_claim_failed", claim.ownerUuid, claim.page);
             trouble(claim);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -1400,7 +1720,7 @@ public class BagEditClaimService {
         if (held.remove(id, claim)) {
             claim.released = true;
             onMainThread(() -> {
-                plugin.getLogger().error(fill(plugin.i18n("log_bag_claim_lost"), claim.ownerUuid, claim.page));
+                plugin.getLogger().error(line("log_bag_claim_lost", claim.ownerUuid, claim.page));
                 // The notice names the lost claim's token: a window of a later session of the page holds another
                 // token and is left alone (gate 2 Codex run 2).
                 lostListener.claimLost(claim.holderUuid, claim.ownerUuid, claim.page, claim.token);
@@ -1459,12 +1779,15 @@ public class BagEditClaimService {
                 continue;
             }
             String attempt = UUID.randomUUID().toString();
+            write.deferred = true;
             Set<String> earlier = new java.util.HashSet<>(write.attempts);
             write.attempts.add(attempt);
-            Future<WriteOutcome> next = submit(() -> fencedWrite(claim, write.ownerUuid, write.page, write.items,
-                    write.contents, write.base, attempt, earlier));
+            AtomicReference<Kept> targetRef = new AtomicReference<>(write);
+            FutureTask<WriteOutcome> next = newWriteTask(targetRef, () -> fencedWrite(claim, write.ownerUuid,
+                    write.page, write.items, write.contents, write.base, attempt, earlier));
             write.inFlight = next;
             started.put(write, next);
+            submitPreparedWrite(write, next);
         }
         // Every receipt read is started before any is waited for, then each waits only for what is left.
         for (Kept write : abandonedNow) {
@@ -1481,6 +1804,8 @@ public class BagEditClaimService {
                 entry.getValue().get(Math.max(0L, until - System.nanoTime()), TimeUnit.NANOSECONDS);
             } catch (TimeoutException e) {
                 write.uncertain = true;
+                write.awaitingRetry = true;
+                write.deferred = true;
                 continue;
             } catch (ExecutionException e) {
                 // Settled below.
@@ -1504,14 +1829,10 @@ public class BagEditClaimService {
         try {
             switch (done.get()) {
                 case LANDED:
-                    logLanded(write);
-                    finishKept(write);
+                    settleLanded(write);
                     return true;
                 case REFUSED:
-                    // Definitive: the claim was this session's and the stored page is not what the window read.
-                    plugin.getLogger().error(plugin.i18n("log_bag_update_failed"));
-                    giveBackPutIns(write);
-                    finishKept(write);
+                    settleRefunded(write, true);
                     return true;
                 default:
                     // LOST: nothing written by this attempt; an earlier one may have landed -- settled as abandoned.
@@ -1525,6 +1846,14 @@ public class BagEditClaimService {
         } catch (ExecutionException e) {
             // It may have committed before the error reached this server (R2-1): decided by the record row later.
             write.uncertain = true;
+            write.awaitingRetry = true;
+            write.deferred = true;
+            logPendingOnce(write, e.getCause());
+            return false;
+        } catch (CancellationException e) {
+            write.uncertain = true;
+            write.awaitingRetry = true;
+            write.deferred = true;
             return false;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -1546,13 +1875,34 @@ public class BagEditClaimService {
                 return;
             }
             if (landed) {
-                logLanded(write);
-                finishKept(write);
+                settleLanded(write);
                 return;
             }
         }
+        settleRefunded(write, false);
+    }
+
+    private void settleLanded(Kept write) {
+        if (!claimSettled(write)) {
+            return;
+        }
+        write.landed = true;
+        if (write.deferred || write.awaitingRetry || write.pendingLogged.get()) {
+            logLanded(write);
+        }
+        finishRemovedKept(write);
+    }
+
+    private void settleRefunded(Kept write, boolean logUpdateFailed) {
+        if (!claimSettled(write)) {
+            return;
+        }
+        if (logUpdateFailed) {
+            // Definitive: the claim was this session's and the stored page is not what the window read.
+            plugin.getLogger().error(bagText.log("log_bag_update_failed"));
+        }
         giveBackPutIns(write);
-        finishKept(write);
+        finishRemovedKept(write);
     }
 
     /** What the session's record row says of {@code write}'s attempts; {@code null} if it cannot be read in time. */
@@ -1569,9 +1919,9 @@ public class BagEditClaimService {
             return landed;
         } catch (ExecutionException e) {
             write.receiptRead = null;
-            log(e.getCause(), plugin.i18n("log_bag_claim_failed"), write.ownerUuid, write.page);
+            log(e.getCause(), "log_bag_claim_failed", write.ownerUuid, write.page);
         } catch (TimeoutException e) {
-            log(e, plugin.i18n("log_bag_claim_failed"), write.ownerUuid, write.page);
+            log(e, "log_bag_claim_failed", write.ownerUuid, write.page);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -1629,9 +1979,9 @@ public class BagEditClaimService {
             }
             return landed;
         } catch (ExecutionException e) {
-            log(e.getCause(), plugin.i18n("log_bag_claim_failed"), write.ownerUuid, write.page);
+            log(e.getCause(), "log_bag_claim_failed", write.ownerUuid, write.page);
         } catch (TimeoutException e) {
-            log(e, plugin.i18n("log_bag_claim_failed"), write.ownerUuid, write.page);
+            log(e, "log_bag_claim_failed", write.ownerUuid, write.page);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -1639,15 +1989,15 @@ public class BagEditClaimService {
     }
 
     private void logLanded(Kept write) {
-        plugin.getLogger().info(plugin.i18n("log_bag_save_landed")
-                .replace("{PAGE}", String.valueOf(write.page))
-                .replace("{OWNER}", nameOf(write.ownerUuid)));
+        plugin.getLogger().info(bagText.log("log_bag_save_landed", nameOf(write.ownerUuid), String.valueOf(write.page)));
     }
 
-    private void finishKept(Kept write) {
-        if (!kept.remove(write.id, write)) {
-            return;
-        }
+    private boolean claimSettled(Kept write) {
+        return kept.remove(write.id, write);
+    }
+
+    private void finishRemovedKept(Kept write) {
+        tellWaitingContainer(write);
         Held claim = held.get(write.id);
         if (claim != null && claim.token.equals(write.token)) {
             if (claim.sessionEnded && held.remove(write.id, claim)) {
@@ -1671,6 +2021,27 @@ public class BagEditClaimService {
         onMainThread(() -> RemoteBagContentGUI.keptWriteSettled(write.ownerUuid, write.page));
     }
 
+    /**
+     * Tells the UI container that was written (if one is waiting) what became of its page: {@code written} with
+     * the page as stored, so the window can condition its next write on it, or not written, which freezes the
+     * window's page. The put-in items of a write that will not land are given back here, by the same code that
+     * gave them back in 6.x.
+     */
+    private void tellWaitingContainer(Kept write) {
+        CompletableFuture<PageWrite> waiting;
+        synchronized (write) {
+            write.settled = true;
+            waiting = write.pageWrite;
+            write.pageWrite = null;
+        }
+        if (waiting == null) {
+            return;
+        }
+        waiting.complete(write.landed
+                ? new PageWrite(true, bagService.storedRead(write.items, write.contents))
+                : new PageWrite(false, null));
+    }
+
     private void giveBackPutIns(Kept write) {
         List<ItemStack> putIn = ItemReturns.putIn(write.base == null ? null : write.base.getItems(), write.items);
         if (putIn.isEmpty()) {
@@ -1691,13 +2062,38 @@ public class BagEditClaimService {
             if (!returner.giveBack(item.holderUuid, item.ownerUuid, item.page, item.items)) {
                 owed.computeIfAbsent(item.holderUuid, player -> new java.util.concurrent.CopyOnWriteArrayList<>())
                         .add(new Owed(item.ownerUuid, item.page, item.items));
-                plugin.getLogger().error(plugin.i18n("log_bag_items_owed")
-                        .replace("{PAGE}", String.valueOf(item.page))
-                        .replace("{OWNER}", nameOf(item.ownerUuid))
-                        .replace("{ITEMS}", ItemReturns.describe(item.items))
-                        .replace("{PLAYER}", nameOf(item.holderUuid)));
+                plugin.getLogger().error(bagText.log("log_bag_items_owed", nameOf(item.holderUuid), nameOf(item.ownerUuid), String.valueOf(item.page), ItemReturns.describe(item.items)));
             }
         }
+    }
+
+    /**
+     * Items the UI framework reported as undelivered when it handed back what a page's container had been given
+     * (main thread): its give-back runs on a later tick than the close, by which time the player may already have
+     * left, and the framework then delivers nothing. These items are owed to that player and given at their next
+     * join, exactly as the put-ins of a refused kept write are; left unhandled they are neither in the page nor
+     * with the player (UltiKits/UltiRemoteBag#54).
+     *
+     * @param holderUuid the player the items belong to
+     * @param ownerUuid  the owner of the bag the items were being put into
+     * @param page       that page number
+     * @param items      what the framework could not deliver
+     */
+    public void oweUndelivered(UUID holderUuid, UUID ownerUuid, int page, List<ItemStack> items) {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        List<ItemStack> copies = new ArrayList<>(items.size());
+        for (ItemStack item : items) {
+            if (item != null) {
+                copies.add(item.clone());
+            }
+        }
+        if (copies.isEmpty()) {
+            return;
+        }
+        returns.add(new Return(holderUuid, ownerUuid, page, copies));
+        onMainThread(this::drainReturns);
     }
 
     /**
@@ -1712,7 +2108,7 @@ public class BagEditClaimService {
             return;
         }
         for (Owed items : due) {
-            ItemReturns.giveBack(player, plugin, items.ownerUuid, items.page, items.items);
+            ItemReturns.giveBack(player, plugin.getLogger(), bagText, items.ownerUuid, items.page, items.items);
         }
     }
 
@@ -1729,13 +2125,14 @@ public class BagEditClaimService {
             }
             pass(Math.min(left, backgroundDeadlineMillis()));
             left = TimeUnit.NANOSECONDS.toMillis(until - System.nanoTime());
-            if (left > 0L && !kept.isEmpty()) {
-                try {
-                    Thread.sleep(Math.min(50L, left));
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
+            if (kept.isEmpty() || left <= 50L) {
+                return;
+            }
+            try {
+                Thread.sleep(50L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
             }
         }
     }
@@ -1747,7 +2144,9 @@ public class BagEditClaimService {
      * nothing back either.
      */
     private void abandonAtDisable(Kept write, Future<Boolean> decision, long recordsUntilNanos) {
-        kept.remove(write.id, write);
+        if (!claimSettled(write)) {
+            return;
+        }
         Future<WriteOutcome> running = write.inFlight;
         List<ItemStack> returned = new ArrayList<>();
         if (running == null || running.isDone()) {
@@ -1755,7 +2154,9 @@ public class BagEditClaimService {
             Boolean landed = decision == null ? Boolean.FALSE
                     : left > 0 ? awaitDecision(write, decision, left) : null;
             if (Boolean.TRUE.equals(landed)) {
+                write.landed = true;
                 logLanded(write);
+                tellWaitingContainer(write);
                 return;
             }
             if (Boolean.FALSE.equals(landed)) {
@@ -1766,12 +2167,10 @@ public class BagEditClaimService {
                 }
             }
         }
-        plugin.getLogger().error(plugin.i18n("log_bag_save_abandoned")
-                .replace("{PAGE}", String.valueOf(write.page))
-                .replace("{OWNER}", nameOf(write.ownerUuid))
-                .replace("{ITEMS}", ItemReturns.describe(ItemReturns.itemsOf(write.items)))
-                .replace("{RETURNED}", ItemReturns.describe(returned))
-                .replace("{PLAYER}", nameOf(write.holderUuid)));
+        plugin.getLogger().error(bagText.log("log_bag_save_abandoned", nameOf(write.holderUuid), nameOf(write.ownerUuid), String.valueOf(write.page), ItemReturns.describe(ItemReturns.itemsOf(write.items)), ItemReturns.describe(returned)));
+        // The module is stopping: the window's answer is that its page was not stored, which is what its
+        // container freezes on. Anything the write does after this point is reported by the log line above.
+        tellWaitingContainer(write);
     }
 
     /** The default {@link ItemReturner}: into the inventory of the player if they are on this server. */
@@ -1780,7 +2179,7 @@ public class BagEditClaimService {
         if (player == null || !player.isOnline()) {
             return false;
         }
-        ItemReturns.giveBack(player, plugin, ownerUuid, page, items);
+        ItemReturns.giveBack(player, plugin.getLogger(), bagText, ownerUuid, page, items);
         return true;
     }
 
@@ -1846,16 +2245,27 @@ public class BagEditClaimService {
         return row;
     }
 
-    private void log(Throwable e, String template, UUID ownerUuid, int page) {
-        plugin.getLogger().warn(e, fill(template, ownerUuid, page));
+    private void log(Throwable e, String messageKey, UUID ownerUuid, int page) {
+        plugin.getLogger().warn(e, line(messageKey, ownerUuid, page));
     }
 
-    /** A catalogue line with the page and the player filled in. */
-    private static String fill(String template, UUID ownerUuid, int page) {
-        return template
-                .replace("{PAGE}", String.valueOf(page))
-                // The player last: it is data, so a brace sequence inside it stays as written.
-                .replace("{PLAYER}", nameOf(ownerUuid));
+    /**
+     * One catalogue line about one page of one player, as a console line. Values are given under the names the
+     * catalogue declares for that message, so the order a caller passes them in cannot silently put a page
+     * number where a player's name belongs. A message whose text names neither gets them appended: a console
+     * line that does not say which page it is about is a line nobody can act on.
+     */
+    private String line(String messageKey, UUID ownerUuid, int page) {
+        List<String> names = com.ultikits.plugins.remotebag.text.BagKeys
+                .placeholders(com.ultikits.plugins.remotebag.text.BagKeys.key(messageKey));
+        if (names.isEmpty()) {
+            return bagText.log(messageKey) + " (bag page " + page + " of " + nameOf(ownerUuid) + ")";
+        }
+        Object[] values = new Object[names.size()];
+        for (int i = 0; i < names.size(); i++) {
+            values[i] = "page".equals(names.get(i)) ? String.valueOf(page) : nameOf(ownerUuid);
+        }
+        return bagText.log(messageKey, values);
     }
 
     /** The player's name when it is known without a lookup, otherwise the UUID (safe off the main thread). */

@@ -1,350 +1,446 @@
 package com.ultikits.plugins.remotebag.commands;
 
-import com.ultikits.plugins.remotebag.MockBukkitSupport;
-import com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper;
-import com.ultikits.plugins.remotebag.config.RemoteBagConfig;
-import com.ultikits.plugins.remotebag.enums.AccessMode;
-import com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI;
-import com.ultikits.plugins.remotebag.service.BagLockService;
-import com.ultikits.plugins.remotebag.service.InMemoryRemoteBagStore;
-import com.ultikits.plugins.remotebag.service.RemoteBagService;
-import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
-import com.ultikits.ultitools.interfaces.impl.logger.PluginLogger;
-
-import mc.obliviate.inventory.InventoryAPI;
+import com.ultikits.plugins.remotebag.UltiRemoteBag;
+import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers;
+import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.FrameworkLive;
+import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Server;
+import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Window;
+import com.ultikits.ultitools.annotations.Autowired;
+import com.ultikits.ultitools.scheduling.Scheduler;
+import com.ultikits.ultitools.testkit.UltiToolsTest;
+import com.ultikits.ultitools.ui.UiService;
 
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
-import org.bukkit.event.HandlerList;
-import org.bukkit.event.inventory.InventoryOpenEvent;
+import org.bukkit.event.inventory.ClickType;
+import org.bukkit.event.inventory.InventoryAction;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.mockbukkit.mockbukkit.MockBukkit;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockbukkit.mockbukkit.ServerMock;
 import org.mockbukkit.mockbukkit.entity.PlayerMock;
 
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import static com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.count;
+import static com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.pageWith;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.lenient;
-import static org.mockito.Mockito.mock;
 
 /**
- * {@code /bag save} against a content page that is still open
- * (<a href="https://github.com/UltiKits/UltiRemoteBag/issues/22">UltiRemoteBag#22</a>).
+ * {@code /bag save} against a content page that is still open (UltiRemoteBag#22), on 7.x
+ * write-on-change semantics.
  *
- * <h2>What makes a vacuous pass impossible here</h2>
- * The service under test is a real {@link RemoteBagService} over a real in-memory
- * {@link InMemoryRemoteBagStore}, not a mock, so nothing here can be satisfied by an interaction
- * that was merely recorded: every assertion reads the row the service actually wrote, and the
- * round-trip case reads it back through {@code loadBagIfNeeded} after the cache has been cleared,
- * so the stored YAML has to deserialize into the same slot.
- * <p>
- * {@link #savingFlushesTheOpenEditPage()} is the control for the store itself: it proves that this
- * harness's {@code /bag save} does write a row. Without it, "no row was written" could not be
- * distinguished from a store that never records anything at all.
- * <p>
- * Since UltiKits/UltiRemoteBag#54 (maintainer decision 2026-10-06 00:04) nothing is written from the
- * cache: with no page open, {@code /bag save} writes nothing, because every change was written when it
- * was made, and a cached copy written now could overwrite a page another server changed since. The
- * cases that asserted a write from the cache assert that instead.
+ * <p>6.x's {@code /bag save} had a page copy to flush; 7.x has none -- every change reached the
+ * database when the gesture made it, so the command's whole job is to report the truth about the
+ * sender's own open page: it waits for that page's one in-flight write, it never writes anything
+ * from a cache (UltiRemoteBag#54), and it answers about the SENDER's bag -- not about another
+ * player's page that happens to be open on this server, and not about the page of somebody else's
+ * bag the sender is looking at as an administrator (the owner-vs-viewer distinction of PR #34's
+ * P2). Cases 8/9/10 of the 6.x file (empty cache, cached-page control, no-page-open-never-writes-
+ * the-cache) are pinned in {@link BagCommandTest} and are not repeated here.
+ *
+ * <p>Every assertion reads the row the store holds or the exact bytes of the stored page; messages
+ * are read from the player's real inbox through the identity {@link com.ultikits.plugins.remotebag.text.BagText}
+ * channel of the harness, which answers with the 6.x message names the assertions have always used.
  */
-@DisplayName("/bag save with a content page still open (UltiRemoteBag#22)")
+@DisplayName("/bag save with a content page still open, on 7.x write-on-change (UltiRemoteBag#22)")
+@UltiToolsTest(UltiRemoteBag.class)
 class BagSaveOpenPageTest {
 
     private static final int PAGE = 1;
     private static final int CONTENT_SLOT = 0;
 
-    private ServerMock server;
-    private PlayerMock player;
-    private InventoryAPI inventoryApi;
+    private static final AtomicInteger NAME_SEQ = new AtomicInteger();
 
-    private BagCommand command;
-    private RemoteBagService bagService;
-    private BagLockService lockService;
-    private RemoteBagConfig config;
-    private InMemoryRemoteBagStore store;
-    private UltiToolsPlugin mockPlugin;
+    @Autowired
+    private UiService ui;
+    @Autowired
+    private Scheduler scheduler;
+
+    @TempDir
+    Path dir;
+
+    private SharedDatabaseServers servers;
+    private Server serverA;
+    private Server serverB;
+    private PlayerMock owner;
+    private PlayerMock admin;
 
     @BeforeEach
-    void setUp() throws Exception {
-        server = MockBukkitSupport.bootstrapLiveServer();
-        UltiRemoteBagTestHelper.setUp();
-
-        inventoryApi = new InventoryAPI(MockBukkit.createMockPlugin("ObliviateHost"));
-        inventoryApi.init();
-
-        store = new InMemoryRemoteBagStore();
-        config = UltiRemoteBagTestHelper.createDefaultConfig();
-
-        mockPlugin = mock(UltiToolsPlugin.class);
-        lenient().when(mockPlugin.i18n(anyString())).thenAnswer(inv -> inv.getArgument(0));
-        lenient().when(mockPlugin.getLogger()).thenReturn(mock(PluginLogger.class));
-
-        bagService = new RemoteBagService(mockPlugin, config);
-        UltiRemoteBagTestHelper.setField(bagService, "dataOperator", store);
-
-        // A REAL lock service, not a mock. The page's save path now asks it for the live access mode
-        // before writing, and with no lock held it answers EDIT -- the ordinary benign case, which
-        // must keep saving. A mock would answer null there and make every case below refuse, so the
-        // real service is what keeps these cases about /bag save rather than about the stub.
-        lockService = new BagLockService();
-        UltiRemoteBagTestHelper.setField(lockService, "plugin", mockPlugin);
-        // Tolerant: the config field arrives with UltiKits/UltiRemoteBag#19's fix. See
-        // UltiRemoteBagTestHelper#setFieldIfPresent.
-        UltiRemoteBagTestHelper.setFieldIfPresent(lockService, "config", config);
-        command = new BagCommand(mockPlugin, bagService, lockService, config);
-
-        player = server.addPlayer("Owner");
+    void setUp(ServerMock server) throws Exception {
+        servers = SharedDatabaseServers.start(new FrameworkLive(server, ui, scheduler), dir);
+        serverA = servers.newServer("A");
+        serverB = servers.newServer("B");
+        serverA.healthyCallsGetAGenerousDeadline();
+        serverB.healthyCallsGetAGenerousDeadline();
+        owner = servers.live().addPlayer("Owner" + NAME_SEQ.incrementAndGet());
+        admin = servers.live().addPlayer("Admin" + NAME_SEQ.incrementAndGet());
     }
 
     @AfterEach
     void tearDown() throws Exception {
-        HandlerList.unregisterAll(inventoryApi.getListener());
-        UltiRemoteBagTestHelper.tearDown();
-        MockBukkitSupport.safeUnmock();
+        servers.kickAllPlayers();
+        try {
+            assertThat(serverA.stopClaimService()).as("server A pools ended").isTrue();
+            assertThat(serverB.stopClaimService()).as("server B pools ended").isTrue();
+        } finally {
+            servers.stop();
+        }
     }
 
     @Test
-    @DisplayName("An item placed into the open page is stored by /bag save, without closing the page")
-    void savingFlushesTheOpenEditPage() {
-        RemoteBagContentGUI page = openEditPage();
-        page.getInventory().setItem(CONTENT_SLOT, new ItemStack(Material.DIAMOND));
-        assertThat(store.storedContents(player.getUniqueId().toString(), PAGE))
-                .as("precondition: nothing is stored for this page yet")
-                .isNull();
+    @DisplayName("An item placed into the open page is already stored when /bag save is asked, and the page stays open")
+    void theOpenPagesItemIsStoredByTheGestureNotByTheCommand() {
+        servers.seedPage(owner.getUniqueId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: the owner edits").isTrue();
+        putIn(editing, CONTENT_SLOT, Material.DIAMOND);
 
-        command.saveBag(player);
+        serverA.command().saveBag(owner);
 
-        assertThat(store.storedContents(player.getUniqueId().toString(), PAGE))
-                .as("the just-placed diamond reached the stored row")
-                .contains("minecraft:diamond");
-        assertThat(page.isClosed())
-                .as("the page must not have been closed to achieve this")
-                .isFalse();
+        assertThat(servers.storedPage(owner.getUniqueId(), PAGE)[CONTENT_SLOT])
+                .as("the diamond reached the stored row (by its own write, before the command ran)")
+                .isEqualTo(new ItemStack(Material.DIAMOND));
+        assertThat(editing.isClosed()).as("the page was not closed to achieve this").isFalse();
+        assertThat(messages(owner)).as("a clean edit page is answered as saved")
+                .contains("bag_saved_manually");
+        editing.close();
     }
 
     @Test
-    @DisplayName("A flushing /bag save persists each page once, not twice")
-    void aFlushingSaveDoesNotPersistEveryPageTwice() {
-        // flushOpenEditPage -> saveCurrentContents already ends in saveBag(ownerUuid), and the command
-        // then called saveBag(player) again. For a sender whose own page was flushed those are the same
-        // UUID, so every cached page was re-queried, re-serialized and re-updated a second time and
-        // last_updated was written twice. Invisible in the stored contents -- the second write stores
-        // the same bytes -- so the store counts its updates.
-        // An existing row, so the write takes the update branch rather than the insert branch; stored
-        // before the page opens, which is when the page reads what its save is conditioned on.
-        store.seed(player.getUniqueId().toString(), PAGE, "");
-        RemoteBagContentGUI page = openEditPage();
-        page.getInventory().setItem(CONTENT_SLOT, new ItemStack(Material.DIAMOND));
-        int updatesBefore = store.updateCount();
+    @DisplayName("/bag save on a settled page writes the row again no more than zero times")
+    void saveOnASettledPageWritesNothingAgain() {
+        servers.seedPage(owner.getUniqueId(), PAGE, pageWith(9, new ItemStack(Material.EMERALD)));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        putIn(editing, CONTENT_SLOT, Material.DIAMOND);
+        long writtenByGesture = servers.storedRow(owner.getUniqueId(), PAGE).getLastUpdated();
 
-        command.saveBag(player);
+        serverA.command().saveBag(owner);
 
-        assertThat(store.updateCount() - updatesBefore)
-                .as("one /bag save must update the page's row once")
-                .isEqualTo(1);
-        assertThat(store.storedContents(player.getUniqueId().toString(), PAGE))
-                .as("control: the one update it did perform is the flush, so the item really landed")
-                .contains("minecraft:diamond");
+        assertThat(servers.storedRow(owner.getUniqueId(), PAGE).getLastUpdated())
+                .as("the 6.x second save-path update is gone: the command performs no write of its own")
+                .isEqualTo(writtenByGesture);
+        editing.close();
     }
 
     @Test
-    @DisplayName("The stored page deserializes back into the same slot after the cache is dropped")
-    void theFlushedPageSurvivesACacheDrop() {
-        RemoteBagContentGUI page = openEditPage();
-        page.getInventory().setItem(CONTENT_SLOT, new ItemStack(Material.DIAMOND));
+    @DisplayName("The stored page deserializes back into the same slot from the row itself")
+    void theStoredPageSurvivesAnIndependentReadBack() {
+        servers.seedPage(owner.getUniqueId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        putIn(editing, CONTENT_SLOT, Material.DIAMOND);
+        editing.close();
 
-        command.saveBag(player);
-        bagService.clearCache(player.getUniqueId());
-        bagService.loadBagIfNeeded(player.getUniqueId());
-
-        ItemStack[] reloaded = bagService.getBagPage(player.getUniqueId(), PAGE);
-        assertThat(reloaded).as("the page was re-read from the store").isNotNull();
-        assertThat(reloaded[CONTENT_SLOT])
+        // The harness's storedPage reads and deserializes the row itself, not a service cache.
+        assertThat(servers.storedPage(owner.getUniqueId(), PAGE)[CONTENT_SLOT])
                 .as("the diamond came back out of storage in the same slot")
                 .isEqualTo(new ItemStack(Material.DIAMOND));
     }
 
     @Test
     @DisplayName("A read-only page open on the same player is not written back by /bag save")
-    void savingDoesNotFlushAReadOnlyPage() {
-        RemoteBagContentGUI page = openPage(AccessMode.READ_ONLY);
-        // Whatever ends up in a read-only page's live inventory is somebody else's bag being
-        // looked at, so /bag save must not copy it into this sender's own pages.
-        page.getInventory().setItem(CONTENT_SLOT, new ItemStack(Material.DIAMOND));
+    void savingDoesNotFlushAReadOnlyPage() throws Exception {
+        servers.seedPage(owner.getUniqueId(), PAGE, pageWith(9, new ItemStack(Material.EMERALD)));
+        // Page 1 is being edited on server B: on A the same player opens it read-only.
+        Window bEditing = serverB.openAsOwner(owner, PAGE);
+        assertThat(bEditing.isEdit()).as("precondition: B edits").isTrue();
+        Window readOnlyOnA = serverA.openAsOwner(owner, PAGE);
+        assertThat(readOnlyOnA.isReadOnly()).as("precondition: read-only on A").isTrue();
+        String storedBefore = servers.storedRow(owner.getUniqueId(), PAGE).getContents();
+        long updatedBefore = servers.storedRow(owner.getUniqueId(), PAGE).getLastUpdated();
 
-        command.saveBag(player);
+        serverA.command().saveBag(owner);
 
-        assertThat(store.storedContents(player.getUniqueId().toString(), PAGE))
-                .as("a read-only page's contents must not be persisted")
-                .isNull();
+        assertThat(servers.storedRow(owner.getUniqueId(), PAGE).getContents())
+                .as("a read-only page's contents must not be persisted").isEqualTo(storedBefore);
+        assertThat(servers.storedRow(owner.getUniqueId(), PAGE).getLastUpdated())
+                .as("and no write touched the row at all").isEqualTo(updatedBefore);
+        readOnlyOnA.close();
+        bEditing.close();
     }
 
     @Test
     @DisplayName("Another player's open page is untouched when this player runs /bag save")
-    void savingDoesNotFlushAnotherPlayersOpenPage() {
-        PlayerMock other = server.addPlayer("Other");
-        RemoteBagContentGUI otherPage = new RemoteBagContentGUI(other, mockPlugin,
-                other.getUniqueId(), PAGE, bagService, lockService, config, AccessMode.EDIT);
-        otherPage.open();
-        Bukkit.getPluginManager().callEvent(new InventoryOpenEvent(other.getOpenInventory()));
-        otherPage.getInventory().setItem(CONTENT_SLOT, new ItemStack(Material.DIAMOND));
+    void savingDoesNotFlushAnotherPlayersOpenPage() throws Exception {
+        servers.seedPage(admin.getUniqueId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        // The ADMIN has their own page open in edit on this server; the OWNER runs /bag save.
+        Window adminsPage = serverA.openAsOwner(admin, PAGE);
+        putIn(adminsPage, CONTENT_SLOT, Material.DIAMOND);
+        String storedBefore = servers.storedRow(admin.getUniqueId(), PAGE).getContents();
 
-        command.saveBag(player);
+        serverA.command().saveBag(owner);
 
-        assertThat(store.storedContents(other.getUniqueId().toString(), PAGE))
+        assertThat(servers.storedRow(admin.getUniqueId(), PAGE).getContents())
                 .as("running /bag save as one player must not write another player's open page")
-                .isNull();
+                .isEqualTo(storedBefore);
+        adminsPage.close();
     }
 
     @Test
-    @DisplayName("Another player's bag, opened by this sender as an admin, is not written by /bag save")
-    void savingDoesNotFlushAnotherPlayersBagOpenedByThisViewer() {
+    @DisplayName("Another player's bag, opened by this sender as an admin, is not reported or written by /bag save")
+    void savingDoesNotFlushAnotherPlayersBagOpenedByThisViewer() throws Exception {
         // The /bag see path constructs the page with the ADMIN as its viewer and the TARGET as its
-        // owner (BagCommand#openAdminBagPage), and BagLockService#adminOpen hands back EDIT mode when
-        // the target holds no lock. Comparing the sender against the page's viewer is therefore
-        // tautologically true here, and comparing it against the page's OWNER is what the command's
-        // "save my bag" semantics actually require. Raised as a P2 on pull request #34.
-        PlayerMock target = server.addPlayer("Target");
-        RemoteBagContentGUI targetsPage = new RemoteBagContentGUI(player, mockPlugin,
-                target.getUniqueId(), PAGE, bagService, lockService, config, AccessMode.EDIT);
-        targetsPage.open();
-        Bukkit.getPluginManager().callEvent(new InventoryOpenEvent(player.getOpenInventory()));
-        targetsPage.getInventory().setItem(CONTENT_SLOT, new ItemStack(Material.DIAMOND));
+        // owner; comparing the sender against the page's viewer is tautologically true, and comparing
+        // it against the page's OWNER is what the "save my bag" semantics require (PR #34 P2).
+        servers.seedPage(admin.getUniqueId(), PAGE, pageWith(9, new ItemStack(Material.EMERALD)));
+        servers.seedPage(owner.getUniqueId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
 
-        // Control: the sender does have a stored, cached page of their own, so a flush that wrongly
-        // treated this page as the sender's would be visible as a write over it, not as silence.
-        ItemStack[] own = new ItemStack[45];
-        own[CONTENT_SLOT] = new ItemStack(Material.EMERALD);
-        storeAndCache(own);
+        Window targetsPage = serverA.openAsAdmin(admin, owner.getUniqueId(), PAGE);
+        assertThat(targetsPage.isEdit()).as("precondition: the admin holds the target's page").isTrue();
+        long targetRowBefore = servers.storedRow(owner.getUniqueId(), PAGE).getLastUpdated();
 
-        command.saveBag(player);
+        serverA.command().saveBag(admin);
 
-        assertThat(store.storedContents(target.getUniqueId().toString(), PAGE))
+        assertThat(servers.storedRow(owner.getUniqueId(), PAGE).getLastUpdated())
                 .as("/bag save must not write the bag of the player whose page the sender is viewing")
-                .isNull();
-        assertThat(store.storedContents(player.getUniqueId().toString(), PAGE))
+                .isEqualTo(targetRowBefore);
+        assertThat(messages(admin)).as("and the answer is about the sender's own bag, which holds nothing")
+                .contains("msg_nothing_to_save");
+        assertThat(servers.storedRow(admin.getUniqueId(), PAGE).getContents())
                 .as("control: the sender's own stored page is untouched by the same command")
-                .contains("minecraft:emerald")
                 .doesNotContain("minecraft:diamond");
+        targetsPage.close();
     }
 
     @Test
     @DisplayName("An admin's open view of the sender's own bag is not flushed by the sender's /bag save")
-    void savingDoesNotFlushSomebodyElsesViewOfTheSendersBag() {
-        // This is what the sender-keyed lookup is for, as distinct from the owner comparison. Here the
-        // page's OWNER is the sender, so the owner check passes; only the fact that the page is not the
-        // SENDER's open page keeps it out. An implementation that scanned for "any open content page of
-        // this bag" would let one player's /bag save persist another player's half-finished edits at an
-        // arbitrary moment.
-        PlayerMock admin = server.addPlayer("Admin");
-        RemoteBagContentGUI adminsViewOfOurBag = new RemoteBagContentGUI(admin, mockPlugin,
-                player.getUniqueId(), PAGE, bagService, lockService, config, AccessMode.EDIT);
-        adminsViewOfOurBag.open();
-        Bukkit.getPluginManager().callEvent(new InventoryOpenEvent(admin.getOpenInventory()));
-        adminsViewOfOurBag.getInventory().setItem(CONTENT_SLOT, new ItemStack(Material.DIAMOND));
+    void savingDoesNotFlushSomebodyElsesViewOfTheSendersBag() throws Exception {
+        // The page's OWNER is the sender here, so an owner-only check would pass; only the fact that
+        // the page is not the SENDER's open page keeps it out. An implementation that scanned for
+        // "any open content page of this bag" would persist one player's page at another player's
+        // command, at an arbitrary moment.
+        servers.seedPage(owner.getUniqueId(), PAGE, pageWith(9, new ItemStack(Material.EMERALD)));
+        Window adminsViewOfOurBag = serverA.openAsAdmin(admin, owner.getUniqueId(), PAGE);
+        assertThat(adminsViewOfOurBag.isEdit()).as("precondition: admin holds the sender's page").isTrue();
+        String storedBefore = servers.storedRow(owner.getUniqueId(), PAGE).getContents();
+        long updatedBefore = servers.storedRow(owner.getUniqueId(), PAGE).getLastUpdated();
 
-        // The sender has no page open and a stored, cached page of their own.
-        ItemStack[] own = new ItemStack[45];
-        own[CONTENT_SLOT] = new ItemStack(Material.EMERALD);
-        storeAndCache(own);
+        serverA.command().saveBag(owner);
 
-        command.saveBag(player);
-
-        String stored = store.storedContents(player.getUniqueId().toString(), PAGE);
-        assertThat(stored)
+        assertThat(servers.storedRow(owner.getUniqueId(), PAGE).getContents())
                 .as("the sender's own stored page is what is stored")
-                .contains("minecraft:emerald");
-        assertThat(stored)
-                .as("the admin's in-progress view of this bag must not have been persisted by the sender")
-                .doesNotContain("minecraft:diamond");
+                .isEqualTo(storedBefore);
+        assertThat(servers.storedRow(owner.getUniqueId(), PAGE).getLastUpdated())
+                .as("no write was performed from the admin's open view")
+                .isEqualTo(updatedBefore);
+        adminsViewOfOurBag.close();
     }
 
     @Test
-    @DisplayName("With nothing cached at all, /bag save says so instead of confirming a save")
-    void savingWithAnEmptyCacheReportsThatNothingWasSaved() {
-        // The real service, not a stub: saveBag returns false for a player with no cached pages -- a
-        // fresh login that has not opened a page -- and the command printed bag_saved_manually anyway,
-        // which is what made the ultiremotebag.bag.save row's "or run this from a fresh login"
-        // precondition assert against correct code. A mocked service cannot pin this: the behaviour
-        // under test is the service's own answer.
-        assertThat(store.rows()).as("precondition: the store is empty").isEmpty();
+    @DisplayName("P2-1/P2-2: /bag save immediately after placing an item with 1000ms poll interval does not block main thread and reports saved")
+    void immediateBagSaveWhileWriteIsInFlightDoesNotBlockAndReportsSaved() throws Exception {
+        serverA.useProductionRenewalTick();
+        servers.seedPage(owner.getUniqueId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        owner.getInventory().addItem(new ItemStack(Material.DIAMOND));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: the owner edits").isTrue();
+        messages(owner);
 
-        command.saveBag(player);
+        long t0 = System.nanoTime();
+        placeWithoutTickWait(editing, CONTENT_SLOT, Material.DIAMOND);
+        serverA.command().saveBag(owner);
+        long mainThreadMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
 
-        String messages = messagesSentTo(player);
-        assertThat(messages)
-                .as("the command must not claim a save it did not perform")
-                .contains("msg_nothing_to_save")
-                .doesNotContain("bag_saved_manually");
-        assertThat(store.rows())
-                .as("and it really wrote nothing, so the message is not merely pessimistic")
-                .isEmpty();
+        assertThat(mainThreadMillis).as("/bag save must never block main thread for 2s").isLessThan(500L);
+
+        assertThat(pumpUntilWithin(800L, () -> editing.gui.isWriteSettled()
+                && count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND) == 1
+                && !serverA.claimService.hasKeptWrite(owner.getUniqueId(), PAGE)))
+                .as("write settles by completion callback before the 1000ms renewal poll").isTrue();
+        servers.live().getScheduler().performTicks(2L);
+        serverA.runMainThread();
+
+        List<String> said = messages(owner);
+        assertThat(said).as("reports saved once write settles").contains("bag_saved_manually");
+        assertThat(said).as("must not falsely report pending when DB succeeded").doesNotContain("msg_save_pending");
+        assertThat(count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND)).isEqualTo(1);
+        assertThat(count(owner.getInventory(), Material.DIAMOND)).isZero();
+        assertThat(servers.total(Material.DIAMOND, owner.getUniqueId(), owner))
+                .as("diamond conserved (1 -> 1)").isEqualTo(1);
+        editing.close();
     }
 
     @Test
-    @DisplayName("Control: with a page cached, the same command does confirm the save")
-    void savingWithACachedPageConfirmsTheSave() {
-        // Without this, the case above could pass because the command never reports success at all.
-        ItemStack[] cached = new ItemStack[45];
-        cached[CONTENT_SLOT] = new ItemStack(Material.DIAMOND);
-        storeAndCache(cached);
+    @DisplayName("P2-1/P2-2: toolbar Save immediately after placing an item with 1000ms poll interval does not block main thread and reports saved")
+    void immediateToolbarSaveWhileWriteIsInFlightDoesNotBlockAndReportsSaved() throws Exception {
+        serverA.useProductionRenewalTick();
+        servers.seedPage(owner.getUniqueId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        owner.getInventory().addItem(new ItemStack(Material.DIAMOND));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: the owner edits").isTrue();
+        messages(owner);
 
-        command.saveBag(player);
+        long t0 = System.nanoTime();
+        placeWithoutTickWait(editing, CONTENT_SLOT, Material.DIAMOND);
+        clickWithoutTickWait(editing, SharedDatabaseServers.TOOLBAR_SAVE_SLOT);
+        servers.live().getScheduler().performTicks(2L);
+        long mainThreadMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
 
-        assertThat(messagesSentTo(player))
-                .as("control: with the sender's pages held (and stored), the save is confirmed")
-                .contains("bag_saved_manually");
+        assertThat(mainThreadMillis).as("toolbar Save must never block main thread for 2s").isLessThan(500L);
+
+        assertThat(pumpUntilWithin(800L, () -> editing.gui.isWriteSettled()
+                && count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND) == 1))
+                .as("write settles by completion callback before the 1000ms renewal poll").isTrue();
+        servers.live().getScheduler().performTicks(2L);
+        serverA.runMainThread();
+
+        List<String> said = messages(owner);
+        assertThat(said).as("toolbar Save reports saved once write settles").contains("msg_bag_saved");
+        assertThat(said).as("must not report read-only or pending").doesNotContain("message.saving_read_only", "msg_save_pending");
+        assertThat(count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND)).isEqualTo(1);
+        assertThat(servers.total(Material.DIAMOND, owner.getUniqueId(), owner))
+                .as("diamond conserved (1 -> 1)").isEqualTo(1);
+        editing.close();
     }
 
     @Test
-    @DisplayName("With no page open, /bag save writes nothing from the cache: a cached copy is never written over the stored page (UltiRemoteBag#54)")
-    void savingWithNoPageOpenWritesNothingFromTheCache() {
-        // The stored page is empty; this server's cache holds an older copy with a diamond in it (the
-        // page was emptied on another server since this one read it).
-        store.seed(player.getUniqueId().toString(), PAGE, "");
-        ItemStack[] stale = new ItemStack[45];
-        stale[CONTENT_SLOT] = new ItemStack(Material.DIAMOND);
-        UltiRemoteBagTestHelper.cachePage(bagService, player.getUniqueId(), PAGE, stale);
-        int updatesBefore = store.updateCount();
+    @DisplayName("P2-1/P2-2: closing immediately after placing an item with 1000ms poll interval does not block main thread, settles and conserves")
+    void immediateCloseAfterPlacingItemDoesNotBlockAndSettlesWithinPollInterval() throws Exception {
+        serverA.useProductionRenewalTick();
+        servers.seedPage(owner.getUniqueId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        owner.getInventory().addItem(new ItemStack(Material.DIAMOND));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: the owner edits").isTrue();
+        messages(owner);
 
-        command.saveBag(player);
+        long t0 = System.nanoTime();
+        placeWithoutTickWait(editing, CONTENT_SLOT, Material.DIAMOND);
+        owner.closeInventory();
+        servers.live().getScheduler().performTicks(2L);
+        long mainThreadMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
 
-        assertThat(store.storedContents(player.getUniqueId().toString(), PAGE))
-                .as("the cached copy is not written over the stored page")
-                .doesNotContain("minecraft:diamond");
-        assertThat(store.updateCount()).as("nothing was written").isEqualTo(updatesBefore);
+        assertThat(mainThreadMillis).as("close must never block main thread for 2s").isLessThan(500L);
+
+        assertThat(pumpUntilWithin(800L, () -> {
+            com.ultikits.plugins.remotebag.entity.RemoteBagEditClaim claim =
+                    servers.claimRow(owner.getUniqueId(), PAGE);
+            boolean released = claim == null || claim.getHolderToken() == null || claim.getHolderToken().isEmpty();
+            return count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND) == 1
+                    && !serverA.claimService.hasKeptWrite(owner.getUniqueId(), PAGE)
+                    && released;
+        })).as("close-time write and claim release settle before the 1000ms renewal poll").isTrue();
+        servers.live().getScheduler().performTicks(2L);
+        serverA.runMainThread();
+
+        List<String> said = messages(owner);
+        assertThat(said).as("healthy close must not falsely report pending or failed")
+                .doesNotContain("msg_save_pending", "msg_save_failed");
+        assertThat(count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND)).isEqualTo(1);
+        assertThat(count(owner.getInventory(), Material.DIAMOND)).isZero();
+        assertThat(servers.total(Material.DIAMOND, owner.getUniqueId(), owner))
+                .as("diamond conserved (1 -> 1)").isEqualTo(1);
     }
 
-    /** Stores a page for the sender and puts it in the read cache, as a read of it would. */
-    private void storeAndCache(ItemStack[] items) {
-        bagService.savePage(player.getUniqueId(), PAGE, items, bagService.readPage(player.getUniqueId(), PAGE));
-        UltiRemoteBagTestHelper.cachePage(bagService, player.getUniqueId(), PAGE, items);
-    }
+    @Test
+    @DisplayName("P2-1 control: hung database still never blocks main thread on /bag save or close, then settles when DB recovers")
+    void hungDatabaseNeverBlocksMainThreadOnBagSaveOrClose() throws Exception {
+        serverA.useProductionRenewalTick();
+        servers.seedPage(owner.getUniqueId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        com.ultikits.plugins.remotebag.testsupport.StorageFaults bagsA =
+                com.ultikits.plugins.remotebag.testsupport.StorageFaults.install(serverA.bagService, "dataOperator")
+                        .whileHangArmed(serverA::hangArmed);
+        try {
+            owner.getInventory().addItem(new ItemStack(Material.DIAMOND));
+            Window editing = serverA.openAsOwner(owner, PAGE);
+            messages(owner);
 
-    /** Every chat line sent to this player since the last read, joined; i18n echoes its key. */
-    private String messagesSentTo(PlayerMock target) {
-        StringBuilder all = new StringBuilder();
-        String next;
-        while ((next = target.nextMessage()) != null) {
-            all.append(next).append('\n');
+            bagsA.set(com.ultikits.plugins.remotebag.testsupport.StorageFaults.Mode.HANG);
+            long t0 = System.nanoTime();
+            placeWithoutTickWait(editing, CONTENT_SLOT, Material.DIAMOND);
+            serverA.command().saveBag(owner);
+            long saveMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+            assertThat(saveMillis).as("/bag save under hung DB does not freeze main thread").isLessThan(500L);
+
+            servers.live().getScheduler().performTicks(45L);
+            serverA.runMainThread();
+            assertThat(messages(owner)).as("once 2s elapsed with DB still hung, /bag save truthfully reports pending")
+                    .contains("msg_save_pending").doesNotContain("bag_saved_manually");
+
+            long tClose = System.nanoTime();
+            owner.closeInventory();
+            servers.live().getScheduler().performTicks(2L);
+            long closeMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - tClose);
+            assertThat(closeMillis).as("close under hung DB does not freeze main thread").isLessThan(500L);
+
+            bagsA.heal();
+            servers.awaitStorageCallsSettled();
+            assertThat(serverA.awaitUntil("hung write settles after DB heals",
+                    () -> !serverA.claimService.hasKeptWrite(owner.getUniqueId(), PAGE)
+                            && count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND) == 1))
+                    .isTrue();
+            assertThat(servers.total(Material.DIAMOND, owner.getUniqueId(), owner))
+                    .as("diamond conserved (1 -> 1)").isEqualTo(1);
+        } finally {
+            bagsA.heal();
         }
-        return all.toString();
     }
 
-    private RemoteBagContentGUI openEditPage() {
-        return openPage(AccessMode.EDIT);
+    // ==================== Harness helpers ====================
+
+    private void placeWithoutTickWait(Window window, int slot, Material material) {
+        window.viewer.getInventory().removeItem(new ItemStack(material));
+        window.viewer.setItemOnCursor(new ItemStack(material));
+        clickWithoutTickWait(window, slot, InventoryAction.PLACE_ALL);
     }
 
-    private RemoteBagContentGUI openPage(AccessMode mode) {
-        RemoteBagContentGUI page = new RemoteBagContentGUI(player, mockPlugin,
-                player.getUniqueId(), PAGE, bagService, lockService, config, mode);
-        page.open();
-        Bukkit.getPluginManager().callEvent(new InventoryOpenEvent(player.getOpenInventory()));
-        return page;
+    private void clickWithoutTickWait(Window window, int rawSlot) {
+        clickWithoutTickWait(window, rawSlot, InventoryAction.PICKUP_ALL);
+    }
+
+    private void clickWithoutTickWait(Window window, int rawSlot, InventoryAction action) {
+        InventoryView view = window.viewer.getOpenInventory();
+        InventoryType.SlotType slotType = rawSlot < view.getTopInventory().getSize()
+                ? InventoryType.SlotType.CONTAINER
+                : InventoryType.SlotType.QUICKBAR;
+        InventoryClickEvent event = new InventoryClickEvent(view, slotType, rawSlot, ClickType.LEFT, action);
+        Bukkit.getPluginManager().callEvent(event);
+    }
+
+    private boolean pumpUntilWithin(long maxMillis, java.util.function.BooleanSupplier condition)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxMillis);
+        while (System.nanoTime() < deadline) {
+            servers.live().getScheduler().performTicks(1L);
+            serverA.runMainThread();
+            if (condition.getAsBoolean()) {
+                return true;
+            }
+            Thread.sleep(5L);
+        }
+        return condition.getAsBoolean();
+    }
+
+    /** Moves one emerald/diamond from the viewer's inventory into a content slot and awaits its write. */
+    private void putIn(Window window, int slot, Material material) {
+        // The physical pick-up modelled (MockBukkit's setItemOnCursor does not remove from the
+        // inventory), then the place, then the wait for that gesture's write to settle.
+        window.viewer.getInventory().removeItem(new ItemStack(material));
+        window.viewer.setItemOnCursor(new ItemStack(material));
+        window.place(slot);
+        assertThat(serverA.awaitUntil("the placed " + material + " is stored",
+                () -> count(servers.storedPage(window.ownerUuid, window.page), material) == 1
+                        && window.gui.isWriteSettled()))
+                .as("the gesture wrote the page").isTrue();
+        serverA.runMainThread();
+    }
+
+    /** Every message the player has been sent and not yet read, without colour codes. */
+    private static List<String> messages(PlayerMock player) {
+        List<String> all = new ArrayList<>();
+        String next;
+        while ((next = player.nextMessage()) != null) {
+            all.add(org.bukkit.ChatColor.stripColor(next));
+        }
+        return all;
     }
 }

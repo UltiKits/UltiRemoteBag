@@ -5,6 +5,37 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 本文件记录本项目的所有重要更改，格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 
+## [Unreleased] — 7.1.0 migration
+
+### Added
+
+- **6.x data reads back unchanged on real Paper**（真 Paper 夹具读回门禁）: pages stored by the published
+  UltiRemoteBag 2.1.0 on Paper 1.21.11 (byte-exact `contents` fixtures under `src/test/resources/legacy/`) are
+  read back slot-for-slot by 7.x — item type/count, coloured custom name, differently styled lore lines,
+  enchantment id/level, damage, the explicit `max_stack_size` and `enchantment_glint_override` components and
+  PDC keys/values — with slots 44/45/53 covered and the stored bytes untouched by reading, then written through
+  the real conditional save and re-read. Damaged pages (broken YAML, unreadable value, negative and
+  out-of-range slot index — one mutation each of the pristine sample) classify as `UNREADABLE`/`DAMAGED_SLOTS`
+  and keep their bytes. The SQLite table and slot encoding are the 6.x ones; upgrading reads old pages as they
+  are. `RemoteBagLegacyProbe` + `LegacyBag6xReadbackIT` (real Paper, `mvn verify` with
+  the EULA accepted); MySQL read-back exercises the same 6.x fixtures and probe against a locally isolated
+  MySQL 8.0 instance outside CI (CI runs no MySQL service, so SQLite runs in CI and the MySQL leg is
+  recorded separately as release verification evidence).
+  (Hand-written note: a pre-existing row with a NULL primary key cannot be saved by the module --
+  every real 6.x row carries the id its ORM generated, and the fixture loader writes one too.)
+
+### Changed
+
+- **Pages write as they change; the manual-save switch is gone** (UltiKits/UltiRemoteBag#37). On 7.x every
+  item move inside a content page is stored at once under the page's edit claim, and closing a window only
+  settles what is already written, so `require_manual_save` has nothing left to control. The setting is
+  removed from `config/remotebag.yml`; a leftover copy in an operator's file is now ignored and reported at
+  start-up like the other removed keys, and its close-refusal limitation (UltiKits/UltiRemoteBag#83) no
+  longer exists.
+- **页面改动即写入；手动保存开关移除**（UltiKits/UltiRemoteBag#37）。7.x 下内容页内的每次物品移动都会在编辑占用保护下
+  立即写回，关闭窗口只结算已写入内容，`require_manual_save` 不再有事可管。该设置从 `config/remotebag.yml` 移除；配置文件里
+  残留的旧键会像其他已移除键一样被忽略并在启动时提示，其“拒绝关闭”限制（UltiKits/UltiRemoteBag#83）也随之不存在。
+
 ## [2.1.0] - 2026-11-09
 
 **Do not downgrade to 2.0.0 after any page has used a sixth content row.** 2.0.0 shows and saves only slots

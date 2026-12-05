@@ -20,26 +20,32 @@ import static org.mockito.Mockito.when;
 @DisplayName("BagOpenResult Tests")
 class BagOpenResultTest {
 
-    /**
-     * The notice a result shows under {@code language: zh}, as a player sees it: the result renders
-     * its text from the module's real zh catalogue (UltiKits/UltiRemoteBag#20). Reached by reflection
-     * so this file compiles against a tree that does not have the rendering method yet, which a revert
-     * proof needs.
-     */
+    /** The notice a result shows in the server's fallback language, as a player sees it (#20). */
     static String render(BagOpenResult result) {
         return render(result, "zh");
     }
 
-    /** The notice a result shows under {@code language: code}. */
+    /**
+     * The notice a result shows in {@code code}'s catalogue, as plain text. 7.x renders the notice through
+     * the module's message service ({@link BagOpenResult#sendTo}), so the catalogue text is read here the
+     * same way the result reads it; a result with no notice answers {@code null}.
+     */
     static String render(BagOpenResult result, String code) {
-        UltiToolsPlugin plugin = mock(UltiToolsPlugin.class);
-        when(plugin.i18n(anyString())).thenAnswer(CatalogueText.answer(code));
-        try {
-            Method m = BagOpenResult.class.getMethod("renderMessage", UltiToolsPlugin.class);
-            return (String) m.invoke(result, plugin);
-        } catch (ReflectiveOperationException e) {
-            throw new AssertionError("BagOpenResult cannot render its notice through the language file", e);
+        BagOpenResult.Notice notice = result.getNotice();
+        if (notice == null) {
+            return null;
         }
+        String holder = result.getExistingLock() == null ? "" : String.valueOf(result.getExistingLock().getHolderName());
+        return com.ultikits.plugins.remotebag.text.BagKeys.placeholders(
+                com.ultikits.plugins.remotebag.text.BagKeys.key(notice.messageKey())).isEmpty()
+                ? CatalogueText.text(code, notice.messageKey())
+                : CatalogueText.text(code, notice.messageKey(), holder);
+    }
+
+    /** The colour the catalogue declares for a result's notice, as the tag its template starts with. */
+    static String colourOf(BagOpenResult result) {
+        return CatalogueText.template("zh", com.ultikits.plugins.remotebag.text.BagKeys
+                .key(result.getNotice().messageKey()));
     }
 
     /**
@@ -74,9 +80,9 @@ class BagOpenResultTest {
         @Test
         @DisplayName("under language: en each notice is the English catalogue text with the holder's name")
         void englishNotices() {
-            String readOnly = CatalogueText.text("en", "bag_read_only_in_use").replace("{PLAYER}", "Owner");
-            String byAdmin = CatalogueText.text("en", "bag_blocked_by_admin").replace("{PLAYER}", "Admin");
-            String inUse = CatalogueText.text("en", "bag_blocked_in_use").replace("{PLAYER}", "Other");
+            String readOnly = CatalogueText.text("en", "bag_read_only_in_use", "Owner");
+            String byAdmin = CatalogueText.text("en", "bag_blocked_by_admin", "Admin");
+            String inUse = CatalogueText.text("en", "bag_blocked_in_use", "Other");
 
             assertThat(render(BagOpenResult.readOnlyMode(lock("Owner", LockType.OWNER)), "en")).isEqualTo(readOnly);
             assertThat(render(BagOpenResult.blocked(lock("Admin", LockType.ADMIN)), "en")).isEqualTo(byAdmin);
@@ -221,8 +227,9 @@ class BagOpenResultTest {
                     .build();
 
             BagOpenResult result = BagOpenResult.readOnlyMode(lock);
-            // Message starts with color code section symbol
-            assertThat(render(result)).startsWith("\u00a7");
+            // 7.x: the colour is a MiniMessage tag in the catalogue, not a section code in the line.
+            assertThat(colourOf(result)).startsWith("<");
+            assertThat(render(result)).doesNotContain("\u00a7");
         }
 
         @Test
@@ -318,7 +325,8 @@ class BagOpenResultTest {
                     .build();
 
             BagOpenResult result = BagOpenResult.blocked(lock);
-            assertThat(render(result)).startsWith("\u00a7c");
+            assertThat(colourOf(result)).startsWith("<red>");
+            assertThat(render(result)).doesNotContain("\u00a7");
         }
 
         @Test

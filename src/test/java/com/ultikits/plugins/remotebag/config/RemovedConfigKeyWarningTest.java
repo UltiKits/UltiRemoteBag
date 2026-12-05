@@ -86,6 +86,12 @@ class RemovedConfigKeyWarningTest {
     }
 
     @Test
+    @DisplayName("Should name require_manual_save when it is still in the operator's file (7.x removes the switch, #37)")
+    void warnsAboutResidualRequireManualSave() {
+        assertWarnedAbout("require_manual_save", true);
+    }
+
+    @Test
     @DisplayName("Should warn once per residual key when several are left in the file")
     void warnsOncePerResidualKey() {
         YamlConfiguration onDisk = new YamlConfiguration();
@@ -135,7 +141,8 @@ class RemovedConfigKeyWarningTest {
     void warnsNothingWithoutABoundPlugin() {
         PluginLogger logger = mock(PluginLogger.class);
 
-        RemovedConfigKeys.warnIfStillPresent(new RemoteBagConfig(CONFIG_FILE), logger);
+        RemovedConfigKeys.warnIfStillPresent(new RemoteBagConfig(CONFIG_FILE), logger,
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("en"));
 
         org.mockito.Mockito.verifyNoInteractions(logger);
     }
@@ -145,8 +152,10 @@ class RemovedConfigKeyWarningTest {
     void warnsNothingForNullArguments() {
         PluginLogger logger = mock(PluginLogger.class);
 
-        RemovedConfigKeys.warnIfStillPresent(null, logger);
-        RemovedConfigKeys.warnIfStillPresent(new RemoteBagConfig(CONFIG_FILE), null);
+        RemovedConfigKeys.warnIfStillPresent(null, logger,
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("en"));
+        RemovedConfigKeys.warnIfStillPresent(new RemoteBagConfig(CONFIG_FILE), null,
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("en"));
 
         org.mockito.Mockito.verifyNoInteractions(logger);
     }
@@ -155,11 +164,12 @@ class RemovedConfigKeyWarningTest {
     @DisplayName("The warning order is the declared order, whatever order the file lists the keys in")
     void warningsFollowTheDeclaredOrder() {
         List<String> warnings = bootWithText("messages:\n  bag_saved: x\n  page_locked: x\n  no_permission: x\n"
-                + "save_on_close: true\nrows_per_page: 6\ngui_title: t\nauto_save_interval: 300\n");
+                + "save_on_close: true\nrows_per_page: 6\ngui_title: t\nauto_save_interval: 300\n"
+                + "require_manual_save: true\n");
 
-        assertThat(warnings).hasSize(7);
+        assertThat(warnings).hasSize(8);
         String[] order = {"auto_save_interval", "gui_title", "messages.no_permission", "messages.page_locked",
-                "rows_per_page", "save_on_close", "messages.bag_saved"};
+                "rows_per_page", "save_on_close", "messages.bag_saved", "require_manual_save"};
         for (int i = 0; i < order.length; i++) {
             assertThat(warnings.get(i)).contains("'" + order[i] + "'");
         }
@@ -199,9 +209,10 @@ class RemovedConfigKeyWarningTest {
     void warningFollowsTheLanguageSetting() {
         YamlConfiguration onDisk = new YamlConfiguration();
         onDisk.set("gui_title", "anything");
-        String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "removed_key_warning").replace("{FILE}", CONFIG_FILE)
-                .replace("{REASON}", com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "removed_key_reason_gui_title"))
-                .replace("{KEY}", "gui_title");
+        // Values are given under the names the catalogue declares for this message: file, key, reason.
+        String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "removed_key_warning",
+                CONFIG_FILE, "gui_title",
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "removed_key_reason_gui_title"));
 
         assertThat(bootWith(onDisk, "zh")).containsExactly(expected);
     }
@@ -266,6 +277,8 @@ class RemovedConfigKeyWarningTest {
             when(context.getBean(RemoteBagService.class)).thenReturn(null);
             when(context.getBean(BagLockService.class)).thenReturn(null);
             when(context.getBean(RemoteBagConfig.class)).thenReturn(config);
+            when(context.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+                    .thenReturn(ConfigFileFixture.text(language));
 
             when(plugin.registerSelf()).thenCallRealMethod();
             // These tests exercise residual-key warnings, on a known compatible runtime.

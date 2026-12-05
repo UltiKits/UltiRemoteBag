@@ -1,0 +1,48 @@
+items:
+  '0':
+    ==: org.bukkit.inventory.ItemStack
+    DataVersion: 4671
+    id: this-is-not-an-item
+    count: 5
+    components:
+      minecraft:lore: '[{extra:[{bold:0b,color:"gray",italic:0b,obfuscated:0b,strikethrough:0b,text:"written
+        by UltiRemoteBag 2.1.0",underlined:0b}],text:""},{extra:[{bold:0b,color:"dark_purple",italic:0b,obfuscated:0b,strikethrough:0b,text:"read
+        back by 7.x",underlined:0b}],text:""}]'
+      minecraft:tooltip_display: '{hidden_components:["minecraft:attribute_modifiers"]}'
+      minecraft:custom_name: '{extra:[{bold:0b,color:"gold",italic:0b,obfuscated:0b,strikethrough:0b,text:"Legacy
+        ",underlined:0b},{color:"aqua",italic:0b,text:"Fixture"}],text:""}'
+      minecraft:custom_data: '{PublicBukkitValues:{"minecraft:fixture-page":"legacy-fixture:page-one"}}'
+    schema_version: 1
+  '12':
+    ==: org.bukkit.inventory.ItemStack
+    DataVersion: 4671
+    id: minecraft:iron_sword
+    count: 1
+    components:
+      minecraft:enchantments: '{"minecraft:unbreaking":3}'
+      minecraft:damage: '120'
+    schema_version: 1
+  '44':
+    ==: org.bukkit.inventory.ItemStack
+    DataVersion: 4671
+    id: minecraft:gold_ingot
+    count: 3
+    components:
+      minecraft:custom_data: '{PublicBukkitValues:{"minecraft:fixture-number":424242}}'
+    schema_version: 1
+  '45':
+    ==: org.bukkit.inventory.ItemStack
+    DataVersion: 4671
+    id: minecraft:emerald
+    count: 1
+    components:
+      minecraft:enchantment_glint_override: 1b
+    schema_version: 1
+  '53':
+    ==: org.bukkit.inventory.ItemStack
+    DataVersion: 4671
+    id: minecraft:cyan_shulker_box
+    count: 1
+    components:
+      minecraft:custom_data: '{PublicBukkitValues:{"minecraft:fixture-marker":"legacy-band"}}'
+    schema_version: 1

@@ -22,8 +22,9 @@ class CompatibilityInitializationTest {
     private static final String PACKAGE = "com.ultikits.plugins.remotebag";
     private static final String PREFIX = PACKAGE.replace('.', '/') + "/";
     private static final String VIEW = "org/bukkit/inventory/InventoryView";
-    private static final String SITE = PREFIX + "gui/RemoteBagContentGUI#isPageOpenBy(Ljava/util/UUID;ILjava/util/UUID;)Z";
-    private static final String REOPEN_SITE = PREFIX + "gui/RemoteBagContentGUI#reopenRefusedClose()V";
+    /** A type the module really does call into, so the reference scan below is proved to see references. */
+    private static final String CONTROL_TYPE = "org/bukkit/inventory/ItemStack";
+    private static final Set<String> controlAffected = new HashSet<>();
 
     @Test
     @DisplayName("Released framework scan initializes every top-level module class with class-shaped InventoryView")
@@ -79,14 +80,19 @@ class CompatibilityInitializationTest {
                             @Override public void visitMethodInsn(int op, String target, String n, String d, boolean itf) {
                                 edges.add(target + "#" + n + d);
                                 if (target.equals(VIEW)) { affected.add(method); }
+                                if (target.equals(CONTROL_TYPE)) { controlAffected.add(method); }
                             }
                         };
                     }
                 }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
             }
         }
-        // Positive control: require both InventoryView callers, including manual-save close recovery.
-        assertThat(affected).containsExactlyInAnyOrder(SITE, REOPEN_SITE);
+        // Positive control for the scan itself: the module does call into ItemStack somewhere.
+        assertThat(controlAffected).as("methods calling " + CONTROL_TYPE).isNotEmpty();
+        // 7.x: every window is shown through the framework's UI service, so this module references
+        // InventoryView nowhere, and the 6.3.0 hazard (a class-shaped InventoryView initialised during
+        // scanning) has no path into it from any constructor, static initialiser or config load.
+        assertThat(affected).as("methods referencing " + VIEW).isEmpty();
         assertThat(roots).anyMatch(m -> m.contains("service/BagEditClaimService#<init>"));
         assertThat(roots).anyMatch(m -> m.contains("config/RemoteBagConfig#<init>"));
         Set<String> reachable = new HashSet<>();
@@ -95,7 +101,9 @@ class CompatibilityInitializationTest {
             String method = todo.removeFirst();
             if (reachable.add(method)) { todo.addAll(calls.getOrDefault(method, Collections.emptySet())); }
         }
-        assertThat(reachable).doesNotContainAnyElementsOf(affected);
+        // Every InventoryView reference there is would have to be one reachable from a root; there are none.
+        assertThat(affected).as("an InventoryView call reachable from a constructor, static initialiser,"
+                + " PostConstruct or config load").isSubsetOf(reachable);
     }
 
     /** Child-first only for module bytes and a minimal old-API-shaped type, not a compatibility rewriter. */

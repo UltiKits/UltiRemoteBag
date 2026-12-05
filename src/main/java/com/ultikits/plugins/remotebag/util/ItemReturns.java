@@ -1,8 +1,7 @@
 package com.ultikits.plugins.remotebag.util;
 
-import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
-
-import org.bukkit.ChatColor;
+import com.ultikits.plugins.remotebag.text.BagText;
+import com.ultikits.ultitools.interfaces.impl.logger.PluginLogger;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
@@ -81,7 +80,8 @@ public final class ItemReturns {
      * @param page      the page number
      * @param items     the items; nothing happens when empty
      */
-    public static void giveBack(Player player, UltiToolsPlugin plugin, UUID ownerUuid, int page, List<ItemStack> items) {
+    public static void giveBack(Player player, PluginLogger logger, BagText text, UUID ownerUuid, int page,
+                                List<ItemStack> items) {
         if (items.isEmpty()) {
             return;
         }
@@ -91,14 +91,10 @@ public final class ItemReturns {
             player.getWorld().dropItemNaturally(player.getLocation(), rest);
             dropped += rest.getAmount();
         }
-        plugin.getLogger().warn(plugin.i18n("log_bag_items_returned")
-                .replace("{PAGE}", String.valueOf(page))
-                .replace("{DROPPED}", String.valueOf(dropped))
-                .replace("{ITEMS}", describe(items))
-                .replace("{OWNER}", String.valueOf(ownerUuid))
-                // The player's name last: it is data, so a brace sequence inside it stays as written.
-                .replace("{PLAYER}", String.valueOf(player.getName())));
-        player.sendMessage(ChatColor.YELLOW + plugin.i18n("msg_items_returned"));
+        // The player's name is passed as a value, so a brace sequence inside it stays as written.
+        logger.warn(text.log("log_bag_items_returned", String.valueOf(ownerUuid), String.valueOf(page),
+                String.valueOf(player.getName()), describe(items), String.valueOf(dropped)));
+        text.send(player, "msg_items_returned");
     }
 
     /**

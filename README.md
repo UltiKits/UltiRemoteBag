@@ -1,6 +1,6 @@
 # UltiRemoteBag
 
-[![UltiTools-API](https://img.shields.io/badge/UltiTools--API-6.3.0%2B-blue)](https://github.com/UltiKits/UltiTools-Reborn)
+[![UltiTools-API](https://img.shields.io/badge/UltiTools--API-7.1.0%2B-blue)](https://github.com/UltiKits/UltiTools-Reborn)
 
 **UltiRemoteBag** 是 UltiTools-API 框架的一个插件模块，为 Minecraft 服务器提供虚拟云存储（远程背包）功能。玩家可以随时随地访问自己的远程背包，安全存储物品。
 
@@ -41,7 +41,7 @@
 ## 📦 安装
 
 ### 依赖项
-- **UltiTools-API 6.3.0+** - 核心框架（本模块声明 `api-version: 630`，更早的框架会拒绝加载它）
+- **UltiTools-API 7.1.0+** - 核心框架（本模块声明 `api-version: 710`，更早的框架会拒绝加载它）
 - **Vault** (可选) - 经济功能支持
 
 ### 安装步骤
@@ -51,34 +51,17 @@
 3. 重启服务器（新增或替换模块 JAR 后必须重启；`/ul reload` 只重载配置，不会加载新的模块 JAR）
 4. 编辑配置文件 `plugins/UltiTools/pluginConfig/UltiRemoteBag/config/remotebag.yml`
 
-## Optional manual saving / 可选手动保存
+## How pages save / 页面如何保存
 
-Closing an edit page still saves it by default. To require an explicit save instead, set
-`require_manual_save: true` in `config/remotebag.yml` and reload the module (UltiRemoteBag#37).
+Since 7.x a content page **writes as it is changed**: every item move inside the page is written back
+at once, fenced on the page's edit claim, and closing the window only settles what is already written
+(UltiKits/UltiRemoteBag#37). There is no manual-save mode to turn on: the `require_manual_save` switch
+is gone, and a leftover copy of it in `config/remotebag.yml` is ignored and reported at start-up like
+every other removed key. `/bag save` still works on your own open page and answers what it did.
 
-- A changed page **refuses to close**: Escape and Close reopen the **same inventory** on the next
-  server tick and tell the viewer to save first. Its items and edit claim are retained, not replaced
-  from an older database copy. Back and bag-navigation commands are also refused while it is unsaved.
-- Click **Save**, or use `/bag save` for your own open page, then close. An unchanged or explicitly saved
-  page can close without another write. An administrator editing someone else's bag must use that
-  page's Save button; `/bag save` still affects only the sender's own bag.
-- Quit, death, module disable and normal server stop cannot be refused, so they still save for safety.
-  If a refused page cannot reopen (for example another plugin cancels opening), it is also safety-saved.
-  Database failure and lost-claim handling retain the existing recovery behaviour described below.
-- This is **close refusal, not durable escrow**. The unsaved editing window has the existing crash and
-  database-outage limitations: save promptly. It never intentionally discards items merely because the
-  close-save option is disabled.
-- The removed `save_on_close` key stays ignored and warned, not an alias. An upgraded server retaining
-  that formerly ignored key does not silently opt into new behaviour. Operator configuration values
-  are not overwritten; reloading applies the new option to subsequent close/navigation attempts.
-
-默认关闭编辑页仍会保存。启用 `require_manual_save: true` 并重载后，有改动的页面会**拒绝关闭**：按 Escape
-或关闭按钮会在下一 tick 重开同一个物品栏并提示先保存，保留当前物品和编辑占用，不会从旧数据库内容重建。
-返回按钮和背包导航命令同样会被拒绝。请先点击保存（自己的页面也可使用 `/bag save`）再关闭；未改动或已保存的
-页面可以直接关闭，不会再写一次。管理员编辑他人背包时须使用该页保存按钮。退出、死亡、模块停用、正常停服及
-无法重开时仍作安全保存，数据库故障和占用失效仍按既有恢复规则处理。这是拒绝关闭，不是持久暂存；未保存窗口
-仍受既有崩溃/数据库故障限制，请及时保存。旧 `save_on_close` 仍被忽略并告警，不是别名；升级不会意外启用新模式，
-也不会覆盖服主配置值。
+7.x 起，内容页**改动即写入**：页内每一次物品移动都会在编辑占用的保护下立即写回，关闭窗口只是结算已经写入的
+内容（UltiKits/UltiRemoteBag#37）。不再有需要开启的手动保存模式：`require_manual_save` 开关已移除，配置文件里
+残留的旧键会像其他已移除的键一样被忽略并在启动时提示。`/bag save` 仍可对自己打开的页面手动触发，并报告会做什么。
 
 ## ⚙️ 配置说明
 
@@ -89,7 +72,6 @@ Closing an edit page still saves it by default. To require an explicit save inst
 default_pages: 1                # 新玩家默认背包页数 (1-100)
 max_pages: 10                   # 最大背包页数 (1-100)
 content_rows: 5                 # 每页储物行数 (1-6，每行9格，默认45格)
-require_manual_save: false      # 未保存的页面拒绝关闭并自动重开；退出/停服安全保存
 
 # 权限配置
 permission_based_pages: true    # 是否基于权限决定页数
@@ -145,16 +127,11 @@ later screens and survive saving. No schema migration or automatic item transfer
 so items in slots 45–53 would not be shown there and its next save of that page drops them. Before rolling
 back, empty the sixth row of every page on this version.
 
-With `require_manual_save: true`, the unsaved-change check covers every content screen of the page: a
-change on a screen you are not looking at still refuses the close. Switching content screens is not
-leaving the page and is never refused.
-
 `content_rows` 设置真实容量（1–6 行，每行 9 格，默认 5 行）。重载后只影响新打开的窗口，已打开的窗口不会被截断。
 底行始终是工具栏，超过单屏的内容用工具栏第 2、8 格的箭头切换，仍是同一个背包页，不另收费。
 缩容时保留已有物品所在的额外行，聊天会说明原因，主页分母显示实际保留容量；取出额外行的物品后关闭再打开才缩容。
 旧的 `rows_per_page` 仍无效，不会覆盖或迁移你写的配置。
 **使用过第 6 行后不要降级到 2.0.0**：2.0.0 只显示并保存 0–44 号槽位，45–53 号槽位的物品在 2.0.0 中不会显示，并会在其下一次保存该页时丢失；回退前请先在本版本中清空每页的第 6 行。
-启用 `require_manual_save: true` 时，未保存改动的检查覆盖整页所有内容屏，未显示的屏上有改动同样拒绝关闭；页内切换内容屏不算离开，不会被拒绝。
 
 ## 📜 命令
 
@@ -376,6 +353,9 @@ the bag tables by hand while servers are running.
 - **Items owed to a player who left** (their save was refused after they quit) are held in memory until they join
   this server again. A restart loses them; each is logged with the player, the page and the items when it becomes
   owed and again at module stop.
+- **A protection plugin can cancel a refund drop.** If returned items do not fit in the player's inventory and a
+  third-party plugin cancels their `ItemSpawnEvent`, they may be lost; UltiRemoteBag does not bypass that protection
+  (see also [UltiTools-Reborn#1215](https://github.com/UltiKits/UltiTools-Reborn/issues/1215)).
 - **A JDBC driver call that never returns can outlive module unload.** Giving up on the call or stopping the module
   does not forcibly stop the driver. Its daemon storage thread can keep the old module's classloader in memory until
   the call returns, even if the module is loaded again. Configure driver-level timeouts such as MySQL's `socketTimeout`;
@@ -409,11 +389,6 @@ the bag tables by hand while servers are running.
   and the console logs an error naming the player, page and amount — refund it through your economy provider's
   administrative commands. A storage error while creating the page is not refunded, because whether the page was
   written is unknown; check the player's stored pages and balance.
-- **With `require_manual_save: true`, an unsaved page closes another plugin's window** (UltiKits/UltiRemoteBag#83).
-  A refused close reopens the page on the next tick and first closes whatever window is open then. If another
-  plugin opens its own window (a trade window, menu or NPC dialog) while the page has unsaved changes, that window is
-  closed on the next tick; if that plugin also reopens its window when it is closed, the two windows reopen each
-  other every tick. Save the page (or turn `require_manual_save` off) before using other plugins' windows.
 - **Two small technical notes.** On MySQL, comparing a page's stored contents follows the column's collation, which
   ignores letter case. On the JSON backend, which belongs to one server, the claim check and the page write are
   not one transaction; with one server that changes nothing.
@@ -434,7 +409,7 @@ the bag tables by hand while servers are running.
 本服务器的会话且计数器仍是其最后确认的值时推进计数器，再在页面仍是窗口读取时的内容时写入页面，并记录这次保存已写入；因此在 SQLite 和 MySQL 上，
 保存只会在本服务器持有该页占用时生效，无论它多晚执行——另一台服务器接手之后，被耽搁的保存不会写入任何内容；报告了数据库错误的保存是否实际已写入，
 从这条记录中读取而不是猜测：重试和占用丢失后的放弃都只在该保存的事务结束后读取（占用行的锁保证这一顺序）；模块停止时，在先锁定占用行的事务中读取，因此会等待仍在数据库上运行的保存（MySQL 的 `socketTimeout` 可能放弃一个随后被数据库提交的保存）。在停止期限内无法判定的保存不会被归还，而是连同物品作为未判定记录在日志中。如果服务器网络可能留下半开连接，请为 MySQL 连接设置套接字或语句超时（例如 JDBC URL 中的
-`socketTimeout`），框架本身不设置；保存进行中断开的连接还会让该页的占用行在数据库上保持锁定，直到数据库丢弃该会话，期间任何服务器都无法接手该页——结束这种失效会话并释放其锁的是 MySQL 的 `wait_timeout`（默认 28800 秒，即八小时），请将其设为适中的值；`innodb_lock_wait_timeout` 只限制其他服务器每次等待该锁的时长。升级无需迁移。已知限制（均为罕见情况，均会记录日志）。运维建议：让共享数据库保持响应迅速、与每台服务器之间低延迟；为 MySQL 设置 `socketTimeout` 和适中的 `wait_timeout`；共享数据库的所有服务器一起升级；服务器运行时不要手动编辑背包数据表。一、本模块以外的写入者（滚动升级期间仍运行旧版本模块的服务器、写 `remote_bags` 的其他插件、手动编辑数据表）在窗口打开时改动该页：保存被拒绝、放入的物品归还，但该会话中取出的物品可能出现两份。二、取得编辑占用时数据库非常慢：占用调用等待超过约两秒后，只有随后的页面内容读取成功才会只读打开（内容读取超时则拒绝打开）；如果这次缓慢的占用调用在玩家迅速重新打开同一页之后才完成，重新打开的窗口可能失去占用，在罕见情况下玩家从中取出的物品可能出现两份。三、某台服务器与其他服务器仍可访问的数据库断开整整一个 `lock.timeout_seconds`（或整个服务器进程冻结这么久）：另一台服务器接手该页；断开的服务器在第一次续期失败时窗口变为只读，数据库恢复后归还放入的物品，自上次保存到变为只读之间（断开后最多约半个超时）取出的物品可能出现两份。四、在数据库故障期间停止或崩溃，而某个保存仍在等待写入（维护者已接受）：到停止时五秒冲刷结束仍未写入的保存、或崩溃时待写入的保存，放入的物品丢失、取出的物品可能出现两份，均连同物品记录在日志中；例外：停止时仍能判定其未写入且玩家在线，则归还放入的物品；实际上每名玩家最多一页；数据库完全不响应时，停止最多约 11 秒。五、欠离线玩家的物品保存在内存中直到其再次加入本服务器，重启会丢失，欠下时和模块停止时都会连同玩家、页码与物品记录在日志中。六、启用 `require_manual_save: true` 时，有未保存改动的页面会关闭其他插件的窗口（UltiKits/UltiRemoteBag#83）：拒绝关闭后，下一 tick 重开本页前会先关闭当时打开的窗口；若页面未保存时另一插件打开了自己的窗口（交易窗口、菜单、NPC 对话），该窗口会在下一 tick 被关闭；若该插件在窗口被关闭时也会重开，两个窗口会每 tick 互相重开。使用其他插件的窗口前请先保存页面（或关闭 `require_manual_save`）。七、两条技术说明：MySQL 上页面内容的比较遵循列的排序规则（不区分大小写）；JSON 存储只属于一台服务器，其占用检查与页面写入不在同一个事务中，单台服务器上没有影响。
+`socketTimeout`），框架本身不设置；保存进行中断开的连接还会让该页的占用行在数据库上保持锁定，直到数据库丢弃该会话，期间任何服务器都无法接手该页——结束这种失效会话并释放其锁的是 MySQL 的 `wait_timeout`（默认 28800 秒，即八小时），请将其设为适中的值；`innodb_lock_wait_timeout` 只限制其他服务器每次等待该锁的时长。升级无需迁移。已知限制（均为罕见情况，均会记录日志）。运维建议：让共享数据库保持响应迅速、与每台服务器之间低延迟；为 MySQL 设置 `socketTimeout` 和适中的 `wait_timeout`；共享数据库的所有服务器一起升级；服务器运行时不要手动编辑背包数据表。一、本模块以外的写入者（滚动升级期间仍运行旧版本模块的服务器、写 `remote_bags` 的其他插件、手动编辑数据表）在窗口打开时改动该页：保存被拒绝、放入的物品归还，但该会话中取出的物品可能出现两份。二、取得编辑占用时数据库非常慢：占用调用等待超过约两秒后，只有随后的页面内容读取成功才会只读打开（内容读取超时则拒绝打开）；如果这次缓慢的占用调用在玩家迅速重新打开同一页之后才完成，重新打开的窗口可能失去占用，在罕见情况下玩家从中取出的物品可能出现两份。三、某台服务器与其他服务器仍可访问的数据库断开整整一个 `lock.timeout_seconds`（或整个服务器进程冻结这么久）：另一台服务器接手该页；断开的服务器在第一次续期失败时窗口变为只读，数据库恢复后归还放入的物品，自上次保存到变为只读之间（断开后最多约半个超时）取出的物品可能出现两份。四、在数据库故障期间停止或崩溃，而某个保存仍在等待写入（维护者已接受）：到停止时五秒冲刷结束仍未写入的保存、或崩溃时待写入的保存，放入的物品丢失、取出的物品可能出现两份，均连同物品记录在日志中；例外：停止时仍能判定其未写入且玩家在线，则归还放入的物品；实际上每名玩家最多一页；数据库完全不响应时，停止最多约 11 秒。五、欠离线玩家的物品保存在内存中直到其再次加入本服务器，重启会丢失，欠下时和模块停止时都会连同玩家、页码与物品记录在日志中。六、两条技术说明：MySQL 上页面内容的比较遵循列的排序规则（不区分大小写）；JSON 存储只属于一台服务器，其占用检查与页面写入不在同一个事务中，单台服务器上没有影响。
 
 ## 🔧 开发者 API
 
@@ -544,7 +519,7 @@ CREATE TABLE ulti_remote_bag (
 
 ### 未发布 / Unreleased
 
-- 需要 UltiTools-API 6.3.0 或更高版本（`api-version: 630`）
+- 需要 UltiTools-API 7.1.0 或更高版本（`api-version: 710`）
 - 购买背包页时若另一台服务器同时创建了该页，自动退还已扣的钱并告知玩家；退款失败只记录给服主（#81）
 - 非“刷新”按钮触发的界面重绘读取超时时，改用“界面未能重新绘制”的提示（#82）
 
