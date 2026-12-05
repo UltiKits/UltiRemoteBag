@@ -537,11 +537,86 @@ public final class SharedDatabaseServers {
             nanos.addAndGet(millis * 1_000_000L);
         }
 
-        /** Runs one renewal pass of this server's claims on a thread that is not the main (test) thread. */
+        /**
+         * Runs one renewal pass of this server's claims serially on the claim service's own {@code renewer}
+         * executor when it is active, falling back to a single-use thread only after {@code renewer} is shut down.
+         */
         public void renewOffMainThread() throws InterruptedException {
-            Thread renewer = new Thread(claimService::renewDue, name + "-renewal-test-thread");
-            renewer.start();
-            renewer.join(10_000L);
+            java.util.concurrent.ScheduledExecutorService executor = activeRenewer();
+            if (executor != null) {
+                try {
+                    executor.submit(claimService::renewDue).get(10_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    return;
+                } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+                    throw new IllegalStateException("renewal pass failed on " + name + "'s renewer", e);
+                }
+            }
+            Thread fallback = new Thread(claimService::renewDue, name + "-renewal-test-thread");
+            fallback.start();
+            fallback.join(10_000L);
+        }
+
+        /**
+         * Submits one manual renewal pass onto this server's single-threaded {@code renewer} executor without
+         * blocking the caller, so probes launched inside storage hooks still serialize with any scheduled tick.
+         */
+        public java.util.concurrent.Future<?> submitManualPass() {
+            java.util.concurrent.ScheduledExecutorService executor = activeRenewer();
+            if (executor != null) {
+                return executor.submit(claimService::renewDue);
+            }
+            java.util.concurrent.CompletableFuture<Void> done = new java.util.concurrent.CompletableFuture<>();
+            Thread fallback = new Thread(() -> {
+                try {
+                    claimService.renewDue();
+                    done.complete(null);
+                } catch (Throwable t) {
+                    done.completeExceptionally(t);
+                }
+            }, name + "-renewal-test-thread");
+            fallback.start();
+            return done;
+        }
+
+        /**
+         * Stops the automatic periodic background ticker while keeping a single-threaded {@code renewer}
+         * executor in place, for cases that verify intermediate state before an explicit manual pass runs.
+         */
+        public void manualPassesOnly() throws InterruptedException {
+            java.util.concurrent.ScheduledExecutorService current;
+            try {
+                current = (java.util.concurrent.ScheduledExecutorService)
+                        UltiRemoteBagTestHelper.getField(claimService, "renewer");
+            } catch (Exception e) {
+                throw new IllegalStateException("cannot read claimService.renewer", e);
+            }
+            if (current != null) {
+                current.shutdownNow();
+                current.awaitTermination(5_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+            }
+            java.util.concurrent.ScheduledExecutorService manual = java.util.concurrent.Executors
+                    .newSingleThreadScheduledExecutor(runnable -> {
+                        Thread thread = new Thread(runnable, name + "-manual-claim-renewal");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
+            try {
+                UltiRemoteBagTestHelper.setField(claimService, "renewer", manual);
+            } catch (Exception e) {
+                manual.shutdownNow();
+                throw new IllegalStateException("cannot replace claimService.renewer", e);
+            }
+        }
+
+        private java.util.concurrent.ScheduledExecutorService activeRenewer() {
+            try {
+                java.util.concurrent.ScheduledExecutorService executor =
+                        (java.util.concurrent.ScheduledExecutorService)
+                                UltiRemoteBagTestHelper.getField(claimService, "renewer");
+                return executor != null && !executor.isShutdown() ? executor : null;
+            } catch (Exception e) {
+                return null;
+            }
         }
 
         /**

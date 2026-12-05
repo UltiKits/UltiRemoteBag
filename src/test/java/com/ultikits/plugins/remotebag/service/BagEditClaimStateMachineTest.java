@@ -520,4 +520,309 @@ class BagEditClaimStateMachineTest {
         assertThat(com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI.isPageOpenBy(ownerId(), PAGE,
                 admin.getUniqueId())).as("closed: the viewer no longer has it").isFalse();
     }
+
+    // ==================== keep() overwrite & concurrent settlement (RED -> GREEN) ====================
+
+    @Test
+    @DisplayName("Variant B (deterministic): claimTroubled after COMMIT_THEN_THROW between retries does not overwrite Kept or duplicate put-in")
+    void variantB_claimTroubledBetweenRetriesDoesNotOverwriteKeptOrDuplicate() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: owner edits").isTrue();
+        editing.pickUp(SLOT);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        assertThat(serverA.awaitUntil("take-out write settled",
+                () -> editing.gui.isWriteSettled() && !serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
+        serverA.manualPassesOnly();
+
+        StorageFaults bags = StorageFaults.install(serverA.bagService, "dataOperator")
+                .onlyMethods("transaction", "updateIf").whileHangArmed(serverA::hangArmed);
+        faults.add(bags);
+        bags.set(StorageFaults.Mode.COMMIT_THEN_THROW);
+
+        putIn(editing, OTHER_SLOT, Material.EMERALD);
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("emerald left inventory for bag").isZero();
+        servers.awaitStorageCallsSettled();
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
+                .as("precondition: write1 committed before throwing").isEqualTo(1);
+        bags.heal();
+
+        StorageFaults claimsF = StorageFaults.install(serverA.claimService, "claims")
+                .onlyMethods("getById", "updateIf").whileHangArmed(serverA::hangArmed);
+        faults.add(claimsF);
+        claimsF.set(StorageFaults.Mode.THROW);
+
+        // Pass P1: renewal throws -> claimTroubled queued on main thread; write1 fails settle -> uncertain=true, inFlight=null.
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        serverA.renewOffMainThread();
+        assertThat(serverA.mainThreadTasks).as("precondition: claimTroubled queued").isNotEmpty();
+
+        // Main thread runs claimTroubled AFTER P1 finished (between retries: inFlight==null).
+        serverA.runMainThread();
+        assertThat(messagesWithin(serverA, owner, 500L))
+                .as("trouble notice sent on claimTroubled").contains("bag_storage_trouble_read_only");
+        claimsF.heal();
+
+        // Subsequent passes settle the kept write cleanly via its receipt without false msg_save_failed.
+        backgroundPassUntil(serverA, "kept write settles via receipt",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+        servers.live().getScheduler().performTicks(4L);
+        serverA.runMainThread();
+        serverA.claimService.drainReturns();
+
+        org.junit.jupiter.api.Assertions.assertAll("variantB conservation and settlement",
+                () -> assertThat(count(owner.getInventory(), Material.EMERALD))
+                        .as("already-committed emerald is not refunded again").isZero(),
+                () -> assertThat(countIn(owner.getItemOnCursor(), Material.EMERALD))
+                        .as("cursor empty after place").isZero(),
+                () -> assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
+                        .as("stored emerald").isEqualTo(1),
+                () -> assertThat(servers.total(Material.EMERALD, ownerId(), owner))
+                        .as("emerald conserved (1 -> 1)").isEqualTo(1),
+                () -> assertThat(servers.total(Material.DIAMOND, ownerId(), owner))
+                        .as("diamond conserved (1 -> 1)").isEqualTo(1));
+        assertThat(editing.gui.isWriteSettled()).as("container pageWrite settled cleanly without timeout").isTrue();
+        assertThat(messagesWithin(serverA, owner, 300L))
+                .as("landed write does not later report msg_save_failed").doesNotContain("msg_save_failed");
+        editing.close();
+    }
+
+    @Test
+    @DisplayName("Variant A (latch-ordered): claimTroubled while LANDED write awaits settlement does not overwrite Kept or duplicate put-in")
+    void variantA_claimTroubledWhileCompletedWriteAwaitsPassDoesNotOverwriteKeptOrDuplicate() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: owner edits").isTrue();
+        editing.pickUp(SLOT);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        assertThat(serverA.awaitUntil("take-out write settled",
+                () -> editing.gui.isWriteSettled() && !serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
+        serverA.manualPassesOnly();
+
+        StorageFaults claimsA = StorageFaults.install(serverA.claimService, "claims")
+                .onlyMethods("updateIf").whileHangArmed(serverA::hangArmed);
+        faults.add(claimsA);
+
+        java.util.concurrent.CountDownLatch r1Entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch r1Release = new java.util.concurrent.CountDownLatch(1);
+        claimsA.onceBefore(() -> {
+            r1Entered.countDown();
+            try {
+                r1Release.await(5L, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            throw new com.ultikits.ultitools.exceptions.DataAccessException(
+                    com.ultikits.ultitools.exceptions.ErrorCode.DATA_OPERATION_FAILED,
+                    "test: R1 failed after holding claim lock",
+                    new java.sql.SQLException("test: renewal outage"));
+        });
+
+        // P0 starts R1 (holds synchronized(claim)) and exits after one tick without troubling yet.
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        java.util.concurrent.Future<?> p0 = serverA.submitManualPass();
+        assertThat(r1Entered.await(5L, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        p0.get(5L, java.util.concurrent.TimeUnit.SECONDS);
+
+        // Player puts emerald in while R1 holds synchronized(claim); write1 queues behind R1.
+        putIn(editing, OTHER_SLOT, Material.EMERALD);
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("emerald left inventory for bag").isZero();
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isTrue();
+
+        // Release R1 -> R1 throws and releases synchronized(claim); write1 immediately completes LANDED.
+        r1Release.countDown();
+        assertThat(serverA.awaitUntil("write1 finished LANDED on storagePool before P1",
+                () -> count(servers.storedPage(ownerId(), PAGE), Material.EMERALD) == 1)).isTrue();
+
+        // Wait for storage pool to finish write1's fencedWrite Future completely so inFlight.isDone() is true.
+        java.lang.Object keptMap = com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper
+                .getField(serverA.claimService, "kept");
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, Object> entries = (java.util.Map<String, Object>) keptMap;
+        Object keptEntry = entries.values().iterator().next();
+        @SuppressWarnings("unchecked")
+        java.util.concurrent.Future<?> write1Future = (java.util.concurrent.Future<?>) com.ultikits.plugins.remotebag
+                .UltiRemoteBagTestHelper.getField(keptEntry, "inFlight");
+        write1Future.get(5L, java.util.concurrent.TimeUnit.SECONDS);
+
+        // P1 sees R1 ExecutionException -> queues claimTroubled -> starts R2 and waits on R2.
+        java.util.concurrent.CountDownLatch r2Entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch r2Release = new java.util.concurrent.CountDownLatch(1);
+        claimsA.onceBefore(() -> {
+            r2Entered.countDown();
+            try {
+                r2Release.await(5L, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        java.util.concurrent.Future<?> p1 = serverA.submitManualPass();
+        assertThat(r2Entered.await(5L, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        // Main thread runs claimTroubled right while P1 is mid-renewClaims (before attemptKeptWrites!).
+        assertThat(serverA.awaitUntil("claimTroubled queued", () -> !serverA.mainThreadTasks.isEmpty())).isTrue();
+        serverA.runMainThread();
+        assertThat(messagesWithin(serverA, owner, 500L))
+                .as("trouble notice sent on claimTroubled").contains("bag_storage_trouble_read_only");
+
+        r2Release.countDown();
+        p1.get(10L, java.util.concurrent.TimeUnit.SECONDS);
+        backgroundPassUntil(serverA, "write1 settles cleanly",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+        servers.live().getScheduler().performTicks(4L);
+        serverA.runMainThread();
+        serverA.claimService.drainReturns();
+
+        org.junit.jupiter.api.Assertions.assertAll("variantA conservation and settlement",
+                () -> assertThat(count(owner.getInventory(), Material.EMERALD))
+                        .as("already-landed emerald is not refunded again").isZero(),
+                () -> assertThat(countIn(owner.getItemOnCursor(), Material.EMERALD))
+                        .as("cursor empty after place").isZero(),
+                () -> assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
+                        .as("stored emerald").isEqualTo(1),
+                () -> assertThat(servers.total(Material.EMERALD, ownerId(), owner))
+                        .as("emerald conserved (1 -> 1)").isEqualTo(1),
+                () -> assertThat(servers.total(Material.DIAMOND, ownerId(), owner))
+                        .as("diamond conserved (1 -> 1)").isEqualTo(1));
+        assertThat(editing.gui.isWriteSettled()).as("container pageWrite settled cleanly without timeout").isTrue();
+        assertThat(messagesWithin(serverA, owner, 300L))
+                .as("landed write does not later report msg_save_failed").doesNotContain("msg_save_failed");
+        editing.close();
+    }
+
+    @Test
+    @DisplayName("Concurrent pass(): two threads running renewDue on the same abandoned kept write settle once and conserve items")
+    void twoThreadsRunningRenewDueSettleSameKeptWriteOnceAndConserveItems() throws Exception {
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        StorageFaults claimsA = StorageFaults.install(serverA.claimService, "claims")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(claimsA);
+
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: owner edits").isTrue();
+        editing.pickUp(SLOT);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        assertThat(serverA.awaitUntil("take-out write settled",
+                () -> editing.gui.isWriteSettled() && !serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
+        bagsA.set(StorageFaults.Mode.THROW);
+        putIn(editing, OTHER_SLOT, Material.EMERALD);
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("emerald left inventory for bag").isZero();
+        assertThat(serverA.awaitUntil("the write is kept",
+                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
+        editing.close();
+        serverA.manualPassesOnly();
+
+        // Mark uncertain then detect stolen claim while deferring receipt decision once.
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        serverA.renewOffMainThread();
+        bagsA.heal();
+        stealClaim();
+
+        claimsA.onlyMethods("getById").onlyFirstArgument(id -> !String.valueOf(id).contains(":"));
+        claimsA.set(StorageFaults.Mode.THROW);
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        serverA.renewOffMainThread();
+        claimsA.heal();
+        serverA.runMainThread();
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isTrue();
+
+        java.util.concurrent.CountDownLatch enteredReceiptRead = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch allowReceiptFinish = new java.util.concurrent.CountDownLatch(1);
+        claimsA.onlyMethods("getById").onlyFirstArgument(id -> !String.valueOf(id).contains(":"));
+        claimsA.onceBefore(() -> {
+            enteredReceiptRead.countDown();
+            try {
+                allowReceiptFinish.await(5L, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        Thread first = new Thread(serverA.claimService::renewDue, "concurrent-pass-1");
+        Thread second = new Thread(serverA.claimService::renewDue, "concurrent-pass-2");
+        first.start();
+        assertThat(enteredReceiptRead.await(5L, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        second.start();
+        long waitParkedUntil = System.currentTimeMillis() + 2_000L;
+        while (second.isAlive()
+                && second.getState() != Thread.State.WAITING
+                && second.getState() != Thread.State.TIMED_WAITING
+                && System.currentTimeMillis() < waitParkedUntil) {
+            Thread.sleep(2L);
+        }
+        allowReceiptFinish.countDown();
+        first.join(5_000L);
+        second.join(5_000L);
+        assertThat(first.isAlive()).isFalse();
+        assertThat(second.isAlive()).isFalse();
+
+        servers.awaitStorageCallsSettled();
+        serverA.runMainThread();
+
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("emerald returned once").isEqualTo(1);
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).as("emerald not stored").isZero();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).as("emerald conserved (1 -> 1)").isEqualTo(1);
+        assertThat(servers.total(Material.DIAMOND, ownerId(), owner)).as("diamond conserved (1 -> 1)").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Concurrent pass() vs shutdown() flushKept: lingering renewer past 2s awaitTermination serializes with flushKept and refunds once")
+    void lingeringRenewalPassAndShutdownFlushKeptRunSeriallyAndConserveItems() throws Exception {
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: owner edits").isTrue();
+        editing.pickUp(SLOT);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        assertThat(serverA.awaitUntil("take-out write settled",
+                () -> editing.gui.isWriteSettled() && !serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
+        bagsA.set(StorageFaults.Mode.THROW);
+        putIn(editing, OTHER_SLOT, Material.EMERALD);
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("emerald left inventory for bag").isZero();
+        assertThat(serverA.awaitUntil("the write is kept",
+                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
+        editing.close();
+        serverA.manualPassesOnly();
+
+        // Another server moved the stored page; our DB heals so the next pass sees REFUSED.
+        servers.writePageElsewhere(ownerId(), PAGE, pageWith(OTHER_SLOT + 1, new ItemStack(Material.GOLD_INGOT)));
+        bagsA.heal();
+
+        java.util.concurrent.CountDownLatch enteredRefusal = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger refusalLogCount = new java.util.concurrent.atomic.AtomicInteger();
+        org.mockito.Mockito.doAnswer(inv -> {
+            if (refusalLogCount.incrementAndGet() == 1) {
+                enteredRefusal.countDown();
+                // Hold the renewer inside pass longer than shutdown's 2s awaitTermination window, ignoring interrupt.
+                long holdUntil = System.currentTimeMillis() + 2_400L;
+                while (System.currentTimeMillis() < holdUntil) {
+                    try {
+                        Thread.sleep(Math.max(1L, holdUntil - System.currentTimeMillis()));
+                    } catch (InterruptedException ignored) {
+                        // Simulate a worker pass taking >2s before returning to renewer shutdown.
+                    }
+                }
+            }
+            return null;
+        }).when(serverA.logger).error(contains("log_bag_update_failed"));
+
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        java.util.concurrent.Future<?> lingeringPass = serverA.submitManualPass();
+        assertThat(enteredRefusal.await(5L, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+
+        // Shutdown waits 2s for renewer, times out, and enters flushKept -> must wait on passLock cleanly.
+        serverA.claimService.shutdown();
+        lingeringPass.get(5L, java.util.concurrent.TimeUnit.SECONDS);
+
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).as("emerald conserved (1 -> 1)").isEqualTo(1);
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("emerald returned once").isEqualTo(1);
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).as("emerald not stored").isZero();
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.GOLD_INGOT)).as("outside page stands").isEqualTo(1);
+        assertThat(servers.total(Material.DIAMOND, ownerId(), owner)).as("diamond conserved (1 -> 1)").isEqualTo(1);
+        assertThat(refusalLogCount.get()).as("refusal settled by one pass only").isEqualTo(1);
+    }
 }

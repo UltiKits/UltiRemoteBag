@@ -286,6 +286,18 @@ class BagStorageFailureTest {
     }
 
     /**
+     * Runs real background passes until {@code settled} (under machine load a healthy retry or release can exceed one
+     * 100 ms tick budget and be harvested on the next pass, matching {@code BagEditClaimStateMachineTest}).
+     */
+    private void backgroundPassUntil(Server server, String what, java.util.function.BooleanSupplier settled)
+            throws Exception {
+        for (int pass = 0; pass < 8 && !settled.getAsBoolean(); pass++) {
+            backgroundPass(server);
+        }
+        assertThat(settled.getAsBoolean()).as(what).isTrue();
+    }
+
+    /**
      * One renewal pass of {@code server} off the main thread, then the calls it left running by design (a release,
      * a receipt deletion) are let finish, so the store is read after them, not racing them. Not for a pass the case
      * times: those call {@link Server#renewOffMainThread} directly.
@@ -496,7 +508,8 @@ class BagStorageFailureTest {
         assertThat(serverA.claimService.keptItems(ownerId(), PAGE)[44].getAmount()).isEqualTo(3);
         assertThat(serverA.claimService.keptItems(ownerId(), PAGE)[53].getAmount()).isEqualTo(2);
         fault.heal();
-        backgroundPass(serverA);
+        backgroundPassUntil(serverA, "the kept write settles",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
         assertThat(servers.storedPage(ownerId(), PAGE)[44]).isEqualTo(new ItemStack(Material.EMERALD, 3));
         assertThat(servers.storedPage(ownerId(), PAGE)[53]).isEqualTo(new ItemStack(Material.GOLD_INGOT, 2));
     }
@@ -510,7 +523,8 @@ class BagStorageFailureTest {
         servers.writePageElsewhere(ownerId(), PAGE, pageWith(0, new ItemStack(Material.DIRT)));
         editing.close();
         fault.heal();
-        backgroundPass(serverA);
+        backgroundPassUntil(serverA, "the refused write settles",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
         assertThat(count(owner.getInventory(), Material.EMERALD)).as("the stored emeralds are not given back").isZero();
         assertThat(count(owner.getInventory(), Material.GOLD_INGOT)).as("the refused write's gold comes back").isEqualTo(2);
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.GOLD_INGOT)).isZero();
@@ -568,7 +582,8 @@ class BagStorageFailureTest {
         assertThat(triesToEdit(serverB, admin)).as("A renews the claim while the write is kept").isFalse();
 
         bagsA.heal();
-        backgroundPass(serverA);
+        backgroundPassUntil(serverA, "the kept write settles and releases its claim",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE) && !held(claim()));
 
         assertTheEditIsStoredOnce();
         assertClaimReleased();
@@ -606,7 +621,8 @@ class BagStorageFailureTest {
         Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.COMMIT_THEN_THROW));
 
         editing.close();
-        backgroundPass(serverA);
+        backgroundPassUntil(serverA, "the landed write settles and releases its claim",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE) && !held(claim()));
 
         assertTheEditIsStoredOnce();
         assertThat(held(claim())).isFalse();
@@ -622,7 +638,8 @@ class BagStorageFailureTest {
         servers.writePageElsewhere(ownerId(), PAGE, pageWith(SLOT + 1, new ItemStack(Material.GOLD_INGOT)));
 
         bagsA.heal();
-        backgroundPass(serverA);
+        backgroundPassUntil(serverA, "the refused write settles and releases its claim",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE) && !held(claim()));
 
         assertThat(count(owner.getInventory(), Material.EMERALD)).as("given back").isEqualTo(1);
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.GOLD_INGOT)).as("the other writer's page stays").isEqualTo(1);
@@ -642,7 +659,8 @@ class BagStorageFailureTest {
         assertThat(held(claim())).as("still claimed after the quit").isTrue();
         assertThat(triesToEdit(serverB, admin)).isFalse();
         bagsA.heal();
-        backgroundPass(serverA);
+        backgroundPassUntil(serverA, "the kept write settles after quit",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE) && !held(claim()));
         assertTheEditIsStoredOnce();
         assertClaimReleased();
     }
@@ -666,13 +684,15 @@ class BagStorageFailureTest {
         assertThat(owner.getItemOnCursor().getType()).as("read-only: nothing leaves the kept page").isEqualTo(Material.AIR);
         reopened.close();
         // The database answers again, but the kept write has not been retried yet (/bag see reads the bag first).
+        serverA.manualPassesOnly();
         bagsA.heal();
         Window adminView = serverA.openAsAdmin(admin, ownerId(), PAGE);
         assertThat(adminView.isReadOnly()).as("another player on this server: read-only too").isTrue();
         assertThat(adminView.shown(OTHER_SLOT)).as("showing the kept content").isNotNull();
         adminView.close();
 
-        backgroundPass(serverA);
+        backgroundPassUntil(serverA, "the kept write settles and releases its claim",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE) && !held(claim()));
         assertTheEditIsStoredOnce();
         Window afterwards = serverA.openAsOwner(owner, PAGE);
         assertThat(afterwards.isEdit()).as("editable once written").isTrue();
@@ -1569,18 +1589,17 @@ class BagStorageFailureTest {
         StorageFaults bagsA = bagsOf(serverA);
         Window first = serverA.openAsOwner(owner, PAGE);
         String t1 = claimToken();
-        serverA.advance(TIMEOUT_MS / 3 + 1);
         AtomicBoolean armed = new AtomicBoolean(false);
         claimsA.onlyMethods("updateIf").onlyFirstArgument(row -> armed.get()
                 && row instanceof RemoteBagEditClaim && t1.equals(((RemoteBagEditClaim) row).getHolderToken()));
         claimsA.set(StorageFaults.Mode.HANG);
-        java.util.concurrent.atomic.AtomicReference<Thread> renewer = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<java.util.concurrent.Future<?>> renewer =
+                new java.util.concurrent.atomic.AtomicReference<>();
         bagsA.onlyMethods("updateIf").onceBefore(() -> {
-            // Inside T1's close-time save (it holds the claim's lock): a background pass starts and its renewal of
-            // T1 waits for that lock; once the save is done, its updateIf on T1 hangs.
-            Thread pass = new Thread(serverA.claimService::renewDue, "test-renewal-pass");
-            renewer.set(pass);
-            pass.start();
+            // Inside T1's close-time save (it holds the claim's lock): a background pass starts on the service's
+            // own renewer executor and its renewal of T1 waits for that lock; once the save is done, its updateIf on T1 hangs.
+            serverA.advance(TIMEOUT_MS / 3 + 1);
+            renewer.set(serverA.submitManualPass());
             try {
                 Map<?, ?> held = (Map<?, ?>) com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper.getField(serverA.claimService, "held");
                 long until = System.currentTimeMillis() + 2_000L;
@@ -1611,7 +1630,7 @@ class BagStorageFailureTest {
         assertThat(com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper.getField(serverA.claimService,
                 "callDeadlineMillis")).as("healthy T2 calls no longer use the hang deadline")
                 .isEqualTo(SharedDatabaseServers.HEALTHY_CALL_DEADLINE_MILLIS);
-        renewer.get().join(10_000L);
+        renewer.get().get(10_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
         serverA.runMainThread();
 
         assertThat(serverA.claimService.isLost(ownerId(), PAGE)).as("T2's page is not lost").isFalse();
