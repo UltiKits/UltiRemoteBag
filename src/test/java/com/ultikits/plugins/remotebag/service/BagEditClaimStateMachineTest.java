@@ -1,6 +1,7 @@
 package com.ultikits.plugins.remotebag.service;
 
 import com.ultikits.plugins.remotebag.UltiRemoteBag;
+import com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper;
 import com.ultikits.plugins.remotebag.entity.RemoteBagEditClaim;
 import com.ultikits.plugins.remotebag.service.BagEditClaimService.EditState;
 import com.ultikits.plugins.remotebag.service.BagEditClaimService.Outcome;
@@ -13,7 +14,11 @@ import com.ultikits.plugins.remotebag.testsupport.StorageFaults;
 
 import com.ultikits.ultitools.annotations.Autowired;
 import com.ultikits.ultitools.scheduling.Scheduler;
+import com.ultikits.ultitools.scheduling.TaskContext;
+import com.ultikits.ultitools.scheduling.TaskHandle;
 import com.ultikits.ultitools.testkit.UltiToolsTest;
+import com.ultikits.ultitools.ui.ContainerState;
+import com.ultikits.ultitools.ui.SlotContainer;
 import com.ultikits.ultitools.ui.UiService;
 
 import org.bukkit.Material;
@@ -1063,8 +1068,8 @@ class BagEditClaimStateMachineTest {
     }
 
     @Test
-    @DisplayName("claimTroubled invoked directly on FAILED container before writeGateReleased does not keep frozen contents")
-    void claimTroubledWhileContainerAlreadyFailedBeforeWriteGateReleasedConservesItems() throws Exception {
+    @DisplayName("claimTroubled invoked directly after writeGateReleased already disabled edits remains a no-op")
+    void claimTroubledDirectlyAfterWriteGateReleasedIsIgnoredWithoutKeeping() throws Exception {
         owner.getInventory().addItem(new ItemStack(Material.EMERALD));
         Window editing = serverA.openAsOwner(owner, PAGE);
         assertThat(editing.isEdit()).isTrue();
@@ -1073,8 +1078,6 @@ class BagEditClaimStateMachineTest {
         servers.writePageElsewhere(ownerId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
         putIn(editing, OTHER_SLOT, Material.EMERALD);
 
-        // Wait until the worker refusal completes the container (state == FAILED via FrameworkSlotContainer finishCommit),
-        // then invoke claimTroubled on main thread.
         assertThat(serverA.awaitUntil("refusal completed write gate",
                 () -> editing.gui.isWriteSettled() && !serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
         com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI.claimTroubled(
@@ -1085,5 +1088,251 @@ class BagEditClaimStateMachineTest {
         assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isFalse();
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).isZero();
         assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("W1 (deterministic gate): claimTroubled after refusal settled on storage thread while container is still COMMITTING creates no Kept and conserves items")
+    void w1_claimTroubledWhenRefusalSettledAndContainerStillCommittingDoesNotKeepOrDuplicate() throws Exception {
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        SlotContainer container = (SlotContainer) UltiRemoteBagTestHelper.getField(editing.gui, "container");
+
+        servers.writePageElsewhere(ownerId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        // Dispatch placement without pumping ticks so FrameworkSlotContainer.finishCommit remains queued.
+        placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+        assertThat(container.state()).as("precondition: container entered COMMITTING").isEqualTo(ContainerState.COMMITTING);
+        assertThat(editing.gui.isWriteSettled()).as("precondition: writeInFlight is true before writeGateReleased").isFalse();
+
+        // Settle fencedWrite(REFUSED) + settleRefunded on the storage pool before finishCommit runs on scheduler.
+        servers.awaitStorageCallsSettled();
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE))
+                .as("W1 precondition: refusal already settled and removed Kept on storage thread").isFalse();
+        assertThat(container.state())
+                .as("W1 precondition: finishCommit has not run yet, so container stays COMMITTING")
+                .isEqualTo(ContainerState.COMMITTING);
+        assertThat(editing.gui.isWriteSettled())
+                .as("W1 precondition: writeGateReleased has not run yet").isFalse();
+
+        serverA.manualPassesOnly();
+        StorageFaults claimsA = StorageFaults.install(serverA.claimService, "claims")
+                .onlyMethods("getById", "updateIf").whileHangArmed(serverA::hangArmed);
+        faults.add(claimsA);
+        claimsA.set(StorageFaults.Mode.THROW);
+
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        serverA.renewOffMainThread();
+        assertThat(serverA.mainThreadTasks).as("W1 precondition: claimTroubled queued on mainThread").isNotEmpty();
+
+        // Run mainThreadTasks (drainReturns + claimTroubled) WITHOUT pumping Bukkit scheduler ticks so container
+        // remains COMMITTING and Kept is null throughout claimTroubled.
+        drainPlayerMessages(owner);
+        serverA.runMainThread();
+        assertThat(container.state())
+                .as("W1 post-claimTroubled: finishCommit still has not run (container stays COMMITTING)")
+                .isEqualTo(ContainerState.COMMITTING);
+        List<String> troubleMsgs = drainPlayerMessages(owner);
+        assertThat(troubleMsgs)
+                .as("W1 hits deferPendingWrite branch rather than misreporting lost claim")
+                .contains("bag_storage_trouble_read_only")
+                .doesNotContain("bag_claim_lost_read_only");
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE))
+                .as("W1 guard created zero Kept record during COMMITTING").isFalse();
+        claimsA.heal();
+
+        // Let queued finishCommit + writeGateReleased and recovery passes finish, then close window.
+        servers.live().getScheduler().performTicks(4L);
+        assertThat(container.state()).as("finishCommit moved container to FAILED").isEqualTo(ContainerState.FAILED);
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        serverA.renewOffMainThread();
+        servers.awaitStorageCallsSettled();
+        serverA.runMainThread();
+        serverA.claimService.drainReturns();
+        editing.close();
+
+        org.junit.jupiter.api.Assertions.assertAll("W1 conservation and zero resurrection",
+                () -> assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isFalse(),
+                () -> assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).isZero(),
+                () -> assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).isZero(),
+                () -> assertThat(count(owner.getInventory(), Material.EMERALD)).isEqualTo(1),
+                () -> assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1),
+                () -> assertThat(servers.total(Material.DIAMOND, ownerId(), owner)).isZero());
+    }
+
+    @Test
+    @DisplayName("W2 (deterministic gate): claimTroubled after finishCommit moved container to FAILED while writeGateReleased is still queued creates no Kept and conserves items")
+    void w2_claimTroubledWhenContainerFailedAndWriteGateReleasedQueuedDoesNotKeepOrDuplicate() throws Exception {
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        SlotContainer container = (SlotContainer) UltiRemoteBagTestHelper.getField(editing.gui, "container");
+
+        // Intercept GUI's scheduler.global().execute(...) so finishCommit runs cleanly while writeGateReleased pauses.
+        java.util.concurrent.atomic.AtomicBoolean holdGuiGlobal = new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.Queue<Runnable> heldWriteGateTasks = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        Scheduler realScheduler = (Scheduler) UltiRemoteBagTestHelper.getField(editing.gui, "scheduler");
+        UltiRemoteBagTestHelper.setField(editing.gui, "scheduler",
+                gateGlobalExecute(realScheduler, holdGuiGlobal, heldWriteGateTasks));
+
+        servers.writePageElsewhere(ownerId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+        servers.awaitStorageCallsSettled();
+
+        // Pump ticks: FrameworkSlotContainer.finishCommit runs and transitions state -> FAILED, queueing writeGateReleased
+        // into heldWriteGateTasks without executing it.
+        servers.live().getScheduler().performTicks(4L);
+        assertThat(container.state()).as("W2 precondition: container state is FAILED").isEqualTo(ContainerState.FAILED);
+        assertThat((Boolean) UltiRemoteBagTestHelper.getField(editing.gui, "editRightsLost"))
+                .as("W2 precondition: editRightsLost is still false before writeGateReleased runs").isFalse();
+        assertThat(heldWriteGateTasks)
+                .as("W2 precondition: writeGateReleased is queued in controlled gate").hasSize(1);
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE))
+                .as("W2 precondition: Kept already settled and removed").isFalse();
+
+        // Renewal fails -> claimTroubled executes on main thread right inside W2.
+        serverA.manualPassesOnly();
+        StorageFaults claimsA = StorageFaults.install(serverA.claimService, "claims")
+                .onlyMethods("getById", "updateIf").whileHangArmed(serverA::hangArmed);
+        faults.add(claimsA);
+        claimsA.set(StorageFaults.Mode.THROW);
+
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        serverA.renewOffMainThread();
+        assertThat(serverA.mainThreadTasks).as("W2 precondition: claimTroubled queued on mainThread").isNotEmpty();
+
+        serverA.runMainThread();
+        serverA.claimService.drainReturns();
+        servers.live().getScheduler().performTicks(2L);
+        assertThat((Boolean) UltiRemoteBagTestHelper.getField(editing.gui, "editRightsLost"))
+                .as("W2 guard isFrozenOrEnded marked editRightsLost=true").isTrue();
+        assertThat(editing.shown(SharedDatabaseServers.TOOLBAR_SAVE_SLOT).getType())
+                .as("W2 guard switched toolbar Save to disabled red pane").isEqualTo(Material.RED_STAINED_GLASS_PANE);
+        assertThat(drainPlayerMessages(owner))
+                .as("W2 guard marks frozen window read-only quietly without false storage-trouble promise")
+                .doesNotContain("bag_storage_trouble_read_only", "bag_claim_lost_read_only");
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE))
+                .as("W2 guard created zero Kept record on FAILED container").isFalse();
+
+        // Release queued writeGateReleased and finish recovery pass.
+        claimsA.heal();
+        holdGuiGlobal.set(false);
+        Runnable gated;
+        while ((gated = heldWriteGateTasks.poll()) != null) {
+            gated.run();
+        }
+        servers.live().getScheduler().performTicks(2L);
+        assertThat(drainPlayerMessages(owner))
+                .as("released writeGateReleased delivers truthful save failure after W2")
+                .contains("msg_save_failed");
+
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        serverA.renewOffMainThread();
+        servers.awaitStorageCallsSettled();
+        serverA.runMainThread();
+        serverA.claimService.drainReturns();
+        editing.close();
+
+        org.junit.jupiter.api.Assertions.assertAll("W2 conservation and zero resurrection",
+                () -> assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isFalse(),
+                () -> assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).isZero(),
+                () -> assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).isZero(),
+                () -> assertThat(count(owner.getInventory(), Material.EMERALD)).isEqualTo(1),
+                () -> assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1),
+                () -> assertThat(servers.total(Material.DIAMOND, ownerId(), owner)).isZero());
+    }
+
+    private static void placeWithoutTickWait(Window window, int slot, Material material) {
+        window.viewer.getInventory().removeItem(new ItemStack(material));
+        window.viewer.setItemOnCursor(new ItemStack(material));
+        org.bukkit.inventory.InventoryView view = window.view();
+        org.bukkit.event.inventory.InventoryType.SlotType slotType = slot < view.getTopInventory().getSize()
+                ? org.bukkit.event.inventory.InventoryType.SlotType.CONTAINER
+                : org.bukkit.event.inventory.InventoryType.SlotType.QUICKBAR;
+        org.bukkit.event.inventory.InventoryClickEvent event = new org.bukkit.event.inventory.InventoryClickEvent(
+                view, slotType, slot,
+                org.bukkit.event.inventory.ClickType.LEFT,
+                org.bukkit.event.inventory.InventoryAction.PLACE_ALL);
+        org.bukkit.Bukkit.getPluginManager().callEvent(event);
+    }
+
+    private static List<String> drainPlayerMessages(PlayerMock player) {
+        List<String> all = new java.util.ArrayList<>();
+        String next;
+        while ((next = player.nextMessage()) != null) {
+            all.add(org.bukkit.ChatColor.stripColor(next));
+        }
+        return all;
+    }
+
+    private static Scheduler gateGlobalExecute(Scheduler delegate, java.util.concurrent.atomic.AtomicBoolean hold,
+                                               java.util.Queue<Runnable> held) {
+        TaskContext realGlobal = delegate.global();
+        TaskContext gatedGlobal = new TaskContext() {
+            @Override
+            public TaskHandle run(Runnable task) {
+                return realGlobal.run(task);
+            }
+
+            @Override
+            public TaskHandle runLater(java.time.Duration delay, Runnable task) {
+                return realGlobal.runLater(delay, task);
+            }
+
+            @Override
+            public TaskHandle runRepeating(java.time.Duration delay, java.time.Duration period,
+                                           java.util.function.Consumer<? super TaskHandle> task) {
+                return realGlobal.runRepeating(delay, period, task);
+            }
+
+            @Override
+            public <T> java.util.concurrent.CompletableFuture<T> supply(java.util.function.Supplier<? extends T> task) {
+                return realGlobal.supply(task);
+            }
+
+            @Override
+            public boolean isCurrentThread() {
+                return realGlobal.isCurrentThread();
+            }
+
+            @Override
+            public void execute(Runnable command) {
+                if (hold.get()) {
+                    held.add(command);
+                } else {
+                    realGlobal.execute(command);
+                }
+            }
+        };
+        return new Scheduler() {
+            @Override
+            public String owner() {
+                return delegate.owner();
+            }
+
+            @Override
+            public TaskContext global() {
+                return gatedGlobal;
+            }
+
+            @Override
+            public TaskContext region(org.bukkit.Location location) {
+                return delegate.region(location);
+            }
+
+            @Override
+            public TaskContext region(org.bukkit.World world, int chunkX, int chunkZ) {
+                return delegate.region(world, chunkX, chunkZ);
+            }
+
+            @Override
+            public TaskContext entity(org.bukkit.entity.Entity entity) {
+                return delegate.entity(entity);
+            }
+
+            @Override
+            public TaskContext async() {
+                return delegate.async();
+            }
+        };
     }
 }
