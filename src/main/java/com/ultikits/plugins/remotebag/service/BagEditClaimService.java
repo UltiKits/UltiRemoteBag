@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.time.Duration;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -33,10 +34,14 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 
@@ -343,6 +348,8 @@ public class BagEditClaimService {
         private final Set<String> attempts = new java.util.concurrent.CopyOnWriteArraySet<>();
         /** An attempt threw or did not answer: it may have landed. */
         private volatile boolean uncertain;
+        /** An attempt already failed or the claim was deferred, so this write is waiting for retry. */
+        private volatile boolean awaitingRetry;
         /** A read of the session's receipt still running (R3-4: one at a time). */
         private volatile Future<Boolean> receiptRead;
         private final UUID holderUuid;
@@ -367,6 +374,8 @@ public class BagEditClaimService {
         private volatile java.util.concurrent.CompletableFuture<PageWrite> pageWrite;
         /** Guarded by {@code synchronized (this)} once settled so UI callers never attach to a finished record. */
         private boolean settled;
+        /** Ensures {@code log_bag_save_pending} is logged at most once per kept write. */
+        private final AtomicBoolean pendingLogged = new AtomicBoolean();
 
         private Kept(String id, String token, UUID holderUuid, UUID ownerUuid, int page, ItemStack[] items,
                      String contents, RemoteBagService.PageRead base) {
@@ -378,6 +387,10 @@ public class BagEditClaimService {
             this.items = items;
             this.contents = contents;
             this.base = base;
+        }
+
+        private boolean markPendingLogged() {
+            return pendingLogged.compareAndSet(false, true);
         }
     }
 
@@ -960,13 +973,19 @@ public class BagEditClaimService {
             }
             return settled;
         }
+        AtomicReference<Kept> targetRef = new AtomicReference<>();
         String attempt = UUID.randomUUID().toString();
-        Future<WriteOutcome> write = submit(() -> fencedWrite(claim, ownerUuid, page, items, contents, base, attempt,
-                java.util.Collections.<String>emptySet()));
+        FutureTask<WriteOutcome> write = newWriteTask(targetRef, () -> fencedWrite(
+                claim, ownerUuid, page, items, contents, base, attempt, java.util.Collections.emptySet()));
         Kept record = keep(id, claim.token, holderUuid, ownerUuid, page, items, contents, base, attempt, write);
         PageWrite alreadySettled = attachUiOutcome(record, settled, contents, page, ownerUuid);
         if (alreadySettled != null) {
             settled.complete(alreadySettled);
+            return settled;
+        }
+        if (record.inFlight == write) {
+            targetRef.set(record);
+            submitPreparedWrite(record, write);
         }
         return settled;
     }
@@ -1070,6 +1089,23 @@ public class BagEditClaimService {
         return write == null ? null : ItemReturns.deepCopy(write.items);
     }
 
+    /**
+     * Whether this page's kept write has already failed an attempt or has no attempt currently running, so it is
+     * waiting for the background retry pass rather than an active first write.
+     */
+    public boolean isSaveAwaitingRetry(UUID ownerUuid, int page) {
+        Kept write = kept.get(RemoteBagEditClaim.idOf(ownerUuid, page));
+        return write != null && write.awaitingRetry;
+    }
+
+    /** Logs {@code log_bag_save_pending} once when a UI action stops waiting on an unsettled kept write. */
+    public void noteSavePending(UUID ownerUuid, int page) {
+        Kept write = kept.get(RemoteBagEditClaim.idOf(ownerUuid, page));
+        if (write != null) {
+            logPendingOnce(write, null);
+        }
+    }
+
     private PageWrite attachUiOutcome(Kept pending, CompletableFuture<PageWrite> settled, String contents,
                                       int page, UUID ownerUuid) {
         warnIfContentsDiffer(pending, contents, page, ownerUuid);
@@ -1125,6 +1161,9 @@ public class BagEditClaimService {
                 created.attempts.add(attempt);
                 created.uncertain = true;
             }
+            if (running == null) {
+                created.awaitingRetry = true;
+            }
             created.inFlight = running;
             resolved[0] = created;
             return created;
@@ -1137,8 +1176,72 @@ public class BagEditClaimService {
         return write;
     }
 
+    private void logPendingOnce(Kept write, Throwable cause) {
+        if (write.markPendingLogged()) {
+            logKept(cause, write.holderUuid, write.ownerUuid, write.page);
+        }
+    }
+
     private void logKept(Throwable cause, UUID holderUuid, UUID ownerUuid, int page) {
-        plugin.getLogger().warn(cause, bagText.log("log_bag_save_pending", nameOf(holderUuid), nameOf(ownerUuid), String.valueOf(page)));
+        String message = bagText.log("log_bag_save_pending", nameOf(holderUuid), nameOf(ownerUuid), String.valueOf(page));
+        if (cause == null) {
+            plugin.getLogger().warn(message);
+        } else {
+            plugin.getLogger().warn(cause, message);
+        }
+    }
+
+    private FutureTask<WriteOutcome> newWriteTask(AtomicReference<Kept> targetRef, Callable<WriteOutcome> call) {
+        return new FutureTask<>(call) {
+            @Override
+            protected void done() {
+                Kept target = targetRef.get();
+                if (target != null) {
+                    onWriteAttemptCompleted(target);
+                }
+            }
+        };
+    }
+
+    private void submitPreparedWrite(Kept write, FutureTask<WriteOutcome> task) {
+        try {
+            storage().execute(task);
+        } catch (RejectedExecutionException e) {
+            if (write.inFlight == task) {
+                write.inFlight = null;
+            }
+        }
+    }
+
+    private void onWriteAttemptCompleted(Kept target) {
+        ScheduledExecutorService task = renewer;
+        if (task == null || task.isShutdown()) {
+            return;
+        }
+        try {
+            task.execute(() -> settleCompletedWrite(target));
+        } catch (RejectedExecutionException ignored) {
+            // Shutting down: flushKept runs under passLock on the disabling thread.
+        }
+    }
+
+    private void settleCompletedWrite(Kept write) {
+        passLock.lock();
+        try {
+            if (kept.get(write.id) != write) {
+                return;
+            }
+            Future<WriteOutcome> running = write.inFlight;
+            if (running == null || !running.isDone()) {
+                return;
+            }
+            write.inFlight = null;
+            if (!settleKept(write, running) && write.abandoned) {
+                settleAbandoned(write, backgroundDeadlineMillis());
+            }
+        } finally {
+            passLock.unlock();
+        }
     }
 
     /**
@@ -1644,10 +1747,12 @@ public class BagEditClaimService {
             String attempt = UUID.randomUUID().toString();
             Set<String> earlier = new java.util.HashSet<>(write.attempts);
             write.attempts.add(attempt);
-            Future<WriteOutcome> next = submit(() -> fencedWrite(claim, write.ownerUuid, write.page, write.items,
-                    write.contents, write.base, attempt, earlier));
+            AtomicReference<Kept> targetRef = new AtomicReference<>(write);
+            FutureTask<WriteOutcome> next = newWriteTask(targetRef, () -> fencedWrite(claim, write.ownerUuid,
+                    write.page, write.items, write.contents, write.base, attempt, earlier));
             write.inFlight = next;
             started.put(write, next);
+            submitPreparedWrite(write, next);
         }
         // Every receipt read is started before any is waited for, then each waits only for what is left.
         for (Kept write : abandonedNow) {
@@ -1664,6 +1769,7 @@ public class BagEditClaimService {
                 entry.getValue().get(Math.max(0L, until - System.nanoTime()), TimeUnit.NANOSECONDS);
             } catch (TimeoutException e) {
                 write.uncertain = true;
+                write.awaitingRetry = true;
                 continue;
             } catch (ExecutionException e) {
                 // Settled below.
@@ -1704,6 +1810,12 @@ public class BagEditClaimService {
         } catch (ExecutionException e) {
             // It may have committed before the error reached this server (R2-1): decided by the record row later.
             write.uncertain = true;
+            write.awaitingRetry = true;
+            logPendingOnce(write, e.getCause());
+            return false;
+        } catch (CancellationException e) {
+            write.uncertain = true;
+            write.awaitingRetry = true;
             return false;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -1973,13 +2085,14 @@ public class BagEditClaimService {
             }
             pass(Math.min(left, backgroundDeadlineMillis()));
             left = TimeUnit.NANOSECONDS.toMillis(until - System.nanoTime());
-            if (left > 0L && !kept.isEmpty()) {
-                try {
-                    Thread.sleep(Math.min(50L, left));
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
+            if (kept.isEmpty() || left <= 50L) {
+                return;
+            }
+            try {
+                Thread.sleep(50L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
             }
         }
     }

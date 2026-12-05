@@ -148,33 +148,39 @@ public class BagCommand extends BaseCommandExecutor {
      */
     @CmdMapping(format = "save")
     public void saveBag(@CmdSender Player player) {
-        // 7.x writes every change the moment it is made, so this command has no page copy to flush: it waits
-        // for the write of the page the sender is looking at, which is the save they mean.
-        RemoteBagContentGUI.FlushOutcome flushed = RemoteBagContentGUI.flushOpenEditPage(player);
-        if (flushed == RemoteBagContentGUI.FlushOutcome.NOT_WRITTEN) {
-            // The page's own write did not settle inside its window: the honest answer is "not saved yet"
-            // (gate 2 Codex P2); reporting a save here would contradict it.
-            bagText.send(player, "msg_save_pending");
-            return;
-        }
+        // 7.x writes every change the moment it is made, so this command has no page copy to flush: it observes
+        // the write of the page the sender is looking at asynchronously (never blocking the server thread) and
+        // replies with the real outcome once that write settles or hits the pending timeout.
+        RemoteBagContentGUI.flushOpenEditPage(player, flushed -> {
+            if (flushed == RemoteBagContentGUI.FlushOutcome.NOT_WRITTEN) {
+                bagText.send(player, "msg_save_pending");
+                return;
+            }
+            if (flushed == RemoteBagContentGUI.FlushOutcome.FAILED) {
+                bagText.send(player, "msg_save_failed");
+                return;
+            }
+            if (flushed == RemoteBagContentGUI.FlushOutcome.FAILED_REPORTED_BY_WINDOW) {
+                return;
+            }
 
-        if (lockService.hasSavePending(player.getUniqueId())) {
-            // A save of the sender's is still being written: not saved yet, whatever else was (gate 2 Codex P2).
-            bagText.send(player, "msg_save_pending");
-            return;
-        }
+            if (lockService.hasSavePending(player.getUniqueId())) {
+                bagText.send(player, "msg_save_pending");
+                return;
+            }
 
-        if (flushed == RemoteBagContentGUI.FlushOutcome.WRITTEN) {
-            bagText.send(player, "bag_saved_manually");
-            return;
-        }
+            if (flushed == RemoteBagContentGUI.FlushOutcome.WRITTEN) {
+                bagText.send(player, "bag_saved_manually");
+                return;
+            }
 
-        // Nothing was open: every page this server holds of the sender's is already stored.
-        if (!bagService.hasCachedPages(player.getUniqueId())) {
-            bagText.send(player, "msg_nothing_to_save");
-        } else {
-            bagText.send(player, "bag_saved_manually");
-        }
+            // Nothing was open: every page this server holds of the sender's is already stored.
+            if (!bagService.hasCachedPages(player.getUniqueId())) {
+                bagText.send(player, "msg_nothing_to_save");
+            } else {
+                bagText.send(player, "bag_saved_manually");
+            }
+        });
     }
     
     // ==================== 管理员命令 ====================

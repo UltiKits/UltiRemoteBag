@@ -159,27 +159,23 @@ class BagEditClaimServiceFailureTest {
         oldPool.shutdownNow();
         java.util.concurrent.ExecutorService pool = mock(java.util.concurrent.ExecutorService.class);
         java.util.concurrent.Future<Object> renewal = mock(java.util.concurrent.Future.class);
-        java.util.concurrent.Future<Object> save = mock(java.util.concurrent.Future.class);
         when(pool.submit(org.mockito.ArgumentMatchers.<java.util.concurrent.Callable<Object>>any()))
-                .thenReturn(renewal, save);
+                .thenReturn(renewal);
+        java.util.concurrent.atomic.AtomicLong renewalDoneNanos = new java.util.concurrent.atomic.AtomicLong(-1L);
         when(renewal.get(org.mockito.ArgumentMatchers.anyLong(), any(java.util.concurrent.TimeUnit.class)))
                 .thenAnswer(call -> {
                     // Deliberately spend part of the budget, not a delay used to guess whether a write settled.
                     new java.util.concurrent.CountDownLatch(1).await(200L, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    renewalDoneNanos.set(System.nanoTime());
                     throw new java.util.concurrent.TimeoutException("renewal still running");
-                });
-        java.util.concurrent.atomic.AtomicLong saveAllowance = new java.util.concurrent.atomic.AtomicLong(-1L);
-        when(save.get(org.mockito.ArgumentMatchers.anyLong(), any(java.util.concurrent.TimeUnit.class)))
-                .thenAnswer(call -> {
-                    saveAllowance.set(call.<java.util.concurrent.TimeUnit>getArgument(1)
-                            .toMillis(call.<Long>getArgument(0)));
-                    throw new java.util.concurrent.TimeoutException("save still running");
                 });
         UltiRemoteBagTestHelper.setField(service, "storage", pool);
 
         service.renewDue();
+        long saveAllowance = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                System.nanoTime() - renewalDoneNanos.get());
 
-        assertThat(saveAllowance.get()).as("save only gets the remainder of the 300 ms pass")
+        assertThat(saveAllowance).as("save only gets the remainder of the 300 ms pass")
                 .isBetween(0L, 150L);
     }
 

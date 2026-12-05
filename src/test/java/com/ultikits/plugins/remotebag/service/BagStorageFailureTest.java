@@ -894,10 +894,14 @@ class BagStorageFailureTest {
     @Test
     @DisplayName("R2-1 (N1): a save that landed although it reported an error is not given back at disable, the database still down")
     void aLandedSaveThatReportedAnErrorIsNotGivenBackAtDisable() throws Exception {
+        serverA.manualPassesOnly();
         StorageFaults bagsA = bagsOf(serverA).onlyMethods("transaction", "updateIf");
         // 7.x: the put-in's write commits and then reports an error.
         Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.COMMIT_THEN_THROW));
         editing.close();
+        assertThat(serverA.awaitUntil("COMMIT_THEN_THROW write attempt failed on storage",
+                () -> serverA.claimService.isSaveAwaitingRetry(ownerId(), PAGE))).isTrue();
+        servers.awaitStorageCallsSettled();
         bagsA.onlyMethods();
         bagsA.set(StorageFaults.Mode.THROW);
 
@@ -911,11 +915,15 @@ class BagStorageFailureTest {
     @Test
     @DisplayName("R2-1 (N2): a save that landed although it reported an error is not given back when the claim is later found lost")
     void aLandedSaveThatReportedAnErrorIsNotGivenBackAfterATakeover() throws Exception {
+        serverA.manualPassesOnly();
         StorageFaults bagsA = bagsOf(serverA).onlyMethods("transaction", "updateIf");
         StorageFaults claimsA = claimsOf(serverA);
         // 7.x: the put-in's write commits and then reports an error.
         Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.COMMIT_THEN_THROW));
         editing.close();
+        assertThat(serverA.awaitUntil("COMMIT_THEN_THROW write attempt failed on storage",
+                () -> serverA.claimService.isSaveAwaitingRetry(ownerId(), PAGE))).isTrue();
+        servers.awaitStorageCallsSettled();
         bagsA.onlyMethods();
         bagsA.set(StorageFaults.Mode.THROW);
         claimsA.set(StorageFaults.Mode.THROW);
@@ -1406,6 +1414,9 @@ class BagStorageFailureTest {
         BagCommand commandOnA = serverA.command();
 
         commandOnA.saveBag(owner);
+        // saveBag does not block the server thread; advance the scheduler past the 2s wait deadline.
+        servers.live().getScheduler().performTicks(45L);
+        serverA.runMainThread();
 
         List<String> said = messages(owner);
         assertThat(said).as("not reported as saved").doesNotContain("bag_saved_manually");
@@ -1618,8 +1629,8 @@ class BagStorageFailureTest {
         // 7.x: the take-out's write is the save that hosts the racing renewal, as the close-time save was in 6.x.
         first.pickUp(SLOT);
         SharedDatabaseServers.returnCursorToInventory(owner);
-        assertThat(serverA.awaitUntil("T1's write settled or was kept",
-                () -> first.gui.isWriteSettled() || serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
+        assertThat(serverA.awaitUntil("T1's healthy write settled cleanly",
+                () -> first.gui.isWriteSettled() && !serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
         first.close();
 
         Window second = serverA.openAsOwner(owner, PAGE);

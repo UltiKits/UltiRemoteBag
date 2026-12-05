@@ -601,6 +601,10 @@ class BagEditClaimStateMachineTest {
                 .onlyMethods("updateIf").whileHangArmed(serverA::hangArmed);
         faults.add(claimsA);
 
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .onlyMethods("transaction", "updateIf").whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+
         java.util.concurrent.CountDownLatch r1Entered = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.CountDownLatch r1Release = new java.util.concurrent.CountDownLatch(1);
         claimsA.onceBefore(() -> {
@@ -627,25 +631,30 @@ class BagEditClaimStateMachineTest {
         assertThat(count(owner.getInventory(), Material.EMERALD)).as("emerald left inventory for bag").isZero();
         assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isTrue();
 
-        // Release R1 -> R1 throws and releases synchronized(claim); write1 immediately completes LANDED.
+        // Hold write1 inside bagsA until P1 holds renewer/passLock in R2, then release write1 so it finishes LANDED
+        // while P1 is mid-renewClaims (before settleCompletedWrite or attemptKeptWrites can run).
+        java.util.concurrent.CountDownLatch write1Entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch write1Release = new java.util.concurrent.CountDownLatch(1);
+        bagsA.onceBefore(() -> {
+            write1Entered.countDown();
+            try {
+                write1Release.await(5L, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        // Release R1 -> R1 throws and releases synchronized(claim); write1 passes fence() and stops at bagsA before landing.
         r1Release.countDown();
-        assertThat(serverA.awaitUntil("write1 finished LANDED on storagePool before P1",
-                () -> count(servers.storedPage(ownerId(), PAGE), Material.EMERALD) == 1)).isTrue();
+        assertThat(write1Entered.await(5L, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
 
-        // Wait for storage pool to finish write1's fencedWrite Future completely so inFlight.isDone() is true.
-        java.lang.Object keptMap = com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper
-                .getField(serverA.claimService, "kept");
-        @SuppressWarnings("unchecked")
-        java.util.Map<String, Object> entries = (java.util.Map<String, Object>) keptMap;
-        Object keptEntry = entries.values().iterator().next();
-        @SuppressWarnings("unchecked")
-        java.util.concurrent.Future<?> write1Future = (java.util.concurrent.Future<?>) com.ultikits.plugins.remotebag
-                .UltiRemoteBagTestHelper.getField(keptEntry, "inFlight");
-        write1Future.get(5L, java.util.concurrent.TimeUnit.SECONDS);
-
-        // P1 sees R1 ExecutionException -> queues claimTroubled -> starts R2 and waits on R2.
+        // Open a second player's claim so P1 can hold renewer/passLock on other's renewal WITHOUT taking
+        // synchronized(ownerClaim), letting write1 commit LANDED while claimTroubled is queued for owner!
+        Window otherWin = serverA.openAsOwner(other, PAGE);
+        assertThat(otherWin.isEdit()).as("precondition: other edits its own page").isTrue();
         java.util.concurrent.CountDownLatch r2Entered = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.CountDownLatch r2Release = new java.util.concurrent.CountDownLatch(1);
+        claimsA.onlyFirstArgument(row -> row instanceof RemoteBagEditClaim
+                && other.getUniqueId().toString().equals(((RemoteBagEditClaim) row).getPlayerUuid()));
         claimsA.onceBefore(() -> {
             r2Entered.countDown();
             try {
@@ -655,17 +664,37 @@ class BagEditClaimStateMachineTest {
             }
         });
 
+        // P1 settles R1 (queues claimTroubled), then waits on other's R2 under passLock/renewer.
+        com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper.setField(serverA.claimService, "renewTickMillis", 5_000L);
         serverA.advance(TIMEOUT_MS / 3 + 1);
         java.util.concurrent.Future<?> p1 = serverA.submitManualPass();
         assertThat(r2Entered.await(5L, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-        // Main thread runs claimTroubled right while P1 is mid-renewClaims (before attemptKeptWrites!).
         assertThat(serverA.awaitUntil("claimTroubled queued", () -> !serverA.mainThreadTasks.isEmpty())).isTrue();
+
+        // Now write1 commits LANDED and its future completes (inFlight.isDone() == true) while passLock is held!
+        java.lang.Object keptMap = com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper
+                .getField(serverA.claimService, "kept");
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, Object> entries = (java.util.Map<String, Object>) keptMap;
+        Object keptEntry = entries.values().iterator().next();
+        @SuppressWarnings("unchecked")
+        java.util.concurrent.Future<?> write1Future = (java.util.concurrent.Future<?>) com.ultikits.plugins.remotebag
+                .UltiRemoteBagTestHelper.getField(keptEntry, "inFlight");
+        write1Release.countDown();
+        write1Future.get(5L, java.util.concurrent.TimeUnit.SECONDS);
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
+                .as("write1 finished LANDED on storagePool before main thread handles claimTroubled").isEqualTo(1);
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE))
+                .as("kept record still awaits settlement while P1 holds passLock").isTrue();
+
+        // Main thread runs claimTroubled while write1 awaits settlement with inFlight.isDone() == true!
         serverA.runMainThread();
         assertThat(messagesWithin(serverA, owner, 500L))
                 .as("trouble notice sent on claimTroubled").contains("bag_storage_trouble_read_only");
 
         r2Release.countDown();
         p1.get(10L, java.util.concurrent.TimeUnit.SECONDS);
+        otherWin.close();
         backgroundPassUntil(serverA, "write1 settles cleanly",
                 () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
         servers.live().getScheduler().performTicks(4L);

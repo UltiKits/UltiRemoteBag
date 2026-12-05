@@ -277,6 +277,8 @@ class BagEditClaimTest {
                 .isEqualTo(Material.DIAMOND);
         SharedDatabaseServers.returnCursorToInventory(owner);
         editing.close();
+        assertThat(serverA.awaitUntil("A's close write is stored",
+                () -> count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND) == 0)).isTrue();
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).as("and its save is written").isZero();
     }
 
@@ -343,6 +345,8 @@ class BagEditClaimTest {
         taking.pickUp(SLOT);
         taking.close();
 
+        assertThat(serverB.awaitUntil("B's edit is stored",
+                () -> count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND) == 0)).isTrue();
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).as("B's edit is stored").isZero();
         assertThat(count(admin.getInventory(), Material.DIAMOND)).isEqualTo(1);
     }
@@ -393,6 +397,8 @@ class BagEditClaimTest {
         SharedDatabaseServers.returnCursorToInventory(owner);
 
         serverA.quit(owner);
+        assertThat(serverA.awaitUntil("quit save stored and claim released",
+                () -> count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND) == 0 && !held(claim()))).isTrue();
         RemoteBagEditClaim released = claim();
         serverA.advance(TIMEOUT_MS);
         serverA.renewOffMainThread();

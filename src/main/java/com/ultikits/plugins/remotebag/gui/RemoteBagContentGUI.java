@@ -13,6 +13,7 @@ import com.ultikits.plugins.remotebag.util.SoundUtil;
 import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
 import com.ultikits.ultitools.item.ItemSpec;
 import com.ultikits.ultitools.scheduling.Scheduler;
+import com.ultikits.ultitools.scheduling.TaskHandle;
 import com.ultikits.ultitools.text.Text;
 import com.ultikits.ultitools.ui.Ack;
 import com.ultikits.ultitools.ui.BindingMode;
@@ -22,6 +23,7 @@ import com.ultikits.ultitools.ui.ContainerSnapshot;
 import com.ultikits.ultitools.ui.ContainerSpec;
 import com.ultikits.ultitools.ui.ContainerState;
 import com.ultikits.ultitools.ui.Disposition;
+import com.ultikits.ultitools.ui.EndOutcome;
 import com.ultikits.ultitools.ui.Grid;
 import com.ultikits.ultitools.ui.GridItem;
 import com.ultikits.ultitools.ui.GridSession;
@@ -43,13 +45,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * One bag page, shown and edited through the framework's UI service (UltiTools-API 7.1.0).
@@ -668,19 +672,44 @@ public final class RemoteBagContentGUI {
         reloadContainer();
     }
 
-    /** The editor's Save: wait for the page's write, or say that nothing is waiting to be written. */
+    /** The editor's Save: report when the page's in-flight write settles (never blocking the server thread). */
     private void saveButtonClicked() {
         CompletableFuture<CommitOutcome> pending = inFlightCommit;
+        BagEditClaimService claims = lockService.getClaimService();
         if (pending == null) {
+            if (claims != null && claims.hasKeptWrite(ownerUuid, pageNum)) {
+                claims.noteSavePending(ownerUuid, pageNum);
+                bagText.send(viewer, "msg_save_pending");
+                return;
+            }
             bagText.send(viewer, "message.nothing_to_save");
             return;
         }
-        if (await(pending)) {
-            SoundUtil.playCloseSound(viewer, config);
-            bagText.send(viewer, "msg_bag_saved");
-        } else {
-            bagText.send(viewer, "message.saving_read_only");
+        if (claims != null && claims.isSaveAwaitingRetry(ownerUuid, pageNum)) {
+            claims.noteSavePending(ownerUuid, pageNum);
+            bagText.send(viewer, "msg_save_pending");
+            return;
         }
+        awaitStageWithin(pending, outcome -> outcome == CommitOutcome.WRITTEN || outcome == CommitOutcome.UNCHANGED
+                ? AsyncWaitOutcome.WRITTEN : AsyncWaitOutcome.FAILED, state -> {
+            if (!viewer.isOnline()) {
+                return;
+            }
+            if (state == AsyncWaitOutcome.WRITTEN) {
+                SoundUtil.playCloseSound(viewer, config);
+                bagText.send(viewer, "msg_bag_saved");
+            } else if (state == AsyncWaitOutcome.TIMED_OUT) {
+                if (claims != null && claims.hasKeptWrite(ownerUuid, pageNum)) {
+                    claims.noteSavePending(ownerUuid, pageNum);
+                    bagText.send(viewer, "msg_save_pending");
+                } else {
+                    bagText.send(viewer, "message.saving_read_only");
+                }
+            } else if (claims != null && claims.hasKeptWrite(ownerUuid, pageNum)) {
+                claims.noteSavePending(ownerUuid, pageNum);
+                bagText.send(viewer, "msg_save_pending");
+            }
+        });
     }
 
     /**
@@ -694,16 +723,49 @@ public final class RemoteBagContentGUI {
         }
     }
 
-    /** Waits at most {@link #WAIT_FOR_WRITE_MILLIS} for a write the viewer is being told about. */
-    private boolean await(CompletableFuture<CommitOutcome> pending) {
+    private enum AsyncWaitOutcome { WRITTEN, TIMED_OUT, FAILED }
+
+    /**
+     * Observes a commit/end stage on the server thread without ever blocking it on {@code Future#get}, delivering
+     * either the real completion outcome or a non-blocking {@link #WAIT_FOR_WRITE_MILLIS} timeout once.
+     */
+    private <T> void awaitStageWithin(CompletableFuture<T> stage, Function<T, AsyncWaitOutcome> classifier,
+                                      Consumer<AsyncWaitOutcome> callback) {
+        if (stage.isDone()) {
+            callback.accept(completedOutcome(stage, classifier));
+            return;
+        }
+        AtomicBoolean completed = new AtomicBoolean();
+        TaskHandle[] timerRef = new TaskHandle[1];
+        timerRef[0] = scheduler.global().runLater(Duration.ofMillis(WAIT_FOR_WRITE_MILLIS), () -> {
+            if (completed.compareAndSet(false, true)) {
+                callback.accept(AsyncWaitOutcome.TIMED_OUT);
+            }
+        });
+        stage.whenComplete((value, failure) -> {
+            Runnable deliver = () -> {
+                if (completed.compareAndSet(false, true)) {
+                    TaskHandle timer = timerRef[0];
+                    if (timer != null) {
+                        timer.cancel();
+                    }
+                    callback.accept(failure != null ? AsyncWaitOutcome.FAILED : classifier.apply(value));
+                }
+            };
+            if (scheduler.global().isCurrentThread()) {
+                deliver.run();
+            } else {
+                scheduler.global().execute(deliver);
+            }
+        });
+    }
+
+    private static <T> AsyncWaitOutcome completedOutcome(CompletableFuture<T> stage,
+                                                         Function<T, AsyncWaitOutcome> classifier) {
         try {
-            CommitOutcome outcome = pending.get(WAIT_FOR_WRITE_MILLIS, TimeUnit.MILLISECONDS);
-            return outcome == CommitOutcome.WRITTEN || outcome == CommitOutcome.UNCHANGED;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
-        } catch (ExecutionException | TimeoutException e) {
-            return false;
+            return classifier.apply(stage.join());
+        } catch (CompletionException | CancellationException e) {
+            return AsyncWaitOutcome.FAILED;
         }
     }
 
@@ -748,25 +810,29 @@ public final class RemoteBagContentGUI {
      * own session's claim, and drops the read cache of a player who is not on this server. Idempotent.
      */
     private void settleClose() {
+        settleClose(false);
+    }
+
+    private void settleClose(boolean disabling) {
         if (settled()) {
             return;
         }
         if (!org.bukkit.Bukkit.isPrimaryThread()) {
             // A container belongs to the server thread, and its answer must be applied there; a close reported
             // from anywhere else is ordered onto it rather than run against container state it may not touch.
-            scheduler.global().execute(this::settleCloseNow);
+            scheduler.global().execute(() -> settleCloseNow(disabling));
             return;
         }
-        settleCloseNow();
+        settleCloseNow(disabling);
     }
 
-    private void settleCloseNow() {
+    private void settleCloseNow(boolean disabling) {
         OPEN.remove(viewer.getUniqueId(), this);
         try {
             if (container != null) {
                 // The framework's own end-of-container commit runs the store for any change this page has not
                 // written yet; a write already in flight is joined, not started again.
-                awaitContainerEnd(container.end());
+                awaitContainerEnd(container.end(), disabling);
             }
         } finally {
             releaseLock();
@@ -784,19 +850,67 @@ public final class RemoteBagContentGUI {
     }
 
     /**
-     * Ends a container and gives its write the same bounded wait 6.x gave a close-time save: one storage call's
-     * deadline. A write that does not answer in that time is kept and retried by the claim service, which holds the
-     * page's claim until it settles, so waiting here is a courtesy to the next writer, not a correctness rule.
+     * Ends a container without blocking the server thread on its {@code end()} stage (which completes only once
+     * the container's commit finishes on the server thread itself). Unsettled writes remain kept by the claim
+     * service and the viewer is notified once if settlement stays pending past {@link #WAIT_FOR_WRITE_MILLIS} or fails.
      */
-    private void awaitContainerEnd(CompletionStage<?> ending) {
+    private void awaitContainerEnd(CompletionStage<EndOutcome> ending, boolean disabling) {
+        if (ending == null) {
+            return;
+        }
+        CompletableFuture<EndOutcome> future = ending.toCompletableFuture();
+        if (future.isDone()) {
+            logIfEndFailed(future);
+            return;
+        }
+        if (disabling) {
+            future.whenComplete((outcome, failure) -> {
+                if (failure != null) {
+                    plugin.getLogger().warn(failure, bagText.log("log_bag_update_failed"));
+                }
+            });
+            return;
+        }
+        BagEditClaimService claims = lockService.getClaimService();
+        if (claims != null && claims.isSaveAwaitingRetry(ownerUuid, pageNum)) {
+            claims.noteSavePending(ownerUuid, pageNum);
+            if (viewer.isOnline()) {
+                bagText.send(viewer, "msg_save_pending");
+            }
+            future.whenComplete((outcome, failure) -> {
+                if (failure != null) {
+                    plugin.getLogger().warn(failure, bagText.log("log_bag_update_failed"));
+                }
+            });
+            return;
+        }
+        awaitStageWithin(future, outcome -> outcome == EndOutcome.UNKNOWN_KEPT_BY_STORE
+                || outcome == EndOutcome.REFUSED_RETURNED ? AsyncWaitOutcome.FAILED : AsyncWaitOutcome.WRITTEN,
+                state -> {
+            if (future.isDone() && future.isCompletedExceptionally()) {
+                logIfEndFailed(future);
+            }
+            if (state == AsyncWaitOutcome.WRITTEN) {
+                return;
+            }
+            if (claims != null && claims.hasKeptWrite(ownerUuid, pageNum)) {
+                claims.noteSavePending(ownerUuid, pageNum);
+                if (viewer.isOnline()) {
+                    bagText.send(viewer, "msg_save_pending");
+                }
+            } else if (state == AsyncWaitOutcome.FAILED && viewer.isOnline()) {
+                bagText.send(viewer, "msg_save_failed");
+            }
+        });
+    }
+
+    private void logIfEndFailed(CompletableFuture<EndOutcome> future) {
         try {
-            ending.toCompletableFuture().get(WAIT_FOR_WRITE_MILLIS, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (ExecutionException e) {
+            future.join();
+        } catch (CompletionException e) {
             plugin.getLogger().warn(e.getCause(), bagText.log("log_bag_update_failed"));
-        } catch (TimeoutException e) {
-            // Still going: the claim service keeps the page's changes and its claim until it lands or is refused.
+        } catch (CancellationException ignored) {
+            // Container ended abnormally; nothing left to log.
         }
     }
 
@@ -923,7 +1037,7 @@ public final class RemoteBagContentGUI {
         }
     }
 
-    /** What {@link #flushOpenEditPage} did; three answers, as in 6.x, because the caller must not claim a save. */
+    /** What {@link #flushOpenEditPage} did; answers never block the main thread. */
     public enum FlushOutcome {
         /** No flushable page was open; nothing was written (nothing is ever written from the cache). */
         NO_OPEN_PAGE,
@@ -934,34 +1048,63 @@ public final class RemoteBagContentGUI {
          * {@code BagLockService#hasSavePending} is that question.
          */
         WRITTEN,
-        /** The open page did not write: it no longer holds edit authority, or its write has not settled. */
-        NOT_WRITTEN
+        /** The open page did not finish storing yet and remains kept in the claim service. */
+        NOT_WRITTEN,
+        /** The write failed/refused without staying kept while the window had already ended. */
+        FAILED,
+        /** The write failed/refused without staying kept and the open window already reported failure. */
+        FAILED_REPORTED_BY_WINDOW
     }
 
     /**
-     * Waits for the write of the edit page {@code viewer} has open, so {@code /bag save} can report the page they
-     * are looking at. It never starts a write of its own: every change was written when it was made.
+     * Observes the write of the edit page {@code viewer} has open without blocking the server thread, so
+     * {@code /bag save} can answer truthfully when the outcome arrives (or after {@link #WAIT_FOR_WRITE_MILLIS} if
+     * still pending). Never starts a write of its own: every change was written when it was made.
      *
      * <p>The page must also be a page of the sender's OWN bag: an administrator looking at somebody else's bag
      * through {@code /bag see} holds a page whose viewer is the admin and whose owner is the target, and writing it
      * from this command would write the target's data on a command about the sender. A read-only page is skipped
      * for the same reason: writing a stale view back would overwrite the owner's page.
      */
-    public static FlushOutcome flushOpenEditPage(Player viewer) {
+    public static void flushOpenEditPage(Player viewer, Consumer<FlushOutcome> callback) {
         if (viewer == null) {
-            return FlushOutcome.NO_OPEN_PAGE;
+            callback.accept(FlushOutcome.NO_OPEN_PAGE);
+            return;
         }
         RemoteBagContentGUI window = OPEN.get(viewer.getUniqueId());
         if (window == null || !window.isEditable() || !viewer.getUniqueId().equals(window.ownerUuid)) {
-            return FlushOutcome.NO_OPEN_PAGE;
+            callback.accept(FlushOutcome.NO_OPEN_PAGE);
+            return;
         }
         // 7.x writes every change as it is made: with no commit of this page in flight there is nothing
         // left unsaved -- a write that did not land is kept by the claim service, which the caller asks
         // about separately (hasSavePending) -- so the page counts as written, and the command can answer
         // the clean-page case as decided ("no changes / already saved", design of 2026-12-05).
         CompletableFuture<CommitOutcome> pending = window.inFlightCommit;
-        return pending == null ? FlushOutcome.WRITTEN
-                : window.await(pending) ? FlushOutcome.WRITTEN : FlushOutcome.NOT_WRITTEN;
+        if (pending == null) {
+            callback.accept(FlushOutcome.WRITTEN);
+            return;
+        }
+        BagEditClaimService claims = window.lockService.getClaimService();
+        if (claims != null && claims.isSaveAwaitingRetry(window.ownerUuid, window.pageNum)) {
+            claims.noteSavePending(window.ownerUuid, window.pageNum);
+            callback.accept(FlushOutcome.NOT_WRITTEN);
+            return;
+        }
+        window.awaitStageWithin(pending, outcome -> outcome == CommitOutcome.WRITTEN || outcome == CommitOutcome.UNCHANGED
+                ? AsyncWaitOutcome.WRITTEN : AsyncWaitOutcome.FAILED, state -> {
+            if (state == AsyncWaitOutcome.WRITTEN) {
+                callback.accept(FlushOutcome.WRITTEN);
+            } else if (state == AsyncWaitOutcome.TIMED_OUT
+                    || (claims != null && claims.hasKeptWrite(window.ownerUuid, window.pageNum))) {
+                if (claims != null) {
+                    claims.noteSavePending(window.ownerUuid, window.pageNum);
+                }
+                callback.accept(FlushOutcome.NOT_WRITTEN);
+            } else {
+                callback.accept(window.ended ? FlushOutcome.FAILED : FlushOutcome.FAILED_REPORTED_BY_WINDOW);
+            }
+        });
     }
 
     /**
@@ -987,7 +1130,7 @@ public final class RemoteBagContentGUI {
      */
     public static void keepOpenEditWindowsForDisable() {
         for (RemoteBagContentGUI window : List.copyOf(OPEN.values())) {
-            window.settleClose();
+            window.settleClose(true);
         }
     }
 

@@ -629,6 +629,16 @@ public final class SharedDatabaseServers {
             claimService.init();
         }
 
+        /**
+         * Restarts this server's claim service with production's default {@code 1000 ms} renewal interval instead
+         * of the harness's fast {@code 100 ms} tick, so fast write-completion callbacks are exercised without a
+         * fast periodic poll masking delays.
+         */
+        public void useProductionRenewalTick() throws Exception {
+            claimService.shutdown();
+            startClaimService(1_000L);
+        }
+
         /** The main thread runs the work queued for it (it was stalled until now). */
         public void runMainThread() {
             Runnable task;

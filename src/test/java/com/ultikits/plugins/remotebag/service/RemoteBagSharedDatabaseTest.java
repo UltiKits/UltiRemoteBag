@@ -122,6 +122,8 @@ class RemoteBagSharedDatabaseTest {
         assertThat(ownersPage.isEdit()).as("precondition: the owner edits the page on B").isTrue();
         ownersPage.pickUp(SLOT);
         ownersPage.close();
+        assertThat(serverB.awaitUntil("server B's change reached the stored row",
+                () -> count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND) == 0)).isTrue();
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND))
                 .as("precondition: server B's change reached the stored row").isZero();
         assertThat(count(owner.getInventory(), Material.DIAMOND))
@@ -223,6 +225,8 @@ class RemoteBagSharedDatabaseTest {
 
         serverA.quit(owner);
 
+        assertThat(serverA.awaitUntil("the item put in before quitting is stored",
+                () -> count(servers.storedPage(ownerId(), PAGE), Material.EMERALD) == 1)).isTrue();
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
                 .as("the item put in before quitting is stored").isEqualTo(1);
         assertThat(serverA.bagService.hasCachedPages(ownerId()))

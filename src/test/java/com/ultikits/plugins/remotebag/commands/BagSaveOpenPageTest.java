@@ -10,7 +10,13 @@ import com.ultikits.ultitools.scheduling.Scheduler;
 import com.ultikits.ultitools.testkit.UltiToolsTest;
 import com.ultikits.ultitools.ui.UiService;
 
+import org.bukkit.Bukkit;
 import org.bukkit.Material;
+import org.bukkit.event.inventory.ClickType;
+import org.bukkit.event.inventory.InventoryAction;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,6 +29,7 @@ import org.mockbukkit.mockbukkit.entity.PlayerMock;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.count;
@@ -229,7 +236,189 @@ class BagSaveOpenPageTest {
         adminsViewOfOurBag.close();
     }
 
+    @Test
+    @DisplayName("P2-1/P2-2: /bag save immediately after placing an item with 1000ms poll interval does not block main thread and reports saved")
+    void immediateBagSaveWhileWriteIsInFlightDoesNotBlockAndReportsSaved() throws Exception {
+        serverA.useProductionRenewalTick();
+        servers.seedPage(owner.getUniqueId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        owner.getInventory().addItem(new ItemStack(Material.DIAMOND));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: the owner edits").isTrue();
+        messages(owner);
+
+        long t0 = System.nanoTime();
+        placeWithoutTickWait(editing, CONTENT_SLOT, Material.DIAMOND);
+        serverA.command().saveBag(owner);
+        long mainThreadMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+
+        assertThat(mainThreadMillis).as("/bag save must never block main thread for 2s").isLessThan(500L);
+
+        assertThat(pumpUntilWithin(800L, () -> editing.gui.isWriteSettled()
+                && count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND) == 1
+                && !serverA.claimService.hasKeptWrite(owner.getUniqueId(), PAGE)))
+                .as("write settles by completion callback before the 1000ms renewal poll").isTrue();
+        servers.live().getScheduler().performTicks(2L);
+        serverA.runMainThread();
+
+        List<String> said = messages(owner);
+        assertThat(said).as("reports saved once write settles").contains("bag_saved_manually");
+        assertThat(said).as("must not falsely report pending when DB succeeded").doesNotContain("msg_save_pending");
+        assertThat(count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND)).isEqualTo(1);
+        assertThat(count(owner.getInventory(), Material.DIAMOND)).isZero();
+        assertThat(servers.total(Material.DIAMOND, owner.getUniqueId(), owner))
+                .as("diamond conserved (1 -> 1)").isEqualTo(1);
+        editing.close();
+    }
+
+    @Test
+    @DisplayName("P2-1/P2-2: toolbar Save immediately after placing an item with 1000ms poll interval does not block main thread and reports saved")
+    void immediateToolbarSaveWhileWriteIsInFlightDoesNotBlockAndReportsSaved() throws Exception {
+        serverA.useProductionRenewalTick();
+        servers.seedPage(owner.getUniqueId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        owner.getInventory().addItem(new ItemStack(Material.DIAMOND));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: the owner edits").isTrue();
+        messages(owner);
+
+        long t0 = System.nanoTime();
+        placeWithoutTickWait(editing, CONTENT_SLOT, Material.DIAMOND);
+        clickWithoutTickWait(editing, SharedDatabaseServers.TOOLBAR_SAVE_SLOT);
+        servers.live().getScheduler().performTicks(2L);
+        long mainThreadMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+
+        assertThat(mainThreadMillis).as("toolbar Save must never block main thread for 2s").isLessThan(500L);
+
+        assertThat(pumpUntilWithin(800L, () -> editing.gui.isWriteSettled()
+                && count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND) == 1))
+                .as("write settles by completion callback before the 1000ms renewal poll").isTrue();
+        servers.live().getScheduler().performTicks(2L);
+        serverA.runMainThread();
+
+        List<String> said = messages(owner);
+        assertThat(said).as("toolbar Save reports saved once write settles").contains("msg_bag_saved");
+        assertThat(said).as("must not report read-only or pending").doesNotContain("message.saving_read_only", "msg_save_pending");
+        assertThat(count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND)).isEqualTo(1);
+        assertThat(servers.total(Material.DIAMOND, owner.getUniqueId(), owner))
+                .as("diamond conserved (1 -> 1)").isEqualTo(1);
+        editing.close();
+    }
+
+    @Test
+    @DisplayName("P2-1/P2-2: closing immediately after placing an item with 1000ms poll interval does not block main thread, settles and conserves")
+    void immediateCloseAfterPlacingItemDoesNotBlockAndSettlesWithinPollInterval() throws Exception {
+        serverA.useProductionRenewalTick();
+        servers.seedPage(owner.getUniqueId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        owner.getInventory().addItem(new ItemStack(Material.DIAMOND));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: the owner edits").isTrue();
+        messages(owner);
+
+        long t0 = System.nanoTime();
+        placeWithoutTickWait(editing, CONTENT_SLOT, Material.DIAMOND);
+        owner.closeInventory();
+        servers.live().getScheduler().performTicks(2L);
+        long mainThreadMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+
+        assertThat(mainThreadMillis).as("close must never block main thread for 2s").isLessThan(500L);
+
+        assertThat(pumpUntilWithin(800L, () -> {
+            com.ultikits.plugins.remotebag.entity.RemoteBagEditClaim claim =
+                    servers.claimRow(owner.getUniqueId(), PAGE);
+            boolean released = claim == null || claim.getHolderToken() == null || claim.getHolderToken().isEmpty();
+            return count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND) == 1
+                    && !serverA.claimService.hasKeptWrite(owner.getUniqueId(), PAGE)
+                    && released;
+        })).as("close-time write and claim release settle before the 1000ms renewal poll").isTrue();
+        servers.live().getScheduler().performTicks(2L);
+        serverA.runMainThread();
+
+        List<String> said = messages(owner);
+        assertThat(said).as("healthy close must not falsely report pending or failed")
+                .doesNotContain("msg_save_pending", "msg_save_failed");
+        assertThat(count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND)).isEqualTo(1);
+        assertThat(count(owner.getInventory(), Material.DIAMOND)).isZero();
+        assertThat(servers.total(Material.DIAMOND, owner.getUniqueId(), owner))
+                .as("diamond conserved (1 -> 1)").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("P2-1 control: hung database still never blocks main thread on /bag save or close, then settles when DB recovers")
+    void hungDatabaseNeverBlocksMainThreadOnBagSaveOrClose() throws Exception {
+        serverA.useProductionRenewalTick();
+        servers.seedPage(owner.getUniqueId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        com.ultikits.plugins.remotebag.testsupport.StorageFaults bagsA =
+                com.ultikits.plugins.remotebag.testsupport.StorageFaults.install(serverA.bagService, "dataOperator")
+                        .whileHangArmed(serverA::hangArmed);
+        try {
+            owner.getInventory().addItem(new ItemStack(Material.DIAMOND));
+            Window editing = serverA.openAsOwner(owner, PAGE);
+            messages(owner);
+
+            bagsA.set(com.ultikits.plugins.remotebag.testsupport.StorageFaults.Mode.HANG);
+            long t0 = System.nanoTime();
+            placeWithoutTickWait(editing, CONTENT_SLOT, Material.DIAMOND);
+            serverA.command().saveBag(owner);
+            long saveMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+            assertThat(saveMillis).as("/bag save under hung DB does not freeze main thread").isLessThan(500L);
+
+            servers.live().getScheduler().performTicks(45L);
+            serverA.runMainThread();
+            assertThat(messages(owner)).as("once 2s elapsed with DB still hung, /bag save truthfully reports pending")
+                    .contains("msg_save_pending").doesNotContain("bag_saved_manually");
+
+            long tClose = System.nanoTime();
+            owner.closeInventory();
+            servers.live().getScheduler().performTicks(2L);
+            long closeMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - tClose);
+            assertThat(closeMillis).as("close under hung DB does not freeze main thread").isLessThan(500L);
+
+            bagsA.heal();
+            servers.awaitStorageCallsSettled();
+            assertThat(serverA.awaitUntil("hung write settles after DB heals",
+                    () -> !serverA.claimService.hasKeptWrite(owner.getUniqueId(), PAGE)
+                            && count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND) == 1))
+                    .isTrue();
+            assertThat(servers.total(Material.DIAMOND, owner.getUniqueId(), owner))
+                    .as("diamond conserved (1 -> 1)").isEqualTo(1);
+        } finally {
+            bagsA.heal();
+        }
+    }
+
     // ==================== Harness helpers ====================
+
+    private void placeWithoutTickWait(Window window, int slot, Material material) {
+        window.viewer.getInventory().removeItem(new ItemStack(material));
+        window.viewer.setItemOnCursor(new ItemStack(material));
+        clickWithoutTickWait(window, slot, InventoryAction.PLACE_ALL);
+    }
+
+    private void clickWithoutTickWait(Window window, int rawSlot) {
+        clickWithoutTickWait(window, rawSlot, InventoryAction.PICKUP_ALL);
+    }
+
+    private void clickWithoutTickWait(Window window, int rawSlot, InventoryAction action) {
+        InventoryView view = window.viewer.getOpenInventory();
+        InventoryType.SlotType slotType = rawSlot < view.getTopInventory().getSize()
+                ? InventoryType.SlotType.CONTAINER
+                : InventoryType.SlotType.QUICKBAR;
+        InventoryClickEvent event = new InventoryClickEvent(view, slotType, rawSlot, ClickType.LEFT, action);
+        Bukkit.getPluginManager().callEvent(event);
+    }
+
+    private boolean pumpUntilWithin(long maxMillis, java.util.function.BooleanSupplier condition)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxMillis);
+        while (System.nanoTime() < deadline) {
+            servers.live().getScheduler().performTicks(1L);
+            serverA.runMainThread();
+            if (condition.getAsBoolean()) {
+                return true;
+            }
+            Thread.sleep(5L);
+        }
+        return condition.getAsBoolean();
+    }
 
     /** Moves one emerald/diamond from the viewer's inventory into a content slot and awaits its write. */
     private void putIn(Window window, int slot, Material material) {
