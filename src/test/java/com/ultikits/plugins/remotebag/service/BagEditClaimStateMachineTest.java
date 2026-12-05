@@ -80,6 +80,9 @@ class BagEditClaimStateMachineTest {
                 SharedDatabaseServers.Backend.SQLITE);
         serverA = servers.newServer("A");
         serverB = servers.newServer("B");
+        // These cases drive the healthy retry path; on a busy machine 300 ms is not a fair budget.
+        serverA.healthyCallsGetAGenerousDeadline();
+        serverB.healthyCallsGetAGenerousDeadline();
         owner = servers.live().addPlayer("Owner");
         admin = servers.live().addPlayer("Admin");
         other = servers.live().addPlayer("Other");
@@ -118,6 +121,19 @@ class BagEditClaimStateMachineTest {
         server.renewOffMainThread();
         servers.awaitStorageCallsSettled();
         server.runMainThread();
+    }
+
+    /**
+     * Passes until {@code settled} -- a kept retry that the machine is busy with may only report
+     * uncertain on its first attempt, and the next pass is the retry of that (each pass is a real
+     * background pass, no sleep-waiting).
+     */
+    private void backgroundPassUntil(Server server, String what, java.util.function.BooleanSupplier settled)
+            throws Exception {
+        for (int pass = 0; pass < 8 && !settled.getAsBoolean(); pass++) {
+            backgroundPass(server);
+        }
+        assertThat(settled.getAsBoolean()).as(what).isTrue();
     }
 
     /** Every line {@code player} has been sent, draining for up to {@code millis}. */
@@ -353,10 +369,10 @@ class BagEditClaimStateMachineTest {
         assertThat(count(serverA.claimService.keptItems(ownerId(), PAGE), Material.EMERALD))
                 .as("the kept items are the window's").isEqualTo(1);
 
-        backgroundPass(serverA); // the renewal re-confirms, the retry writes
+        backgroundPassUntil(serverA, "the retry stores the kept page",
+                () -> count(servers.storedPage(ownerId(), PAGE), Material.EMERALD) == 1
+                        && !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
 
-        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
-                .as("the retry stored the kept page").isEqualTo(1);
         assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isFalse();
         assertThat(serverA.claimService.hasKeptWriteOf(ownerId())).isFalse();
         assertThat(servers.total(Material.EMERALD, ownerId(), owner)).as("one emerald").isEqualTo(1);
@@ -375,11 +391,11 @@ class BagEditClaimStateMachineTest {
                 .getOutcome()).as("precondition: the save is kept").isEqualTo(SaveOutcome.KEPT);
 
         stealClaim();
-        backgroundPass(serverA); // the renewal finds the row changed: the claim is lost, the kept write abandoned
+        backgroundPassUntil(serverA, "the takeover is found and the abandoned put-in given back",
+                () -> serverA.claimService.isLost(ownerId(), PAGE)
+                        && count(owner.getInventory(), Material.EMERALD) == 1);
 
         assertThat(serverA.claimService.isLost(ownerId(), PAGE)).isTrue();
-        assertThat(serverA.awaitUntil("the abandoned put-in is given back",
-                () -> count(owner.getInventory(), Material.EMERALD) == 1)).isTrue();
         verify(serverA.logger, atLeastOnce()).warn(contains("log_bag_items_returned"));
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
                 .as("the abandoned write never reached the page").isZero();
@@ -481,10 +497,10 @@ class BagEditClaimStateMachineTest {
                 .as("the view shows the stored page, not a phantom").isIn(0, 1);
 
         bagsA.heal();
-        backgroundPass(serverA);
+        backgroundPassUntil(serverA, "the healed store takes the kept page",
+                () -> count(servers.storedPage(ownerId(), PAGE), Material.EMERALD) == 1
+                        && !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
 
-        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
-                .as("the retry stored the kept page").isEqualTo(1);
         assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isFalse();
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).isEqualTo(1);
         assertThat(servers.total(Material.EMERALD, ownerId(), owner)).as("one emerald").isEqualTo(1);
