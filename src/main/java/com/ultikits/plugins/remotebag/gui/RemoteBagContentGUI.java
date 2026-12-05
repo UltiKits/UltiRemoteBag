@@ -927,7 +927,12 @@ public final class RemoteBagContentGUI {
     public enum FlushOutcome {
         /** No flushable page was open; nothing was written (nothing is ever written from the cache). */
         NO_OPEN_PAGE,
-        /** The open page's write landed, or the page held nothing the database did not already have. */
+        /**
+         * The open page's write landed, or the page held nothing the database did not already have.
+         * Every change of an edit page is written as it is made, so a page with no commit in flight
+         * has nothing unsaved; a write that did not land is kept by the claim service, and
+         * {@code BagLockService#hasSavePending} is that question.
+         */
         WRITTEN,
         /** The open page did not write: it no longer holds edit authority, or its write has not settled. */
         NOT_WRITTEN
@@ -950,8 +955,12 @@ public final class RemoteBagContentGUI {
         if (window == null || !window.isEditable() || !viewer.getUniqueId().equals(window.ownerUuid)) {
             return FlushOutcome.NO_OPEN_PAGE;
         }
+        // 7.x writes every change as it is made: with no commit of this page in flight there is nothing
+        // left unsaved -- a write that did not land is kept by the claim service, which the caller asks
+        // about separately (hasSavePending) -- so the page counts as written, and the command can answer
+        // the clean-page case as decided ("no changes / already saved", design of 2026-12-05).
         CompletableFuture<CommitOutcome> pending = window.inFlightCommit;
-        return pending == null ? FlushOutcome.NOT_WRITTEN
+        return pending == null ? FlushOutcome.WRITTEN
                 : window.await(pending) ? FlushOutcome.WRITTEN : FlushOutcome.NOT_WRITTEN;
     }
 
