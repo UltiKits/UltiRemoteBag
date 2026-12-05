@@ -50,7 +50,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -342,6 +341,10 @@ public final class RemoteBagContentGUI {
      * never the framework -- decides what happens to the items.
      */
     private CompletionStage<StoreAnswer> writePage(ContainerSnapshot snapshot) {
+        if (!isEditable() || isFrozenOrEnded()) {
+            // A window that has already lost edit rights or whose container froze/ended must never start a new store write.
+            return CompletableFuture.completedFuture(StoreAnswer.unknown(null));
+        }
         ItemStack[] items = contentsFromArray(snapshot.contents());
         // Encoded here, on the server thread: what is written is exactly what the container holds.
         String contents = bagService.serializePage(items);
@@ -365,8 +368,7 @@ public final class RemoteBagContentGUI {
 
     /** What the container is told about its write: stored, or not known to be stored (never a refund). */
     private static StoreAnswer storeAnswer(PageWrite settled) {
-        return settled.written() ? StoreAnswer.written()
-                : StoreAnswer.unknown(new TimeoutException("bag page write was not stored"));
+        return settled.written() ? StoreAnswer.written() : StoreAnswer.unknown(null);
     }
 
     /**
@@ -434,6 +436,13 @@ public final class RemoteBagContentGUI {
      * was kept. Nothing is given back when the write can still land.
      */
     private void freezeAfterFailedCommit() {
+        if (ended || !isEditable() || isFrozenOrEnded()) {
+            editRightsLost = true;
+            return;
+        }
+        if (container.state() == ContainerState.COMMITTING) {
+            return;
+        }
         try {
             if (container.state() == ContainerState.EDITABLE) {
                 container.setReadOnly(true);
@@ -475,9 +484,11 @@ public final class RemoteBagContentGUI {
             inFlightCommit = null;
             writeInFlight = false;
             if (outcome != CommitOutcome.WRITTEN && outcome != CommitOutcome.UNCHANGED) {
+                editRightsLost = true;
                 SoundUtil.playErrorSound(viewer, config);
                 bagText.send(viewer, "msg_save_failed");
                 refreshFromStoredPage();
+                markFrozenReadOnly();
             }
         });
     }
@@ -978,8 +989,22 @@ public final class RemoteBagContentGUI {
         if (window == null || !window.isEditable() || !window.holdsClaim(token)) {
             return;
         }
-        ItemStack[] items = window.containerContents();
+        if (window.isFrozenOrEnded()) {
+            // A frozen (FAILED) or ENDED container holds display-only contents from an already-settled/failed write
+            // (writeGateReleased may still be queued); never resurrect its snapshot into kept.
+            window.markFrozenReadOnly();
+            return;
+        }
         BagEditClaimService claims = window.lockService.getClaimService();
+        if (window.writeInFlight || window.isCommitting()) {
+            if (claims != null && !claims.deferPendingWrite(ownerUuid, page, token)) {
+                window.turnReadOnly("bag_claim_lost_read_only");
+                return;
+            }
+            window.turnReadOnly("bag_storage_trouble_read_only");
+            return;
+        }
+        ItemStack[] items = window.containerContents();
         if (claims != null && (window.pageRead == null || items == null || !claims.keepWindow(
                 holderUuid, ownerUuid, page, items, window.pageRead, token))) {
             window.turnReadOnly("bag_claim_lost_read_only");
@@ -995,7 +1020,7 @@ public final class RemoteBagContentGUI {
     public static void keptWriteSettled(UUID ownerUuid, int page) {
         for (RemoteBagContentGUI window : OPEN.values()) {
             if (window.pageNum == page && ownerUuid.equals(window.ownerUuid)
-                    && !window.isEditable() && !window.writeInFlight) {
+                    && !window.isEditable() && !window.writeInFlight && !window.isFrozenOrEnded()) {
                 try {
                     window.refreshFromStoredPage();
                 } catch (RuntimeException e) {
@@ -1148,9 +1173,28 @@ public final class RemoteBagContentGUI {
         return token != null && token.equals(claimToken);
     }
 
-    /** The page as its container holds it now, or {@code null} if the container is gone or frozen mid-write. */
-    private ItemStack[] containerContents() {
+    private void markFrozenReadOnly() {
+        editRightsLost = true;
+        if (session != null && session.isOpen()) {
+            session.update(grid());
+        }
+    }
+
+    private boolean isCommitting() {
+        return container != null && container.state() == ContainerState.COMMITTING;
+    }
+
+    private boolean isFrozenOrEnded() {
         if (container == null) {
+            return true;
+        }
+        ContainerState state = container.state();
+        return state == ContainerState.FAILED || state == ContainerState.ENDED;
+    }
+
+    /** The page as its container holds it now, or {@code null} if the container is gone, not editable, or frozen mid-write. */
+    private ItemStack[] containerContents() {
+        if (ended || !isEditable() || isFrozenOrEnded() || isCommitting()) {
             return null;
         }
         try {

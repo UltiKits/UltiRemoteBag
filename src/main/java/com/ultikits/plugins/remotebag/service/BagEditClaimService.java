@@ -1044,12 +1044,39 @@ public class BagEditClaimService {
      */
     public boolean keepWindow(UUID holderUuid, UUID ownerUuid, int page, ItemStack[] items,
                               RemoteBagService.PageRead base, String token) {
+        if (items == null || base == null) {
+            return false;
+        }
         String id = RemoteBagEditClaim.idOf(ownerUuid, page);
         Held claim = heldFor(id, token);
         if (lostFor(id, token) || claim == null) {
             return false;
         }
         keep(id, claim.token, holderUuid, ownerUuid, page, items, bagService.serializePage(items), base, null, null);
+        return true;
+    }
+
+    /**
+     * Marks an already-started UI write of this session as deferred when its claim encounters renewal trouble while
+     * the container is still mid-commit, without taking a new container snapshot. Never falls back to creating a new
+     * kept write if the in-flight write already finished settling ({@code LANDED} or {@code REFUSED}), because creating
+     * a fresh kept write from the window after {@link #settleRefunded} has returned its items would duplicate them.
+     *
+     * @return false if the session's claim is already lost or another session holds the kept write
+     */
+    public boolean deferPendingWrite(UUID ownerUuid, int page, String token) {
+        String id = RemoteBagEditClaim.idOf(ownerUuid, page);
+        Held claim = heldFor(id, token);
+        if (lostFor(id, token) || claim == null) {
+            return false;
+        }
+        Kept pending = kept.get(id);
+        if (pending != null) {
+            if (!pending.token.equals(token)) {
+                return false;
+            }
+            pending.deferred = true;
+        }
         return true;
     }
 

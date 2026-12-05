@@ -867,4 +867,223 @@ class BagEditClaimStateMachineTest {
         assertThat(servers.total(Material.DIAMOND, ownerId(), owner)).as("diamond conserved (1 -> 1)").isEqualTo(1);
         assertThat(refusalLogCount.get()).as("refusal settled by one pass only").isEqualTo(1);
     }
+
+    @Test
+    @DisplayName("Refused conditional write then renewal failure (claimTroubled) while window remains open does not duplicate returned items or keep frozen contents")
+    void claimTroubledAfterRefusedWriteDoesNotDuplicateReturnedItems() throws Exception {
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).as("precondition: 1 emerald total").isEqualTo(1);
+
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: owner edits").isTrue();
+
+        // Another writer empties the page before this window's change lands.
+        servers.writePageElsewhere(ownerId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+
+        putIn(editing, OTHER_SLOT, Material.EMERALD);
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("emerald moved into bag slot").isZero();
+
+        assertThat(serverA.awaitUntil("refused write settled and returned",
+                () -> editing.gui.isWriteSettled()
+                        && !serverA.claimService.hasKeptWrite(ownerId(), PAGE)
+                        && count(owner.getInventory(), Material.EMERALD) == 1)).isTrue();
+        servers.live().getScheduler().performTicks(4L);
+        serverA.runMainThread();
+        serverA.claimService.drainReturns();
+
+        assertThat(count(owner.getInventory(), Material.EMERALD))
+                .as("precondition: refused put-in was returned to owner").isEqualTo(1);
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
+                .as("precondition: emerald is not stored").isZero();
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND))
+                .as("precondition: external rewrite removed diamond").isZero();
+
+        // Renewal throws while the frozen window is still open, invoking claimTroubled on the main thread.
+        serverA.manualPassesOnly();
+        StorageFaults claimsA = StorageFaults.install(serverA.claimService, "claims")
+                .onlyMethods("getById", "updateIf").whileHangArmed(serverA::hangArmed);
+        faults.add(claimsA);
+        claimsA.set(StorageFaults.Mode.THROW);
+
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        serverA.renewOffMainThread();
+        serverA.runMainThread();
+        claimsA.heal();
+
+        // Recovery passes must not persist frozen/refunded items into storage.
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        serverA.renewOffMainThread();
+        servers.awaitStorageCallsSettled();
+        serverA.runMainThread();
+        if (serverA.claimService.hasKeptWrite(ownerId(), PAGE)) {
+            backgroundPassUntil(serverA, "any kept write settles after recovery",
+                    () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+        }
+        servers.live().getScheduler().performTicks(4L);
+        serverA.runMainThread();
+        serverA.claimService.drainReturns();
+        editing.close();
+
+        org.junit.jupiter.api.Assertions.assertAll("post-refusal claimTroubled must not duplicate or resurrect items",
+                () -> assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE))
+                        .as("no kept write created from frozen window").isFalse(),
+                () -> assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
+                        .as("already-returned emerald must not be persisted").isZero(),
+                () -> assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND))
+                        .as("externally removed diamond must not be resurrected").isZero(),
+                () -> assertThat(count(owner.getInventory(), Material.EMERALD))
+                        .as("owner keeps the 1 returned emerald").isEqualTo(1),
+                () -> assertThat(servers.total(Material.EMERALD, ownerId(), owner))
+                        .as("emerald conserved (1 -> 1)").isEqualTo(1),
+                () -> assertThat(servers.total(Material.DIAMOND, ownerId(), owner))
+                        .as("diamond count reflects external removal without resurrection").isZero());
+    }
+
+    @Test
+    @DisplayName("Frozen container after refused write with redraw failure, overdue renewal timeout, toolbar Save, /bag save, disable, and StoreAnswer.unknown(null)")
+    void frozenWindowConsumersAndOverdueRenewalAfterRefusalConserveAndEmitNoExceptionTrace() throws Exception {
+        java.util.List<java.util.logging.LogRecord> unknownAnswerRecords = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.logging.Logger julRoot = java.util.logging.Logger.getLogger("");
+        java.util.logging.Handler capture = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                if (record != null && record.getMessage() != null
+                        && record.getMessage().contains("Store answer unknown")) {
+                    unknownAnswerRecords.add(record);
+                }
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        julRoot.addHandler(capture);
+        try {
+            com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper.setFieldIfPresent(
+                    serverA.bagService, "claimService", serverA.claimService);
+            owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+            Window editing = serverA.openAsOwner(owner, PAGE);
+            assertThat(editing.isEdit()).isTrue();
+            messagesWithin(serverA, owner, 50L);
+
+            servers.writePageElsewhere(ownerId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+
+            StorageFaults bagsQuery = StorageFaults.install(serverA.bagService, "dataOperator")
+                    .onlyMethods("query").whileHangArmed(serverA::hangArmed);
+            faults.add(bagsQuery);
+            StorageFaults bagsUpdate = StorageFaults.install(serverA.bagService, "dataOperator")
+                    .onlyMethods("updateIf");
+            faults.add(bagsUpdate);
+            bagsUpdate.onceBefore(() -> bagsQuery.set(StorageFaults.Mode.THROW));
+
+            putIn(editing, OTHER_SLOT, Material.EMERALD);
+
+            assertThat(serverA.awaitUntil("write gate released after refusal",
+                    () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE)
+                            && editing.gui.isWriteSettled())).isTrue();
+            servers.live().getScheduler().performTicks(4L);
+            serverA.runMainThread();
+            serverA.claimService.drainReturns();
+            bagsQuery.heal();
+
+            List<String> afterRefusal = messagesWithin(serverA, owner, 200L);
+            assertThat(afterRefusal).contains("msg_save_failed", "msg_bag_redraw_failed");
+            assertThat(editing.shown(SharedDatabaseServers.TOOLBAR_SAVE_SLOT).getType())
+                    .as("Save toolbar button switched to disabled red pane after failure")
+                    .isEqualTo(Material.RED_STAINED_GLASS_PANE);
+            assertThat(editing.shown(SharedDatabaseServers.TOOLBAR_SAVE_SLOT + 1).getType())
+                    .as("Mode indicator switched to red read-only pane after failure")
+                    .isEqualTo(Material.RED_STAINED_GLASS_PANE);
+
+            // StoreAnswer.unknown(null) leaves LogRecord.getThrown() == null (no fake TimeoutException stack trace).
+            assertThat(unknownAnswerRecords).isNotEmpty();
+            assertThat(unknownAnswerRecords).allSatisfy(record -> assertThat(record.getThrown()).isNull());
+
+            // Disabled toolbar Save and /bag save must neither crash nor resurrect frozen items.
+            editing.click(SharedDatabaseServers.TOOLBAR_SAVE_SLOT);
+            serverA.command().saveBag(owner);
+            servers.live().getScheduler().performTicks(2L);
+            List<String> saveMessages = messagesWithin(serverA, owner, 200L);
+            assertThat(saveMessages).contains("msg_cannot_save_readonly");
+
+            // Overdue (hanging) renewal reaches claimTroubled -> must not keep frozen window even with stale pageRead.
+            serverA.manualPassesOnly();
+            StorageFaults claimsA = StorageFaults.install(serverA.claimService, "claims")
+                    .onlyMethods("getById", "updateIf").whileHangArmed(serverA::hangArmed);
+            faults.add(claimsA);
+            claimsA.set(StorageFaults.Mode.HANG);
+            try {
+                serverA.advance(TIMEOUT_MS / 3 + 1);
+                serverA.renewOffMainThread();
+                serverA.runMainThread();
+            } finally {
+                claimsA.heal();
+            }
+            servers.awaitStorageCallsSettled();
+
+            // Null-snapshot, null-base, idle pending, and claim-lost deferPendingWrite guards all refuse/handle cleanly.
+            RemoteBagService.PageRead validRead = serverA.bagService.readPage(ownerId(), PAGE);
+            assertThat(serverA.claimService.keepWindow(
+                    owner.getUniqueId(), ownerId(), PAGE, null, validRead, "missing-token")).isFalse();
+            assertThat(serverA.claimService.keepWindow(
+                    owner.getUniqueId(), ownerId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE], null,
+                    "missing-token")).isFalse();
+            String activeToken = claim().getHolderToken();
+            assertThat(serverA.claimService.deferPendingWrite(ownerId(), PAGE, activeToken))
+                    .as("no pending write with live claim returns true without keeping").isTrue();
+            assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isFalse();
+            stealClaim();
+            serverA.advance(TIMEOUT_MS / 3 + 1);
+            serverA.renewOffMainThread();
+            servers.awaitStorageCallsSettled();
+            serverA.runMainThread();
+            assertThat(serverA.claimService.deferPendingWrite(ownerId(), PAGE, activeToken))
+                    .as("lost token in deferPendingWrite returns false").isFalse();
+
+            // Shutdown/disable and close must not persist frozen/returned items.
+            com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI.keepOpenEditWindowsForDisable();
+            servers.awaitStorageCallsSettled();
+            serverA.runMainThread();
+            serverA.claimService.drainReturns();
+
+            org.junit.jupiter.api.Assertions.assertAll("all frozen consumers conserve items after redraw failure + overdue renewal",
+                    () -> assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isFalse(),
+                    () -> assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).isZero(),
+                    () -> assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).isZero(),
+                    () -> assertThat(count(owner.getInventory(), Material.EMERALD)).isEqualTo(1),
+                    () -> assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1),
+                    () -> assertThat(servers.total(Material.DIAMOND, ownerId(), owner)).isZero());
+        } finally {
+            julRoot.removeHandler(capture);
+        }
+    }
+
+    @Test
+    @DisplayName("claimTroubled invoked directly on FAILED container before writeGateReleased does not keep frozen contents")
+    void claimTroubledWhileContainerAlreadyFailedBeforeWriteGateReleasedConservesItems() throws Exception {
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        String token = claim().getHolderToken();
+
+        servers.writePageElsewhere(ownerId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        putIn(editing, OTHER_SLOT, Material.EMERALD);
+
+        // Wait until the worker refusal completes the container (state == FAILED via FrameworkSlotContainer finishCommit),
+        // then invoke claimTroubled on main thread.
+        assertThat(serverA.awaitUntil("refusal completed write gate",
+                () -> editing.gui.isWriteSettled() && !serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
+        com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI.claimTroubled(
+                owner.getUniqueId(), ownerId(), PAGE, token);
+        serverA.claimService.drainReturns();
+        editing.close();
+
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isFalse();
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).isZero();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1);
+    }
 }
