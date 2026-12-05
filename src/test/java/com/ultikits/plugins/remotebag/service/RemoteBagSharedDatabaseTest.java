@@ -86,7 +86,13 @@ class RemoteBagSharedDatabaseTest {
 
     @AfterEach
     void tearDown() throws Exception {
-        servers.stop();
+        servers.kickAllPlayers();
+        try {
+            assertThat(serverA.stopClaimService()).as("server A storage pools ended").isTrue();
+            assertThat(serverB.stopClaimService()).as("server B storage pools ended").isTrue();
+        } finally {
+            servers.stop();
+        }
     }
 
     /** The shared storage; {@link RemoteBagSharedDatabaseSqliteTest} runs every case on real SQLite. */
@@ -122,8 +128,10 @@ class RemoteBagSharedDatabaseTest {
         assertThat(ownersPage.isEdit()).as("precondition: the owner edits the page on B").isTrue();
         ownersPage.pickUp(SLOT);
         ownersPage.close();
-        assertThat(serverB.awaitUntil("server B's change reached the stored row",
-                () -> count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND) == 0)).isTrue();
+        assertThat(serverB.awaitUntil("server B's change reached the stored row and claim released",
+                () -> count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND) == 0
+                        && (servers.claimRow(ownerId(), PAGE) == null
+                        || String.valueOf(servers.claimRow(ownerId(), PAGE).getHolderToken()).isEmpty()))).isTrue();
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND))
                 .as("precondition: server B's change reached the stored row").isZero();
         assertThat(count(owner.getInventory(), Material.DIAMOND))
@@ -225,8 +233,10 @@ class RemoteBagSharedDatabaseTest {
 
         serverA.quit(owner);
 
-        assertThat(serverA.awaitUntil("the item put in before quitting is stored",
-                () -> count(servers.storedPage(ownerId(), PAGE), Material.EMERALD) == 1)).isTrue();
+        assertThat(serverA.awaitUntil("the item put in before quitting is stored and claim released",
+                () -> count(servers.storedPage(ownerId(), PAGE), Material.EMERALD) == 1
+                        && (servers.claimRow(ownerId(), PAGE) == null
+                        || String.valueOf(servers.claimRow(ownerId(), PAGE).getHolderToken()).isEmpty()))).isTrue();
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
                 .as("the item put in before quitting is stored").isEqualTo(1);
         assertThat(serverA.bagService.hasCachedPages(ownerId()))

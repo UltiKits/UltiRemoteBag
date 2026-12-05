@@ -227,6 +227,11 @@ public final class SharedDatabaseServers {
     public void stop() throws Exception {
         com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI.keepOpenEditWindowsForDisable();
         server.getScheduler().performTicks(2L);
+        for (Server each : started) {
+            if (!each.stopClaimService()) {
+                throw new IllegalStateException("storage pools on server " + each.name + " did not terminate before @TempDir cleanup");
+            }
+        }
     }
 
     public ServerMock live() {
