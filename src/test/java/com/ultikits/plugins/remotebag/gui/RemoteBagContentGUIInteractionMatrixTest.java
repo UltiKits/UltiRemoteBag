@@ -211,7 +211,7 @@ class RemoteBagContentGUIInteractionMatrixTest {
         }
 
         @Test
-        @DisplayName("A number-key press of a hotbar item over an empty content slot is refused and says why (UltiRemoteBag#35)")
+        @DisplayName("A number-key press of a hotbar item over an empty content slot is refused SILENTLY on 7.x (UltiRemoteBag#35's says-why moved framework-side)")
         void numberKeyIntoEmptySlotIsRefusedOutLoud() {
             Window view = readOnlyView();
             owner.getInventory().setItem(HOTBAR_BUTTON, new ItemStack(Material.DIRT));
@@ -248,7 +248,7 @@ class RemoteBagContentGUIInteractionMatrixTest {
         }
 
         @Test
-        @DisplayName("An off-hand swap of an item into an empty content slot is refused and says why (UltiRemoteBag#35)")
+        @DisplayName("An off-hand swap of an item into an empty content slot is refused SILENTLY on 7.x (UltiRemoteBag#35)")
         void offHandSwapIntoEmptySlotIsRefusedOutLoud() {
             Window view = readOnlyView();
             owner.getInventory().setItemInOffHand(new ItemStack(Material.DIRT));
@@ -263,7 +263,7 @@ class RemoteBagContentGUIInteractionMatrixTest {
         }
 
         @Test
-        @DisplayName("A drag over content slots puts nothing into the bag, and says why")
+        @DisplayName("A drag over content slots puts nothing into the bag, refused SILENTLY on 7.x")
         void dragPutsNothingIn() throws Exception {
             Window view = readOnlyView();
             view.viewer.setItemOnCursor(new ItemStack(Material.EMERALD, 2));
