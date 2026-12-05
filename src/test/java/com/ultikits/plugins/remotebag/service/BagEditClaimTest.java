@@ -289,6 +289,7 @@ class BagEditClaimTest {
         // This case tests clock skew, not storage scheduling. Complete each renewal on the pass's own
         // non-main thread before advancing simulated time again; joining the pass alone otherwise leaves
         // its pooled storage calls in flight (#59). The main-thread-stall case above tests the real pool.
+        serverA.manualPassesOnly();
         serverA.runStorageCallsInline();
         servers.seedPage(ownerId(), 2, pageWith(SLOT, new ItemStack(Material.EMERALD)));
         assertThat(serverA.openAsOwner(owner, PAGE).isEdit()).isTrue();
