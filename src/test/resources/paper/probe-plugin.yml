@@ -1,0 +1,9 @@
+name: RemoteBagLegacyProbe
+version: "1.0"
+main: com.ultikits.remotebaglegacy.RemoteBagLegacyProbe
+api-version: "1.21"
+depend: [UltiTools]
+commands:
+  legacyfixture:
+    executor: com.ultikits.remotebaglegacy.RemoteBagLegacyProbe
+    usage: /legacyfixture <load|verify|save|corrupt|mysqlcheck>

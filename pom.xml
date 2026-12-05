@@ -224,4 +224,44 @@
             </resource>
         </resources>
     </build>
+    <profiles>
+        <profile>
+            <id>paper-probe</id>
+            <activation>
+                <property>
+                    <name>env.ULTITOOLS_ACCEPT_MOJANG_EULA</name>
+                    <value>true</value>
+                </property>
+            </activation>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-antrun-plugin</artifactId>
+                        <version>3.2.0</version>
+                        <executions>
+                            <execution>
+                                <id>stage-paper-probe</id>
+                                <phase>pre-integration-test</phase>
+                                <goals><goal>run</goal></goals>
+                                <configuration>
+                                    <target>
+                                        <mkdir dir="${project.build.directory}/paper-plugins"/>
+                                        <jar destfile="${project.build.directory}/paper-plugins/RemoteBagLegacyProbe.jar">
+                                            <fileset dir="${project.build.testOutputDirectory}"
+                                                     includes="com/ultikits/remotebaglegacy/*.class"/>
+                                            <zipfileset dir="${project.basedir}/src/test/resources/legacy"
+                                                        prefix="legacy"/>
+                                            <zipfileset file="${project.basedir}/src/test/resources/paper/probe-plugin.yml"
+                                                        fullpath="plugin.yml"/>
+                                        </jar>
+                                    </target>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

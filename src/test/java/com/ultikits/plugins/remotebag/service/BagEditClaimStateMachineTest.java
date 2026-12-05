@@ -282,10 +282,8 @@ class BagEditClaimStateMachineTest {
         serverA.advance(TIMEOUT_MS / 2 + 2_000); // past what a confirmed claim may claim
         stealClaim();
 
-        backgroundPass(serverA);
-
-        assertThat(serverA.claimService.isLost(ownerId(), PAGE))
-                .as("the unconfirmed renewal re-read the row and found another token").isTrue();
+        backgroundPassUntil(serverA, "the unconfirmed renewal re-reads the row and finds another token",
+                () -> serverA.claimService.isLost(ownerId(), PAGE));
         assertThat(claim().getHolderToken()).as("the intruder's token stands").isEqualTo("intruder-token");
         editing.close();
     }

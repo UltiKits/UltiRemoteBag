@@ -7,6 +7,23 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased] — 7.1.0 migration
 
+### Added
+
+- **6.x data reads back unchanged on real Paper**（真 Paper 夹具读回门禁）: pages stored by the published
+  UltiRemoteBag 2.1.0 on Paper 1.21.11 (byte-exact `contents` fixtures under `src/test/resources/legacy/`) are
+  read back slot-for-slot by 7.x — item type/count, coloured custom name, differently styled lore lines,
+  enchantment id/level, damage, the explicit `max_stack_size` and `enchantment_glint_override` components and
+  PDC keys/values — with slots 44/45/53 covered and the stored bytes untouched by reading, then written through
+  the real conditional save and re-read. Damaged pages (broken YAML, unreadable value, negative and
+  out-of-range slot index — one mutation each of the pristine sample) classify as `UNREADABLE`/`DAMAGED_SLOTS`
+  and keep their bytes. The SQLite table and slot encoding are the 6.x ones; upgrading reads old pages as they
+  are. `RemoteBagLegacyProbe` + `LegacyBag6xReadbackIT` (real Paper, `mvn verify` with
+  the EULA accepted); MySQL read-back exercises the same 6.x fixtures and probe against a locally isolated
+  MySQL 8.0 instance outside CI (CI runs no MySQL service, so SQLite runs in CI and the MySQL leg is
+  recorded separately as release verification evidence).
+  (Hand-written note: a pre-existing row with a NULL primary key cannot be saved by the module --
+  every real 6.x row carries the id its ORM generated, and the fixture loader writes one too.)
+
 ### Changed
 
 - **Pages write as they change; the manual-save switch is gone** (UltiKits/UltiRemoteBag#37). On 7.x every
