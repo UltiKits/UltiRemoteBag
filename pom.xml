@@ -124,6 +124,10 @@
                 <artifactId>maven-compiler-plugin</artifactId>
                 <version>3.16.0</version>
                 <configuration>
+                    <!-- JDK 25 + plexus-compiler 3.16.0: the in-process javac crashes with
+                         "Cannot load from object array because this.hashes is null" on a full
+                         test compile; running javac in a forked process is the workaround. -->
+                    <fork>true</fork>
                     <annotationProcessorPaths>
                         <path>
                             <groupId>org.projectlombok</groupId>
