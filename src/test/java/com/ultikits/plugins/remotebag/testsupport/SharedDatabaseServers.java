@@ -589,11 +589,20 @@ public final class SharedDatabaseServers {
             return new Window(viewer, gui, ownerUuid, page, result);
         }
 
-        /** The player leaves this server: Paper closes their open window, then fires the quit event. */
+        /**
+         * The player leaves this server: Paper closes their open window, the module's quit handler runs,
+         * and the player then really comes off the server (MockBukkit's {@code disconnect()}), so a case
+         * that means "the player is away" observes an actually offline player rather than one the test
+         * merely told the module about.
+         */
         public void quit(PlayerMock player) {
             player.closeInventory();
             server.getScheduler().performTicks(2L);
             listener.onPlayerQuit(new org.bukkit.event.player.PlayerQuitEvent(player, "quit"));
+            if (player.isOnline()) {
+                player.disconnect();
+                server.getScheduler().performTicks(2L);
+            }
         }
 
         /** This server's module is disabled (server stop, {@code /upm uninstall}). */

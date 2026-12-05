@@ -715,20 +715,70 @@ class BagStorageFailureTest {
     void aRefusedKeptWriteOfAPlayerWhoLeftIsGivenBackAtTheirNextJoin() throws Exception {
         StorageFaults bagsA = bagsOf(serverA);
         ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.THROW));
-        serverA.quit(owner);
-        owner.disconnect();
+        serverA.quit(owner); // 7.x: the quit path takes the player really offline (pi5, gate D)
         servers.writePageElsewhere(ownerId(), PAGE, pageWith(SLOT + 1, new ItemStack(Material.GOLD_INGOT)));
 
         bagsA.heal();
         backgroundPass(serverA);
+        // The refusal's refund drains on the main thread after the storage call that decided it, which the
+        // renewal pass only waits for its own calls on: run the main thread until the owed line appears.
+        // (This is the effect the old single runMainThread raced -- the pi4 flake, given-back 0 vs 1.)
+        assertThat(serverA.awaitUntil("the absent player's refund is owed", () -> {
+            serverA.runMainThread();
+            return loggedNow(serverA, "log_bag_items_owed");
+        })).as("the refund is recorded as owed while the player is away").isTrue();
         assertThat(count(owner.getInventory(), Material.EMERALD)).as("not yet: the player is away").isZero();
 
         owner.reconnect();
         serverA.join(owner);
-        serverA.runMainThread();
+        assertThat(serverA.awaitUntil("the owed emerald reaches the returning player",
+                () -> count(owner.getInventory(), Material.EMERALD) > 0)).isTrue();
 
         assertThat(count(owner.getInventory(), Material.EMERALD)).as("given back at the join").isEqualTo(1);
         assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("D: a write hung across a disconnect meets a page another server changed, is refused while the player is away, and the put-in reaches them at their next join")
+    void aWriteHungAcrossADisconnectIsRefusedAndThePutInComesBackAtTheNextJoin() throws Exception {
+        StorageFaults bagsA = bagsOf(serverA);
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: the owner edits").isTrue();
+        editing.pickUp(SLOT); // the page's diamond taken out -- 7.x stores that at once
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        awaitWriteSettled(serverA, editing);
+        bagsA.set(StorageFaults.Mode.HANG); // armed between gestures: the put-in's write is the one that stalls
+        windowPlace(editing, OTHER_SLOT, Material.EMERALD);
+        assertThat(waitUntil(StorageFaults::anyCallParked)).as("precondition: the put-in's write is hung").isTrue();
+
+        serverA.quit(owner); // disconnect while the write is still hung
+
+        // Another server rewrites the page in the meantime; the hung call then runs and its conditional
+        // write misses the changed page -- the disconnect end-to-end's "write refused" step.
+        servers.writePageElsewhere(ownerId(), PAGE, pageWith(SLOT + 1, new ItemStack(Material.GOLD_INGOT)));
+        bagsA.release();
+        bagsA.heal();
+        assertThat(waitUntil(() -> bagsA.hungCalls() == 0)).as("the hung call finished").isTrue();
+
+        assertThat(serverA.awaitUntil("the refused refund is owed to the away player", () -> {
+            serverA.runMainThread();
+            return loggedNow(serverA, "log_bag_items_owed");
+        })).as("the refund is owed, not lost").isTrue();
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
+                .as("the refused write did not store the emerald").isZero();
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.GOLD_INGOT))
+                .as("the other writer's page stands").isEqualTo(1);
+
+        owner.reconnect();
+        serverA.join(owner);
+        assertThat(serverA.awaitUntil("the owed emerald reaches the returning player",
+                () -> count(owner.getInventory(), Material.EMERALD) > 0)).isTrue();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner))
+                .as("the emerald exists exactly once, with the player").isEqualTo(1);
+        assertThat(servers.total(Material.DIAMOND, ownerId(), owner))
+                .as("the diamond taken out before the disconnect stayed taken out").isEqualTo(1);
+        assertThat(serverA.awaitUntil("the claim is released", () -> !held(claim()))).isTrue();
     }
 
     // ==================== F3: disable saves open edit windows ====================
@@ -1606,6 +1656,16 @@ class BagStorageFailureTest {
 
         assertThat(claimToken()).as("the session's claim is still held").isEqualTo(token);
         editing.close();
+    }
+
+    /** Whether {@code server}'s logger has already received a line containing {@code needle}. */
+    private static boolean loggedNow(Server server, String needle) {
+        try {
+            verify(server.logger, atLeastOnce()).error(contains(needle));
+            return true;
+        } catch (AssertionError notYet) {
+            return false;
+        }
     }
 
     private PlayerMock otherPlayer() {
