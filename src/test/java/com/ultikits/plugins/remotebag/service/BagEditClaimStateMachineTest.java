@@ -142,6 +142,17 @@ class BagEditClaimStateMachineTest {
         assertThat(settled.getAsBoolean()).as(what).isTrue();
     }
 
+    /** Runs background passes off the main thread until {@code settled}, keeping main-thread notifications queued. */
+    private void backgroundPassOffMainThreadUntil(Server server, String what, java.util.function.BooleanSupplier settled)
+            throws Exception {
+        for (int pass = 0; pass < 8 && !settled.getAsBoolean(); pass++) {
+            server.advance(TIMEOUT_MS / 3 + 1);
+            server.renewOffMainThread();
+            awaitRenewerSettlement(server);
+        }
+        assertThat(settled.getAsBoolean()).as(what).isTrue();
+    }
+
     /** Every line {@code player} has been sent, draining for up to {@code millis}. */
     private List<String> messagesWithin(Server server, PlayerMock player, long millis)
             throws InterruptedException {
@@ -1107,8 +1118,8 @@ class BagEditClaimStateMachineTest {
         assertThat(container.state()).as("precondition: container entered COMMITTING").isEqualTo(ContainerState.COMMITTING);
         assertThat(editing.gui.isWriteSettled()).as("precondition: writeInFlight is true before writeGateReleased").isFalse();
 
-        // Settle fencedWrite(REFUSED) + settleRefunded on the storage pool before finishCommit runs on scheduler.
-        servers.awaitStorageCallsSettled();
+        // Settle fencedWrite(REFUSED) + settleRefunded on storage/renewer threads before finishCommit runs on scheduler.
+        awaitRenewerSettlement(serverA);
         assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE))
                 .as("W1 precondition: refusal already settled and removed Kept on storage thread").isFalse();
         assertThat(container.state())
@@ -1136,7 +1147,7 @@ class BagEditClaimStateMachineTest {
                 .isEqualTo(ContainerState.COMMITTING);
         List<String> troubleMsgs = drainPlayerMessages(owner);
         assertThat(troubleMsgs)
-                .as("T3/W1: refusal already settled (ALREADY_SETTLED), so claimTroubled must not promise kept or claim lost")
+                .as("T3/W1: refusal already settled (ALREADY_REFUSED), so claimTroubled must not promise kept or claim lost")
                 .doesNotContain("bag_storage_trouble_read_only", "bag_claim_lost_read_only")
                 .contains("msg_items_returned");
         assertThat((Boolean) UltiRemoteBagTestHelper.getField(editing.gui, "editRightsLost"))
@@ -1148,9 +1159,12 @@ class BagEditClaimStateMachineTest {
         // Let queued finishCommit + writeGateReleased and recovery passes finish, then close window.
         servers.live().getScheduler().performTicks(4L);
         assertThat(container.state()).as("finishCommit moved container to FAILED").isEqualTo(ContainerState.FAILED);
-        assertThat(drainPlayerMessages(owner))
-                .as("T3/W1: queued writeGateReleased then reports msg_save_failed once")
-                .contains("msg_save_failed");
+        List<String> gateMsgs = drainPlayerMessages(owner);
+        List<String> allMsgs = new java.util.ArrayList<>(troubleMsgs);
+        allMsgs.addAll(gateMsgs);
+        assertThat(java.util.Collections.frequency(allMsgs, "msg_save_failed"))
+                .as("T3/W1: settled REFUSED reports msg_save_failed exactly once across keptWriteSettled/writeGateReleased")
+                .isEqualTo(1);
         serverA.advance(TIMEOUT_MS / 3 + 1);
         serverA.renewOffMainThread();
         servers.awaitStorageCallsSettled();
@@ -1184,7 +1198,7 @@ class BagEditClaimStateMachineTest {
 
         servers.writePageElsewhere(ownerId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
         placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
-        servers.awaitStorageCallsSettled();
+        awaitRenewerSettlement(serverA);
 
         // Pump ticks: FrameworkSlotContainer.finishCommit runs and transitions state -> FAILED, queueing writeGateReleased
         // into heldWriteGateTasks without executing it.
@@ -1215,7 +1229,8 @@ class BagEditClaimStateMachineTest {
                 .as("W2 guard isFrozenOrEnded marked editRightsLost=true").isTrue();
         assertThat(editing.shown(SharedDatabaseServers.TOOLBAR_SAVE_SLOT).getType())
                 .as("W2 guard switched toolbar Save to disabled red pane").isEqualTo(Material.RED_STAINED_GLASS_PANE);
-        assertThat(drainPlayerMessages(owner))
+        List<String> w2Msgs = drainPlayerMessages(owner);
+        assertThat(w2Msgs)
                 .as("W2 guard marks frozen window read-only quietly without false storage-trouble promise")
                 .doesNotContain("bag_storage_trouble_read_only", "bag_claim_lost_read_only");
         assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE))
@@ -1229,9 +1244,12 @@ class BagEditClaimStateMachineTest {
             gated.run();
         }
         servers.live().getScheduler().performTicks(2L);
-        assertThat(drainPlayerMessages(owner))
-                .as("released writeGateReleased delivers truthful save failure after W2")
-                .contains("msg_save_failed");
+        List<String> gateMsgs = drainPlayerMessages(owner);
+        List<String> allMsgs = new java.util.ArrayList<>(w2Msgs);
+        allMsgs.addAll(gateMsgs);
+        assertThat(java.util.Collections.frequency(allMsgs, "msg_save_failed"))
+                .as("W2 delivers truthful save failure exactly once across keptWriteSettled and writeGateReleased")
+                .isEqualTo(1);
 
         serverA.advance(TIMEOUT_MS / 3 + 1);
         serverA.renewOffMainThread();
@@ -1478,7 +1496,7 @@ class BagEditClaimStateMachineTest {
 
         // Write lands cleanly and settleCompletedWrite removes Kept BEFORE Bukkit ticks execute finishCommit/writeGateReleased.
         placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
-        servers.awaitStorageCallsSettled();
+        awaitRenewerSettlement(serverA);
         assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE))
                 .as("P3-1 precondition: landed write already removed Kept").isFalse();
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).isEqualTo(1);
@@ -1500,12 +1518,12 @@ class BagEditClaimStateMachineTest {
 
         List<String> troubleMsgs = drainPlayerMessages(owner);
         assertThat(troubleMsgs)
-                .as("P3-1: renewal trouble while ALREADY_LANDED must explain trouble and turn read-only (README:285-288)")
-                .containsExactly("bag_storage_trouble_read_only");
+                .as("P3-1: renewal trouble while ALREADY_LANDED must explain trouble and turn read-only, followed by saved without failure")
+                .containsExactly("bag_storage_trouble_read_only", "msg_bag_saved");
         assertThat((Boolean) UltiRemoteBagTestHelper.getField(editing.gui, "editRightsLost"))
                 .as("P3-1 marked editRightsLost=true").isTrue();
 
-        // Queued finishCommit + writeGateReleased(WRITTEN) runs -> confirms saved once, zero msg_save_failed.
+        // Queued finishCommit + writeGateReleased(WRITTEN) runs -> already reported for writeId, zero duplicate or msg_save_failed.
         claimsA.heal();
         servers.live().getScheduler().performTicks(4L);
         serverA.runMainThread();
@@ -1513,8 +1531,8 @@ class BagEditClaimStateMachineTest {
                 .as("P3-1 switched toolbar Save to disabled red pane").isEqualTo(Material.RED_STAINED_GLASS_PANE);
         List<String> gateMsgs = drainPlayerMessages(owner);
         assertThat(gateMsgs)
-                .as("P3-1: subsequent writeGateReleased(WRITTEN) confirms saved once without error")
-                .containsExactly("msg_bag_saved");
+                .as("P3-1: subsequent writeGateReleased(WRITTEN) emits no duplicate msg_bag_saved or msg_save_failed")
+                .doesNotContain("msg_bag_saved", "msg_save_failed");
 
         editing.close();
         org.junit.jupiter.api.Assertions.assertAll("P3-1 conservation",
@@ -1776,6 +1794,409 @@ class BagEditClaimStateMachineTest {
         backgroundPassUntil(serverA, "kept write lands for cleanup",
                 () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
         editing.close();
+    }
+
+    @Test
+    @DisplayName("P2-1 order A (RED->GREEN): commitTimeout transitions container FAILED and LANDED settles before writeGateReleased runs — writeGateFirst sends msg_bag_saved once without msg_save_failed")
+    void p2_1_commitTimeoutThenLandedBeforeWriteGateReleased_writeGateFirst_sendsBagSavedNotFailed() throws Exception {
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        SlotContainer container = (SlotContainer) UltiRemoteBagTestHelper.getField(editing.gui, "container");
+        serverA.manualPassesOnly();
+        drainPlayerMessages(owner);
+
+        java.util.concurrent.atomic.AtomicBoolean holdGuiGlobal = new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.Queue<Runnable> heldWriteGateTasks = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        Scheduler realScheduler = (Scheduler) UltiRemoteBagTestHelper.getField(editing.gui, "scheduler");
+        UltiRemoteBagTestHelper.setField(editing.gui, "scheduler",
+                gateGlobalExecute(realScheduler, holdGuiGlobal, heldWriteGateTasks));
+
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        bagsA.set(StorageFaults.Mode.THROW);
+
+        placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+        awaitRenewerSettlement(serverA);
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isTrue();
+
+        // Timeout fires: container moves to FAILED, while writeGateReleased(UNKNOWN) pauses in heldWriteGateTasks.
+        servers.live().getScheduler().performTicks(160L);
+        assertThat(container.state()).isEqualTo(ContainerState.FAILED);
+        assertThat(heldWriteGateTasks).hasSize(1);
+
+        // DB heals and LANDED settles off main thread BEFORE paused writeGateReleased executes; keptWriteSettled waits in mainThreadTasks.
+        bagsA.heal();
+        backgroundPassOffMainThreadUntil(serverA, "kept write lands after timeout",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+        drainPlayerMessages(owner);
+
+        // Arrival order A: writeGateReleased(UNKNOWN) runs FIRST, then queued keptWriteSettled runs SECOND.
+        holdGuiGlobal.set(false);
+        Runnable gated;
+        while ((gated = heldWriteGateTasks.poll()) != null) {
+            gated.run();
+        }
+        List<String> writeGateMsgs = drainPlayerMessages(owner);
+        assertThat(writeGateMsgs)
+                .as("P2-1 (writeGate first): writeGateReleased(UNKNOWN) observes LANDED and emits msg_bag_saved immediately without msg_save_failed")
+                .containsExactly("msg_bag_saved");
+
+        serverA.runMainThread();
+        List<String> settledMsgs = drainPlayerMessages(owner);
+        assertThat(settledMsgs)
+                .as("P2-1 (writeGate first): subsequent keptWriteSettled does not duplicate msg_bag_saved or emit msg_save_failed")
+                .doesNotContain("msg_save_failed", "msg_bag_saved", "msg_items_returned");
+        assertThat(editing.shown(OTHER_SLOT)).isEqualTo(new ItemStack(Material.EMERALD));
+
+        editing.close();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("P2-1 order B (RED->GREEN): commitTimeout transitions container FAILED and LANDED settles before writeGateReleased runs — settlementFirst sends msg_bag_saved once without msg_save_failed")
+    void p2_1_commitTimeoutThenLandedBeforeWriteGateReleased_settlementFirst_sendsBagSavedNotFailed() throws Exception {
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        SlotContainer container = (SlotContainer) UltiRemoteBagTestHelper.getField(editing.gui, "container");
+        serverA.manualPassesOnly();
+        drainPlayerMessages(owner);
+
+        java.util.concurrent.atomic.AtomicBoolean holdGuiGlobal = new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.Queue<Runnable> heldWriteGateTasks = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        Scheduler realScheduler = (Scheduler) UltiRemoteBagTestHelper.getField(editing.gui, "scheduler");
+        UltiRemoteBagTestHelper.setField(editing.gui, "scheduler",
+                gateGlobalExecute(realScheduler, holdGuiGlobal, heldWriteGateTasks));
+
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        bagsA.set(StorageFaults.Mode.THROW);
+
+        placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+        awaitRenewerSettlement(serverA);
+        servers.live().getScheduler().performTicks(160L);
+        assertThat(container.state()).isEqualTo(ContainerState.FAILED);
+        assertThat(heldWriteGateTasks).hasSize(1);
+
+        bagsA.heal();
+        backgroundPassOffMainThreadUntil(serverA, "kept write lands after timeout",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+        drainPlayerMessages(owner);
+
+        // Arrival order B: keptWriteSettled(LANDED) runs FIRST while writeGateReleased(UNKNOWN) still sits queued.
+        serverA.runMainThread();
+        assertThat(drainPlayerMessages(owner))
+                .as("P2-1 (settlement first): keptWriteSettled sends msg_bag_saved immediately")
+                .containsExactly("msg_bag_saved");
+
+        holdGuiGlobal.set(false);
+        Runnable gated;
+        while ((gated = heldWriteGateTasks.poll()) != null) {
+            gated.run();
+        }
+        serverA.runMainThread();
+        assertThat(drainPlayerMessages(owner))
+                .as("P2-1 (settlement first): released writeGateReleased does not duplicate or report msg_save_failed")
+                .doesNotContain("msg_save_failed", "msg_bag_saved");
+
+        editing.close();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("P2-2 ABANDONED (RED->GREEN): claimLost on editable window before settleAbandoned with zero put-ins notifies both bag_claim_lost_read_only and msg_save_failed once")
+    void p2_2_claimLostOnEditableWindowBeforeSettleAbandonedWithNoPutInsStillSendsMsgSaveFailedOnce() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        serverA.manualPassesOnly();
+        drainPlayerMessages(owner);
+
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        bagsA.set(StorageFaults.Mode.THROW);
+
+        // Take-out fails on DB -> kept(uncertain=true), empty putIns, container stays COMMITTING (window still editable).
+        editing.pickUp(SLOT);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        awaitRenewerSettlement(serverA);
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isTrue();
+
+        // External server takes over after full timeout -> hold receipt read so claimLost executes on main thread first.
+        Window look = serverB.openAsAdmin(admin, ownerId(), PAGE);
+        if (look.gui != null) {
+            look.close();
+        }
+        serverB.advance(TIMEOUT_MS + 1);
+        Window taken = serverB.openAsAdmin(admin, ownerId(), PAGE);
+        assertThat(taken.isEdit()).isTrue();
+        taken.close();
+
+        StorageFaults claimsA = StorageFaults.install(serverA.claimService, "claims")
+                .onlyMethods("getById").onlyFirstArgument(id -> !String.valueOf(id).contains(":"))
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(claimsA);
+        claimsA.set(StorageFaults.Mode.THROW);
+
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        serverA.renewOffMainThread();
+        serverA.runMainThread();
+        assertThat(drainPlayerMessages(owner))
+                .as("P2-2 step 1: claimLost emits edit-rights notice bag_claim_lost_read_only once")
+                .containsExactly("bag_claim_lost_read_only");
+
+        // Now settleAbandoned decides write was NOT stored -> msg_save_failed must still reach player (zero putIns!).
+        claimsA.heal();
+        bagsA.heal();
+        backgroundPassUntil(serverA, "abandoned take-out settles after claimLost",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+        serverA.runMainThread();
+        servers.live().getScheduler().performTicks(4L);
+        serverA.claimService.drainReturns();
+
+        List<String> afterAbandoned = drainPlayerMessages(owner);
+        assertThat(afterAbandoned)
+                .as("P2-2 step 2: settlement outcome msg_save_failed delivered even after bag_claim_lost_read_only and with zero putIns")
+                .contains("msg_save_failed")
+                .doesNotContain("msg_items_returned", "bag_claim_lost_read_only", "msg_bag_saved");
+        assertThat(java.util.Collections.frequency(afterAbandoned, "msg_save_failed")).isEqualTo(1);
+
+        editing.close();
+    }
+
+    @Test
+    @DisplayName("P2-2 LANDED (RED->GREEN): claimLost on editable window before settleAbandoned finds receipt LANDED notifies bag_claim_lost_read_only and msg_bag_saved once")
+    void p2_2_claimLostOnEditableWindowBeforeSettleAbandonedWithReceiptLandedSendsBagSavedOnce() throws Exception {
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        serverA.manualPassesOnly();
+        drainPlayerMessages(owner);
+
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .onlyMethods("transaction", "updateIf")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        bagsA.set(StorageFaults.Mode.COMMIT_THEN_THROW);
+
+        placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+        awaitRenewerSettlement(serverA);
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isTrue();
+
+        Window look = serverB.openAsAdmin(admin, ownerId(), PAGE);
+        if (look.gui != null) {
+            look.close();
+        }
+        serverB.advance(TIMEOUT_MS + 1);
+        Window taken = serverB.openAsAdmin(admin, ownerId(), PAGE);
+        assertThat(taken.isEdit()).isTrue();
+        taken.close();
+
+        bagsA.onlyMethods();
+        bagsA.set(StorageFaults.Mode.THROW);
+        StorageFaults claimsA = StorageFaults.install(serverA.claimService, "claims")
+                .onlyMethods("getById").onlyFirstArgument(id -> !String.valueOf(id).contains(":"))
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(claimsA);
+        claimsA.set(StorageFaults.Mode.THROW);
+
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        serverA.renewOffMainThread();
+        serverA.runMainThread();
+        assertThat(drainPlayerMessages(owner))
+                .as("P2-2 LANDED step 1: claimLost emits bag_claim_lost_read_only once")
+                .containsExactly("bag_claim_lost_read_only");
+
+        claimsA.heal();
+        bagsA.heal();
+        backgroundPassUntil(serverA, "abandoned landed write settles via receipt after claimLost",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+        serverA.runMainThread();
+        servers.live().getScheduler().performTicks(4L);
+        serverA.claimService.drainReturns();
+
+        List<String> afterLanded = drainPlayerMessages(owner);
+        assertThat(afterLanded)
+                .as("P2-2 LANDED step 2: receipt LANDED delivers msg_bag_saved once without msg_save_failed")
+                .containsExactly("msg_bag_saved");
+
+        editing.close();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Matrix order parity (RED->GREEN): commitTimeout then REFUSED settles before writeGateReleased runs delivers msg_save_failed once regardless of callback order")
+    void commitTimeoutThenRefusalSettledBeforeWriteGateReleasedDeliversSaveFailedOnceInBothOrders() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        SlotContainer container = (SlotContainer) UltiRemoteBagTestHelper.getField(editing.gui, "container");
+        serverA.manualPassesOnly();
+        drainPlayerMessages(owner);
+
+        java.util.concurrent.atomic.AtomicBoolean holdGuiGlobal = new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.Queue<Runnable> heldWriteGateTasks = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        Scheduler realScheduler = (Scheduler) UltiRemoteBagTestHelper.getField(editing.gui, "scheduler");
+        UltiRemoteBagTestHelper.setField(editing.gui, "scheduler",
+                gateGlobalExecute(realScheduler, holdGuiGlobal, heldWriteGateTasks));
+
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        bagsA.set(StorageFaults.Mode.THROW);
+
+        editing.pickUp(SLOT);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        awaitRenewerSettlement(serverA);
+        servers.live().getScheduler().performTicks(160L);
+        assertThat(container.state()).isEqualTo(ContainerState.FAILED);
+        assertThat(heldWriteGateTasks).hasSize(1);
+
+        servers.writePageElsewhere(ownerId(), PAGE, pageWith(OTHER_SLOT, new ItemStack(Material.GOLD_INGOT)));
+        bagsA.heal();
+        backgroundPassOffMainThreadUntil(serverA, "refused write settles after timeout",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+        drainPlayerMessages(owner);
+
+        // settlementFirst BEFORE paused writeGateReleased(UNKNOWN): emits msg_save_failed once immediately, then writeGate ignores dup.
+        serverA.runMainThread();
+        assertThat(drainPlayerMessages(owner))
+                .as("REFUSED settlementFirst sends msg_save_failed immediately")
+                .containsExactly("msg_save_failed");
+
+        holdGuiGlobal.set(false);
+        Runnable gated;
+        while ((gated = heldWriteGateTasks.poll()) != null) {
+            gated.run();
+        }
+        serverA.runMainThread();
+        assertThat(drainPlayerMessages(owner))
+                .as("released writeGateReleased does not send a second msg_save_failed")
+                .doesNotContain("msg_save_failed");
+
+        editing.close();
+        assertThat(count(owner.getInventory(), Material.DIAMOND)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Matrix order parity B (RED->GREEN): commitTimeout then REFUSED settles before writeGateReleased runs — writeGateFirst delivers msg_save_failed once")
+    void commitTimeoutThenRefusalSettledBeforeWriteGateReleased_writeGateFirst_deliversSaveFailedOnce() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        SlotContainer container = (SlotContainer) UltiRemoteBagTestHelper.getField(editing.gui, "container");
+        serverA.manualPassesOnly();
+        drainPlayerMessages(owner);
+
+        java.util.concurrent.atomic.AtomicBoolean holdGuiGlobal = new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.Queue<Runnable> heldWriteGateTasks = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        Scheduler realScheduler = (Scheduler) UltiRemoteBagTestHelper.getField(editing.gui, "scheduler");
+        UltiRemoteBagTestHelper.setField(editing.gui, "scheduler",
+                gateGlobalExecute(realScheduler, holdGuiGlobal, heldWriteGateTasks));
+
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        bagsA.set(StorageFaults.Mode.THROW);
+
+        editing.pickUp(SLOT);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        awaitRenewerSettlement(serverA);
+        servers.live().getScheduler().performTicks(160L);
+        assertThat(container.state()).isEqualTo(ContainerState.FAILED);
+        assertThat(heldWriteGateTasks).hasSize(1);
+
+        servers.writePageElsewhere(ownerId(), PAGE, pageWith(OTHER_SLOT, new ItemStack(Material.GOLD_INGOT)));
+        bagsA.heal();
+        backgroundPassOffMainThreadUntil(serverA, "refused write settles after timeout",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+        drainPlayerMessages(owner);
+
+        // writeGateFirst BEFORE queued keptWriteSettled: emits msg_save_failed once immediately, then keptWriteSettled ignores dup.
+        holdGuiGlobal.set(false);
+        Runnable gated;
+        while ((gated = heldWriteGateTasks.poll()) != null) {
+            gated.run();
+        }
+        assertThat(drainPlayerMessages(owner))
+                .as("REFUSED writeGateFirst sends msg_save_failed immediately")
+                .containsExactly("msg_save_failed");
+
+        serverA.runMainThread();
+        assertThat(drainPlayerMessages(owner))
+                .as("subsequent keptWriteSettled does not send a second msg_save_failed")
+                .doesNotContain("msg_save_failed");
+
+        editing.close();
+        assertThat(count(owner.getInventory(), Material.DIAMOND)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("P3-1 NPE guard (RED->GREEN): deferPendingWriteState with held claim, no kept write, and null token does not throw NPE")
+    void deferPendingWriteStateWithHeldClaimNoKeptWriteAndNullTokenDoesNotThrowNpe() {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isFalse();
+
+        assertThat(serverA.claimService.deferPendingWriteState(ownerId(), PAGE, null))
+                .isEqualTo(BagEditClaimService.PendingWriteState.ALREADY_LANDED);
+
+        editing.close();
+    }
+
+    @Test
+    @DisplayName("Single verdict invariant: WriteStatus tracks PENDING -> LANDED/REFUSED/ABANDONED + putInsReturned accurately and cannot mutate once resolved")
+    void writeStatusTracksTerminalVerdictsAndPutInsReturnedOnce() throws Exception {
+        // 1. Missing claim at write start -> ABANDONED with putInsReturned=true when items added.
+        BagEditClaimService.UiWrite missingWrite = serverA.claimService.submitUiWrite(
+                owner.getUniqueId(), ownerId(), PAGE,
+                pageWith(OTHER_SLOT, new ItemStack(Material.EMERALD)),
+                serverA.bagService.serializePage(pageWith(OTHER_SLOT, new ItemStack(Material.EMERALD))),
+                serverA.bagService.readPage(ownerId(), PAGE),
+                "missing-claim-token");
+        assertThat(missingWrite.getStatus().getVerdict()).isEqualTo(BagEditClaimService.WriteVerdict.ABANDONED);
+        assertThat(missingWrite.getStatus().isResolved()).isTrue();
+        assertThat(missingWrite.getStatus().isPutInsReturned()).isTrue();
+        assertThat(missingWrite.getStage().toCompletableFuture().get().written()).isFalse();
+        serverA.claimService.drainReturns();
+
+        // 2. Active window write -> PENDING while hanging, then LANDED with putInsReturned=false.
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        serverA.manualPassesOnly();
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        bagsA.set(StorageFaults.Mode.THROW);
+
+        editing.pickUp(SLOT);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        awaitRenewerSettlement(serverA);
+        BagEditClaimService.WriteStatus status = (BagEditClaimService.WriteStatus)
+                UltiRemoteBagTestHelper.getField(editing.gui, "activeWriteStatus");
+        assertThat(status).isNotNull();
+        assertThat(status.getVerdict()).isEqualTo(BagEditClaimService.WriteVerdict.PENDING);
+        assertThat(status.isResolved()).isFalse();
+
+        // 3. Refusal with zero put-ins -> REFUSED + putInsReturned=false.
+        servers.writePageElsewhere(ownerId(), PAGE, pageWith(OTHER_SLOT, new ItemStack(Material.GOLD_INGOT)));
+        bagsA.heal();
+        backgroundPassOffMainThreadUntil(serverA, "refused write settles",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+        assertThat(status.getVerdict()).isEqualTo(BagEditClaimService.WriteVerdict.REFUSED);
+        assertThat(status.isPutInsReturned()).isFalse();
+
+        editing.close();
+    }
+
+    private void awaitRenewerSettlement(Server server) throws Exception {
+        servers.awaitStorageCallsSettled();
+        java.util.concurrent.ScheduledExecutorService renewer =
+                (java.util.concurrent.ScheduledExecutorService) UltiRemoteBagTestHelper.getField(server.claimService, "renewer");
+        if (renewer != null && !renewer.isShutdown()) {
+            renewer.submit(() -> {}).get(5L, java.util.concurrent.TimeUnit.SECONDS);
+        }
     }
 
     private static void placeWithoutTickWait(Window window, int slot, Material material) {
