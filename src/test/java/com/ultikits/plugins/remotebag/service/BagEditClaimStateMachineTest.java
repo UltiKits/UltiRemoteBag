@@ -2539,6 +2539,57 @@ class BagEditClaimStateMachineTest {
         }
     }
 
+    @ParameterizedTest(name = "order={0}")
+    @ValueSource(strings = {"commandFirst", "windowFirst"})
+    @DisplayName("P2 (RED->GREEN): /bag save observing pending write later REFUSED with put-in reports msg_save_failed and msg_items_returned once")
+    void p2_bagSaveWhilePendingWhenWriteRefusedDeliversSaveFailedOnce(String order) throws Exception {
+        servers.writePageElsewhere(ownerId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        owner.getInventory().clear();
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        drainPlayerMessages(owner);
+
+        // Bump stored page with distinct contents concurrently so updateIf refuses with net put-in [EMERALD].
+        servers.writePageElsewhere(ownerId(), PAGE, pageWith(SLOT, new ItemStack(Material.DIAMOND)));
+
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .onlyMethods("updateIf").whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        try {
+            bagsA.set(StorageFaults.Mode.HANG);
+            placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+            serverA.command().saveBag(owner);
+
+            bagsA.heal();
+            awaitRenewerSettlement(serverA);
+            if ("windowFirst".equals(order)) {
+                serverA.runMainThread();
+                servers.live().getScheduler().performTicks(4L);
+            } else {
+                servers.live().getScheduler().performTicks(4L);
+                serverA.runMainThread();
+            }
+            serverA.claimService.drainReturns();
+            servers.live().getScheduler().performTicks(2L);
+            serverA.runMainThread();
+
+            List<String> msgs = drainPlayerMessages(owner);
+            assertThat(java.util.Collections.frequency(msgs, "msg_save_failed"))
+                    .as(order + ": msg_save_failed must be delivered exactly once across command and window (saw " + msgs + ")")
+                    .isEqualTo(1);
+            assertThat(java.util.Collections.frequency(msgs, "msg_items_returned"))
+                    .as(order + ": put-in EMERALD must be refunded once (saw " + msgs + ")")
+                    .isEqualTo(1);
+            assertThat(msgs).doesNotContain("msg_bag_saved", "bag_saved_manually");
+            editing.close();
+            assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1);
+        } finally {
+            bagsA.heal();
+        }
+    }
+
     private void awaitRenewerSettlement(Server server) throws Exception {
         servers.awaitStorageCallsSettled();
         java.util.concurrent.ScheduledExecutorService renewer =

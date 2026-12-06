@@ -1369,20 +1369,25 @@ public final class RemoteBagContentGUI {
             } else if (state == AsyncWaitOutcome.TIMED_OUT) {
                 callback.accept(FlushOutcome.NOT_WRITTEN);
             } else {
-                callback.accept(FlushOutcome.FAILED);
+                boolean shouldSend = window.reportedOutcomeWriteIds.add(-1L);
+                callback.accept(shouldSend ? FlushOutcome.FAILED : FlushOutcome.FAILED_REPORTED_BY_WINDOW);
             }
         });
     }
 
     /**
-     * Resolves {@code /bag save} outcome from the authoritative {@link BagEditClaimService.WriteStatus} alone,
-     * never touching {@link #reportedOutcomeWriteIds} (which tracks the window / toolbar Save requester independently).
+     * Resolves {@code /bag save} outcome from the authoritative {@link BagEditClaimService.WriteStatus}:
+     * success replies ({@link FlushOutcome#WRITTEN}) remain independent per requester, while failures
+     * ({@link FlushOutcome#FAILED} / {@link FlushOutcome#FAILED_REPORTED_BY_WINDOW}) share the window's
+     * per-{@code writeId} once-only notification record ({@link #reportedOutcomeWriteIds}, per FEATURES.md).
      */
     private static FlushOutcome commandOutcomeOf(RemoteBagContentGUI window, BagEditClaimService.WriteStatus status,
                                                 BagEditClaimService claims, boolean treatPendingAsNotWritten) {
         return switch (status.getVerdict()) {
             case LANDED -> FlushOutcome.WRITTEN;
-            case REFUSED, ABANDONED -> FlushOutcome.FAILED;
+            case REFUSED, ABANDONED -> window.reportedOutcomeWriteIds.add(status.getWriteId())
+                    ? FlushOutcome.FAILED
+                    : FlushOutcome.FAILED_REPORTED_BY_WINDOW;
             case PENDING -> {
                 if (treatPendingAsNotWritten
                         || (claims != null && claims.isSaveAwaitingRetry(window.ownerUuid, window.pageNum))) {
