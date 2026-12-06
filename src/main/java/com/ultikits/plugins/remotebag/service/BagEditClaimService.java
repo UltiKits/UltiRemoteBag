@@ -156,6 +156,16 @@ public class BagEditClaimService {
         LOST
     }
 
+    /** Status of a window's in-flight write when renewal trouble interrupts it. */
+    public enum PendingWriteState {
+        /** An unsettled kept write of this session's token is held and marked deferred. */
+        KEPT,
+        /** No unsettled kept write remains for this still-valid claim (it already settled). */
+        ALREADY_SETTLED,
+        /** The session's claim was lost or another session holds the kept write. */
+        CLAIM_LOST
+    }
+
     /** A save's outcome and, when written, the page as stored. */
     public static final class SaveResult {
         private final SaveOutcome outcome;
@@ -283,6 +293,9 @@ public class BagEditClaimService {
 
     /** Kept writes: page writes the database did not answer, by claim id. */
     private final Map<String, Kept> kept = new ConcurrentHashMap<>();
+
+    /** Session tokens whose last UI write already settled via refund (rejects re-creating a kept snapshot). */
+    private final Set<String> refundedTokens = ConcurrentHashMap.newKeySet();
 
     /** Serializes every background pass ({@link #pass(long)} and shutdown's abandon phase). */
     private final ReentrantLock passLock = new ReentrantLock();
@@ -977,6 +990,7 @@ public class BagEditClaimService {
         }
         AtomicReference<Kept> targetRef = new AtomicReference<>();
         String attempt = UUID.randomUUID().toString();
+        refundedTokens.remove(claim.token);
         FutureTask<WriteOutcome> write = newWriteTask(targetRef, () -> fencedWrite(
                 claim, ownerUuid, page, items, contents, base, attempt, java.util.Collections.emptySet()));
         Kept record = keep(id, claim.token, holderUuid, ownerUuid, page, items, contents, base, attempt, write);
@@ -1049,35 +1063,62 @@ public class BagEditClaimService {
         }
         String id = RemoteBagEditClaim.idOf(ownerUuid, page);
         Held claim = heldFor(id, token);
-        if (lostFor(id, token) || claim == null) {
+        if (lostFor(id, token) || claim == null || refundedTokens.contains(claim.token)) {
             return false;
         }
-        keep(id, claim.token, holderUuid, ownerUuid, page, items, bagService.serializePage(items), base, null, null);
-        return true;
+        return keep(id, claim.token, holderUuid, ownerUuid, page, items, bagService.serializePage(items), base, null, null)
+                != null;
     }
 
     /**
-     * Marks an already-started UI write of this session as deferred when its claim encounters renewal trouble while
-     * the container is still mid-commit, without taking a new container snapshot. Never falls back to creating a new
-     * kept write if the in-flight write already finished settling ({@code LANDED} or {@code REFUSED}), because creating
-     * a fresh kept write from the window after {@link #settleRefunded} has returned its items would duplicate them.
+     * Whether an unsettled kept write of {@code token} is still held for this page (memory only).
+     */
+    public boolean holdsUnsettledWrite(UUID ownerUuid, int page, String token) {
+        if (ownerUuid == null || token == null) {
+            return false;
+        }
+        Kept pending = kept.get(RemoteBagEditClaim.idOf(ownerUuid, page));
+        if (pending == null || !token.equals(pending.token)) {
+            return false;
+        }
+        synchronized (pending) {
+            return !pending.settled;
+        }
+    }
+
+    /**
+     * Inspects and defers an already-started UI write when renewal trouble interrupts it during commit,
+     * distinguishing an unsettled kept write from an already-settled write or lost claim.
+     */
+    public PendingWriteState deferPendingWriteState(UUID ownerUuid, int page, String token) {
+        String id = RemoteBagEditClaim.idOf(ownerUuid, page);
+        Held claim = heldFor(id, token);
+        if (lostFor(id, token) || claim == null) {
+            return PendingWriteState.CLAIM_LOST;
+        }
+        Kept pending = kept.get(id);
+        if (pending == null) {
+            return PendingWriteState.ALREADY_SETTLED;
+        }
+        if (!pending.token.equals(token)) {
+            return PendingWriteState.CLAIM_LOST;
+        }
+        synchronized (pending) {
+            if (pending.settled) {
+                return PendingWriteState.ALREADY_SETTLED;
+            }
+            pending.deferred = true;
+        }
+        return PendingWriteState.KEPT;
+    }
+
+    /**
+     * Legacy boolean view of {@link #deferPendingWriteState(UUID, int, String)} for existing callers/tests.
      *
      * @return false if the session's claim is already lost or another session holds the kept write
      */
     public boolean deferPendingWrite(UUID ownerUuid, int page, String token) {
-        String id = RemoteBagEditClaim.idOf(ownerUuid, page);
-        Held claim = heldFor(id, token);
-        if (lostFor(id, token) || claim == null) {
-            return false;
-        }
-        Kept pending = kept.get(id);
-        if (pending != null) {
-            if (!pending.token.equals(token)) {
-                return false;
-            }
-            pending.deferred = true;
-        }
-        return true;
+        return deferPendingWriteState(ownerUuid, page, token) != PendingWriteState.CLAIM_LOST;
     }
 
     /**
@@ -1185,6 +1226,10 @@ public class BagEditClaimService {
                         + ownerUuid + " belongs to another session; keeping existing unsettled record");
                 resolved[0] = existing;
                 return existing;
+            }
+            if (refundedTokens.contains(token) && attempt == null && running == null) {
+                resolved[0] = null;
+                return null;
             }
             // Detached from the window's live stacks (gate 2 Codex P1).
             Kept created = new Kept(id, token, holderUuid, ownerUuid, page, ItemReturns.deepCopy(items), contents, base);
@@ -1446,6 +1491,7 @@ public class BagEditClaimService {
         stopReleases.clear();
         for (Map.Entry<String, Held> entry : new ArrayList<>(held.entrySet())) {
             if (held.remove(entry.getKey(), entry.getValue())) {
+                refundedTokens.remove(entry.getValue().token);
                 releasing.add(entry.getValue());
             }
         }
@@ -1457,6 +1503,7 @@ public class BagEditClaimService {
         // always sees the other (UltiKits/UltiRemoteBag#54).
         claim.sessionEnded = true;
         if (!keptFor(id, claim.token) && held.remove(id, claim)) {
+            refundedTokens.remove(claim.token);
             writeReleases(java.util.Collections.singletonList(claim));
         }
     }
@@ -1718,6 +1765,7 @@ public class BagEditClaimService {
         // Names the lost session: a later session of the page, which holds another token, is not lost (top-up P1).
         lost.put(id, claim.token);
         if (held.remove(id, claim)) {
+            refundedTokens.remove(claim.token);
             claim.released = true;
             onMainThread(() -> {
                 plugin.getLogger().error(line("log_bag_claim_lost", claim.ownerUuid, claim.page));
@@ -1897,6 +1945,7 @@ public class BagEditClaimService {
         if (!claimSettled(write)) {
             return;
         }
+        refundedTokens.add(write.token);
         if (logUpdateFailed) {
             // Definitive: the claim was this session's and the stored page is not what the window read.
             plugin.getLogger().error(bagText.log("log_bag_update_failed"));
@@ -1975,6 +2024,7 @@ public class BagEditClaimService {
             Held claim = held.get(write.id);
             if (claim != null && claim.token.equals(write.token) && held.remove(write.id, claim)) {
                 // Released by the decision itself.
+                refundedTokens.remove(claim.token);
                 claim.released = true;
             }
             return landed;
@@ -2001,6 +2051,7 @@ public class BagEditClaimService {
         Held claim = held.get(write.id);
         if (claim != null && claim.token.equals(write.token)) {
             if (claim.sessionEnded && held.remove(write.id, claim)) {
+                refundedTokens.remove(claim.token);
                 if (stopping) {
                     // Module disable: collected and made together with the final releases, on one deadline (P3-1).
                     claim.released = true;

@@ -40,6 +40,7 @@ import static com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.p
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 /**
@@ -485,8 +486,10 @@ class BagEditClaimStateMachineTest {
             serverA.runMainThread();
             return serverA.claimService.hasKeptWrite(ownerId(), PAGE);
         })).as("the refused write is kept, not lost").isTrue();
-        assertThat(messagesWithin(serverA, owner, 8_000L)).as("the window says the write failed")
-                .contains("msg_save_failed");
+        assertThat(messagesWithin(serverA, owner, 8_000L))
+                .as("the window freezes read-only on storage trouble, without lying msg_save_failed")
+                .contains("bag_storage_trouble_read_only")
+                .doesNotContain("msg_save_failed");
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
                 .as("nothing stored while the store is down").isZero();
 
@@ -1129,13 +1132,15 @@ class BagEditClaimStateMachineTest {
         drainPlayerMessages(owner);
         serverA.runMainThread();
         assertThat(container.state())
-                .as("W1 post-claimTroubled: finishCommit still has not run (container stays COMMITTING)")
+                .as("T3/W1 post-claimTroubled: finishCommit still has not run (container stays COMMITTING)")
                 .isEqualTo(ContainerState.COMMITTING);
         List<String> troubleMsgs = drainPlayerMessages(owner);
         assertThat(troubleMsgs)
-                .as("W1 hits deferPendingWrite branch rather than misreporting lost claim")
-                .contains("bag_storage_trouble_read_only")
-                .doesNotContain("bag_claim_lost_read_only");
+                .as("T3/W1: refusal already settled (ALREADY_SETTLED), so claimTroubled must not promise kept or claim lost")
+                .doesNotContain("bag_storage_trouble_read_only", "bag_claim_lost_read_only")
+                .contains("msg_items_returned");
+        assertThat((Boolean) UltiRemoteBagTestHelper.getField(editing.gui, "editRightsLost"))
+                .as("T3/W1 marks window read-only quietly").isTrue();
         assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE))
                 .as("W1 guard created zero Kept record during COMMITTING").isFalse();
         claimsA.heal();
@@ -1143,6 +1148,9 @@ class BagEditClaimStateMachineTest {
         // Let queued finishCommit + writeGateReleased and recovery passes finish, then close window.
         servers.live().getScheduler().performTicks(4L);
         assertThat(container.state()).as("finishCommit moved container to FAILED").isEqualTo(ContainerState.FAILED);
+        assertThat(drainPlayerMessages(owner))
+                .as("T3/W1: queued writeGateReleased then reports msg_save_failed once")
+                .contains("msg_save_failed");
         serverA.advance(TIMEOUT_MS / 3 + 1);
         serverA.renewOffMainThread();
         servers.awaitStorageCallsSettled();
@@ -1239,6 +1247,168 @@ class BagEditClaimStateMachineTest {
                 () -> assertThat(count(owner.getInventory(), Material.EMERALD)).isEqualTo(1),
                 () -> assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1),
                 () -> assertThat(servers.total(Material.DIAMOND, ownerId(), owner)).isZero());
+    }
+
+    @Test
+    @DisplayName("T1 (RED->GREEN): commitTimeout arriving first while Kept stays unsettled sends trouble notice without msg_save_failed or redrawing old stored page")
+    void t1_commitTimeoutBeforeRenewalTroubleWithUnsettledKeptSaysTroubleNotFailedAndDoesNotRedrawOldPage() throws Exception {
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        serverA.manualPassesOnly();
+        drainPlayerMessages(owner);
+
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        bagsA.set(StorageFaults.Mode.THROW);
+
+        placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+        servers.awaitStorageCallsSettled();
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE))
+                .as("precondition: unsettled Kept created immediately").isTrue();
+
+        // Advance scheduler ticks past commitTimeout (~7s = 140 ticks) BEFORE any renewal trouble runs.
+        servers.live().getScheduler().performTicks(160L);
+        serverA.runMainThread();
+
+        List<String> afterTimeout = drainPlayerMessages(owner);
+        assertThat(afterTimeout)
+                .as("T1: framework commitTimeout with kept record still held reports trouble, not failed")
+                .contains("bag_storage_trouble_read_only")
+                .doesNotContain("msg_save_failed");
+        assertThat(editing.shown(OTHER_SLOT))
+                .as("T1: kept EMERALD remains visible in window instead of redrawing old stored page")
+                .isEqualTo(new ItemStack(Material.EMERALD));
+        assertThat(editing.shown(SLOT)).isEqualTo(new ItemStack(Material.DIAMOND));
+        assertThat(editing.shown(SharedDatabaseServers.TOOLBAR_SAVE_SLOT).getType())
+                .isEqualTo(Material.RED_STAINED_GLASS_PANE);
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isZero();
+
+        // Later renewal trouble must stay silent (no duplicate notice).
+        StorageFaults claimsA = StorageFaults.install(serverA.claimService, "claims")
+                .onlyMethods("getById", "updateIf").whileHangArmed(serverA::hangArmed);
+        faults.add(claimsA);
+        claimsA.set(StorageFaults.Mode.THROW);
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        serverA.renewOffMainThread();
+        serverA.runMainThread();
+        assertThat(drainPlayerMessages(owner))
+                .as("T1: subsequent renewal trouble does not duplicate notice or send msg_save_failed")
+                .doesNotContain("bag_storage_trouble_read_only", "msg_save_failed");
+
+        // Recover claims and storage: kept write lands once and conserves items.
+        claimsA.heal();
+        bagsA.heal();
+        servers.awaitStorageCallsSettled();
+        backgroundPassUntil(serverA, "T1 kept write lands cleanly",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+        serverA.runMainThread();
+        serverA.claimService.drainReturns();
+        editing.close();
+
+        verify(serverA.logger, times(1)).info(contains("log_bag_save_landed"));
+        org.junit.jupiter.api.Assertions.assertAll("T1 conservation and persistence",
+                () -> assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).isEqualTo(1),
+                () -> assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).isEqualTo(1),
+                () -> assertThat(count(owner.getInventory(), Material.EMERALD)).isZero(),
+                () -> assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1),
+                () -> assertThat(servers.total(Material.DIAMOND, ownerId(), owner)).isEqualTo(1));
+    }
+
+    @Test
+    @DisplayName("T2 (RED->GREEN): renewal trouble before commitTimeout with unsettled Kept sends exactly one trouble notice and zero msg_save_failed")
+    void t2_renewalTroubleBeforeCommitTimeoutWithUnsettledKeptEmitsSingleTroubleNoticeAndNoSaveFailed() throws Exception {
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        serverA.manualPassesOnly();
+        drainPlayerMessages(owner);
+
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        bagsA.set(StorageFaults.Mode.THROW);
+
+        placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+        servers.awaitStorageCallsSettled();
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isTrue();
+
+        // Renewal trouble hits FIRST while commit is still COMMITTING and Kept is held.
+        StorageFaults claimsA = StorageFaults.install(serverA.claimService, "claims")
+                .onlyMethods("getById", "updateIf").whileHangArmed(serverA::hangArmed);
+        faults.add(claimsA);
+        claimsA.set(StorageFaults.Mode.THROW);
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        serverA.renewOffMainThread();
+        serverA.runMainThread();
+
+        List<String> afterTrouble = drainPlayerMessages(owner);
+        assertThat(afterTrouble)
+                .as("T2: first renewal failure reports trouble once")
+                .containsExactly("bag_storage_trouble_read_only");
+
+        // Framework commitTimeout arrives AFTER renewal trouble while Kept is still held -> silent, no msg_save_failed.
+        servers.live().getScheduler().performTicks(160L);
+        serverA.runMainThread();
+        assertThat(drainPlayerMessages(owner))
+                .as("T2: later commitTimeout emits neither duplicate trouble nor false msg_save_failed")
+                .doesNotContain("bag_storage_trouble_read_only", "msg_save_failed");
+        assertThat(editing.shown(OTHER_SLOT)).isEqualTo(new ItemStack(Material.EMERALD));
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isZero();
+
+        claimsA.heal();
+        bagsA.heal();
+        servers.awaitStorageCallsSettled();
+        backgroundPassUntil(serverA, "T2 kept write lands cleanly",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+        serverA.runMainThread();
+        serverA.claimService.drainReturns();
+        editing.close();
+
+        verify(serverA.logger, times(1)).info(contains("log_bag_save_landed"));
+        org.junit.jupiter.api.Assertions.assertAll("T2 conservation and persistence",
+                () -> assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).isEqualTo(1),
+                () -> assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).isEqualTo(1),
+                () -> assertThat(count(owner.getInventory(), Material.EMERALD)).isZero(),
+                () -> assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1),
+                () -> assertThat(servers.total(Material.DIAMOND, ownerId(), owner)).isEqualTo(1));
+    }
+
+    @Test
+    @DisplayName("T4 (service safeguard): keepWindow after settleRefunded refuses same token and never re-creates Kept or duplicates items")
+    void t4_keepWindowAfterRefundedWriteRefusesSameTokenAndDoesNotDuplicate() throws Exception {
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        String token = claim().getHolderToken();
+
+        servers.writePageElsewhere(ownerId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        putIn(editing, OTHER_SLOT, Material.EMERALD);
+
+        assertThat(serverA.awaitUntil("refusal settled and returned emerald",
+                () -> editing.gui.isWriteSettled()
+                        && !serverA.claimService.hasKeptWrite(ownerId(), PAGE)
+                        && count(owner.getInventory(), Material.EMERALD) == 1)).isTrue();
+        serverA.claimService.drainReturns();
+
+        RemoteBagService.PageRead currentStored = serverA.bagService.readPage(ownerId(), PAGE);
+        assertThat(serverA.claimService.keepWindow(
+                owner.getUniqueId(), ownerId(), PAGE,
+                pageWith(OTHER_SLOT, new ItemStack(Material.EMERALD)), currentStored, token))
+                .as("T4: keepWindow rejects creating a new Kept for a session token settled by refund").isFalse();
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isFalse();
+
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        serverA.renewOffMainThread();
+        servers.awaitStorageCallsSettled();
+        serverA.runMainThread();
+        serverA.claimService.drainReturns();
+        editing.close();
+
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).isZero();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isEqualTo(1);
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1);
     }
 
     private static void placeWithoutTickWait(Window window, int slot, Material material) {
