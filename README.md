@@ -523,7 +523,7 @@ CREATE TABLE ulti_remote_bag (
 
 ## 📝 更新日志
 
-### 未发布 / Unreleased
+### v3.0.0 (2026-12-07)
 
 - 需要 UltiTools-API 7.1.0 或更高版本（`api-version: 710`）
 - 购买背包页时若另一台服务器同时创建了该页，自动退还已扣的钱并告知玩家；退款失败只记录给服主（#81）
