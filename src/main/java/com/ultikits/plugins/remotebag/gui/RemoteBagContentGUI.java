@@ -92,6 +92,12 @@ public final class RemoteBagContentGUI {
      */
     private static final Map<UUID, RemoteBagContentGUI> OPEN = new ConcurrentHashMap<>();
 
+    /**
+     * Windows whose viewer explicitly clicked toolbar Save for a still-pending {@code writeId}, keyed by
+     * {@code writeId} so closing the window while still online still delivers the outcome without touching the closed GUI.
+     */
+    private static final Map<Long, RemoteBagContentGUI> SAVE_REQUESTED_WINDOWS = new ConcurrentHashMap<>();
+
     /** Content slots on one screen: every row of the window but the toolbar row, at most five rows of nine. */
     private static final int SLOTS_PER_SCREEN = RemoteBagConfig.PAGE_CAPACITY;
     /** The toolbar row's columns, laid out as 6.x laid them out. */
@@ -464,16 +470,12 @@ public final class RemoteBagContentGUI {
         } catch (IllegalStateException e) {
             plugin.getLogger().warn(e, bagText.log("log_bag_update_failed"));
         }
-        BagEditClaimService claims = lockService.getClaimService();
-        if (claims != null && claims.holdsUnsettledWrite(ownerUuid, pageNum, claimToken)) {
-            claims.deferPendingWrite(ownerUuid, pageNum, claimToken);
-            if (activeWriteStatus != null) {
-                activeWriteStatus.markNeedsLandedNotice();
-            }
-            turnReadOnly("bag_storage_trouble_read_only");
-            tryReportActiveOutcome(activeWriteStatus, false);
+        BagEditClaimService.WriteStatus status = activeWriteStatus;
+        if (status != null) {
+            applyCommitTroubleStatus(status);
             return;
         }
+        BagEditClaimService claims = lockService.getClaimService();
         ItemStack[] items = containerContents();
         BagEditClaimService.WriteStatus keptStatus = (claims == null || pageRead == null || items == null)
                 ? null
@@ -482,7 +484,6 @@ public final class RemoteBagContentGUI {
             // Nothing can be kept: what was put in since the read goes back, as it did in 6.x.
             giveBackPutIns();
             turnReadOnly("bag_claim_lost_read_only");
-            tryReportActiveOutcome(activeWriteStatus, false);
             return;
         }
         activeWriteStatus = keptStatus;
@@ -515,36 +516,15 @@ public final class RemoteBagContentGUI {
             if (outcome == CommitOutcome.WRITTEN || outcome == CommitOutcome.UNCHANGED) {
                 if (status != null) {
                     tryReportActiveOutcome(status, false);
-                    if (isEditable() && !isFrozenOrEnded() && status.isResolved()) {
+                    if (isEditable() && !isFrozenOrEnded()
+                            && status.getVerdict() != BagEditClaimService.WriteVerdict.PENDING) {
                         activeWriteStatus = null;
                     }
                 }
                 return;
             }
             if (status != null) {
-                switch (status.getVerdict()) {
-                    case PENDING -> {
-                        BagEditClaimService claims = lockService.getClaimService();
-                        if (claims != null) {
-                            claims.deferPendingWrite(ownerUuid, pageNum, claimToken);
-                        }
-                        status.markNeedsLandedNotice();
-                        if (isEditable()) {
-                            turnReadOnly("bag_storage_trouble_read_only");
-                        }
-                    }
-                    case LANDED -> {
-                        status.markNeedsLandedNotice();
-                        markFrozenReadOnly();
-                        tryReportActiveOutcome(status, false);
-                    }
-                    case REFUSED, ABANDONED -> {
-                        editRightsLost = true;
-                        tryReportActiveOutcome(status, false);
-                        refreshFromStoredPage();
-                        markFrozenReadOnly();
-                    }
-                }
+                applyCommitTroubleStatus(status);
                 return;
             }
             editRightsLost = true;
@@ -552,6 +532,33 @@ public final class RemoteBagContentGUI {
             refreshFromStoredPage();
             markFrozenReadOnly();
         });
+    }
+
+    private void applyCommitTroubleStatus(BagEditClaimService.WriteStatus status) {
+        switch (status.getVerdict()) {
+            case PENDING -> {
+                BagEditClaimService claims = lockService.getClaimService();
+                if (claims != null) {
+                    claims.deferPendingWrite(ownerUuid, pageNum, claimToken);
+                }
+                status.markNeedsLandedNotice();
+                if (isEditable()) {
+                    turnReadOnly("bag_storage_trouble_read_only");
+                }
+                tryReportActiveOutcome(status, false);
+            }
+            case LANDED -> {
+                status.markNeedsLandedNotice();
+                markFrozenReadOnly();
+                tryReportActiveOutcome(status, false);
+            }
+            case REFUSED, ABANDONED -> {
+                editRightsLost = true;
+                tryReportActiveOutcome(status, false);
+                refreshFromStoredPage();
+                markFrozenReadOnly();
+            }
+        }
     }
 
     /**
@@ -751,52 +758,69 @@ public final class RemoteBagContentGUI {
         BagEditClaimService.WriteStatus status = activeWriteStatus;
         if (status != null) {
             saveRequestedWriteIds.add(status.getWriteId());
+            if (status.getVerdict() != BagEditClaimService.WriteVerdict.PENDING) {
+                SAVE_REQUESTED_WINDOWS.remove(status.getWriteId(), this);
+                tryReportActiveOutcome(status, false);
+                return;
+            }
+            SAVE_REQUESTED_WINDOWS.put(status.getWriteId(), this);
         }
         if (pending == null) {
+            if (status != null) {
+                reportPendingForToolbarSave(claims, true);
+                return;
+            }
             if (claims != null && claims.hasKeptWrite(ownerUuid, pageNum)) {
-                claims.noteSavePending(ownerUuid, pageNum);
-                bagText.send(viewer, "msg_save_pending");
+                reportPendingForToolbarSave(claims, true);
                 return;
             }
             bagText.send(viewer, "message.nothing_to_save");
             return;
         }
-        if (status != null && status.isResolved()) {
-            tryReportActiveOutcome(status, false);
-            return;
-        }
         if (claims != null && claims.isSaveAwaitingRetry(ownerUuid, pageNum)) {
-            claims.noteSavePending(ownerUuid, pageNum);
-            bagText.send(viewer, "msg_save_pending");
+            reportPendingForToolbarSave(claims, true);
             return;
         }
         awaitStageWithin(pending, outcome -> outcome == CommitOutcome.WRITTEN || outcome == CommitOutcome.UNCHANGED
                 ? AsyncWaitOutcome.WRITTEN : AsyncWaitOutcome.FAILED, state -> {
-            if (!viewer.isOnline() || ended) {
-                return;
-            }
-            if (status != null && status.isResolved()) {
-                tryReportActiveOutcome(status, false);
-                return;
-            }
-            if (state == AsyncWaitOutcome.WRITTEN) {
+            if (!viewer.isOnline()) {
                 if (status != null) {
-                    tryReportActiveOutcome(status, false);
-                } else if (reportedOutcomeWriteIds.add(-1L)) {
-                    SoundUtil.playCloseSound(viewer, config);
-                    bagText.send(viewer, "msg_bag_saved");
+                    SAVE_REQUESTED_WINDOWS.remove(status.getWriteId(), this);
                 }
                 return;
             }
-            if (claims != null && claims.hasKeptWrite(ownerUuid, pageNum)) {
-                claims.noteSavePending(ownerUuid, pageNum);
-                bagText.send(viewer, "msg_save_pending");
+            if (status != null) {
+                if (status.getVerdict() == BagEditClaimService.WriteVerdict.PENDING) {
+                    reportPendingForToolbarSave(claims, !ended);
+                } else {
+                    SAVE_REQUESTED_WINDOWS.remove(status.getWriteId(), this);
+                    tryReportActiveOutcome(status, true);
+                }
+                return;
+            }
+            if (ended) {
+                return;
+            }
+            if (state == AsyncWaitOutcome.WRITTEN) {
+                if (reportedOutcomeWriteIds.add(-1L)) {
+                    SoundUtil.playCloseSound(viewer, config);
+                    bagText.send(viewer, "msg_bag_saved");
+                }
             } else if (state == AsyncWaitOutcome.TIMED_OUT) {
                 bagText.send(viewer, "message.saving_read_only");
             } else {
                 reportFailureWriteId(-1L);
             }
         });
+    }
+
+    private void reportPendingForToolbarSave(BagEditClaimService claims, boolean sendChat) {
+        if (claims != null) {
+            claims.noteSavePending(ownerUuid, pageNum);
+        }
+        if (sendChat) {
+            bagText.send(viewer, "msg_save_pending");
+        }
     }
 
     /**
@@ -949,33 +973,29 @@ public final class RemoteBagContentGUI {
         BagEditClaimService.WriteStatus status = activeWriteStatus;
         if (future.isDone()) {
             logIfEndFailed(future);
-            if (!disabling && status != null
-                    && (status.getVerdict() == BagEditClaimService.WriteVerdict.REFUSED
-                    || status.getVerdict() == BagEditClaimService.WriteVerdict.ABANDONED)) {
+            if (!disabling && status != null && status.getVerdict() != BagEditClaimService.WriteVerdict.PENDING) {
+                SAVE_REQUESTED_WINDOWS.remove(status.getWriteId(), this);
                 tryReportActiveOutcome(status, true);
             }
             return;
         }
         if (disabling) {
-            future.whenComplete((outcome, failure) -> {
-                if (failure != null) {
-                    plugin.getLogger().warn(failure, bagText.log("log_bag_update_failed"));
-                }
-            });
+            logFutureFailureOnComplete(future);
+            return;
+        }
+        if (status != null && status.getVerdict() != BagEditClaimService.WriteVerdict.PENDING) {
+            SAVE_REQUESTED_WINDOWS.remove(status.getWriteId(), this);
+            tryReportActiveOutcome(status, true);
+            logFutureFailureOnComplete(future);
             return;
         }
         BagEditClaimService claims = lockService.getClaimService();
-        if ((status == null || !status.isResolved())
-                && claims != null && claims.isSaveAwaitingRetry(ownerUuid, pageNum)) {
+        if (claims != null && claims.isSaveAwaitingRetry(ownerUuid, pageNum)) {
             claims.noteSavePending(ownerUuid, pageNum);
             if (viewer.isOnline()) {
                 bagText.send(viewer, "msg_save_pending");
             }
-            future.whenComplete((outcome, failure) -> {
-                if (failure != null) {
-                    plugin.getLogger().warn(failure, bagText.log("log_bag_update_failed"));
-                }
-            });
+            logFutureFailureOnComplete(future);
             return;
         }
         awaitStageWithin(future, outcome -> outcome == EndOutcome.UNKNOWN_KEPT_BY_STORE
@@ -984,23 +1004,34 @@ public final class RemoteBagContentGUI {
             if (future.isDone() && future.isCompletedExceptionally()) {
                 logIfEndFailed(future);
             }
-            if (status != null && status.isResolved()) {
-                if (status.getVerdict() == BagEditClaimService.WriteVerdict.REFUSED
-                        || status.getVerdict() == BagEditClaimService.WriteVerdict.ABANDONED) {
-                    tryReportActiveOutcome(status, true);
+            BagEditClaimService.WriteStatus currentStatus = status != null ? status : activeWriteStatus;
+            if (currentStatus != null) {
+                if (currentStatus.getVerdict() == BagEditClaimService.WriteVerdict.PENDING) {
+                    if (claims != null) {
+                        claims.noteSavePending(ownerUuid, pageNum);
+                    }
+                    if (viewer.isOnline()) {
+                        bagText.send(viewer, "msg_save_pending");
+                    }
+                } else {
+                    SAVE_REQUESTED_WINDOWS.remove(currentStatus.getWriteId(), this);
+                    tryReportActiveOutcome(currentStatus, true);
                 }
                 return;
             }
             if (state == AsyncWaitOutcome.WRITTEN) {
                 return;
             }
-            if (claims != null && claims.hasKeptWrite(ownerUuid, pageNum)) {
-                claims.noteSavePending(ownerUuid, pageNum);
-                if (viewer.isOnline()) {
-                    bagText.send(viewer, "msg_save_pending");
-                }
-            } else if (state == AsyncWaitOutcome.FAILED && viewer.isOnline()) {
-                reportFailureWriteId(status != null ? status.getWriteId() : -1L);
+            if (state == AsyncWaitOutcome.FAILED && viewer.isOnline()) {
+                reportFailureWriteId(-1L);
+            }
+        });
+    }
+
+    private void logFutureFailureOnComplete(CompletableFuture<EndOutcome> future) {
+        future.whenComplete((outcome, failure) -> {
+            if (failure != null) {
+                plugin.getLogger().warn(failure, bagText.log("log_bag_update_failed"));
             }
         });
     }
@@ -1158,6 +1189,12 @@ public final class RemoteBagContentGUI {
      */
     public static void keptWriteSettled(UUID holderUuid, UUID ownerUuid, int page, String token,
                                         BagEditClaimService.WriteStatus status) {
+        if (status != null) {
+            RemoteBagContentGUI saveRequested = SAVE_REQUESTED_WINDOWS.remove(status.getWriteId());
+            if (saveRequested != null) {
+                saveRequested.onKeptWriteSettledForSaveRequest(status);
+            }
+        }
         for (RemoteBagContentGUI window : OPEN.values()) {
             if (window.ended || window.pageNum != page || !ownerUuid.equals(window.ownerUuid)) {
                 continue;
@@ -1179,8 +1216,15 @@ public final class RemoteBagContentGUI {
         }
     }
 
+    private void onKeptWriteSettledForSaveRequest(BagEditClaimService.WriteStatus status) {
+        if (status == null || !viewer.isOnline()) {
+            return;
+        }
+        tryReportActiveOutcome(status, true);
+    }
+
     private void onKeptWriteSettledForOwnWindow(BagEditClaimService.WriteStatus status) {
-        if (ended || status == null || !status.isResolved()) {
+        if (ended || status == null) {
             return;
         }
         tryReportActiveOutcome(status, false);
@@ -1188,7 +1232,7 @@ public final class RemoteBagContentGUI {
 
     private boolean shouldNotifyLanded(BagEditClaimService.WriteStatus status) {
         return !isEditable()
-                || isFrozenOrEnded()
+                || isFrozenFailed()
                 || status.needsLandedNotice()
                 || saveRequestedWriteIds.contains(status.getWriteId());
     }
@@ -1303,56 +1347,53 @@ public final class RemoteBagContentGUI {
         CompletableFuture<CommitOutcome> pending = window.inFlightCommit;
         BagEditClaimService.WriteStatus status = window.activeWriteStatus;
         BagEditClaimService claims = window.lockService.getClaimService();
-        if (pending == null) {
-            if (status != null && !status.isResolved()) {
-                if (claims != null) {
-                    claims.noteSavePending(window.ownerUuid, window.pageNum);
-                }
-                callback.accept(FlushOutcome.NOT_WRITTEN);
+        if (status != null) {
+            FlushOutcome decided = commandOutcomeOf(window, status, claims, pending == null);
+            if (decided != null) {
+                callback.accept(decided);
                 return;
             }
+        } else if (pending == null) {
             callback.accept(FlushOutcome.WRITTEN);
-            return;
-        }
-        if (status != null && status.isResolved()) {
-            callback.accept(flushOutcomeForResolved(window, status));
-            return;
-        }
-        if (claims != null && claims.isSaveAwaitingRetry(window.ownerUuid, window.pageNum)) {
-            claims.noteSavePending(window.ownerUuid, window.pageNum);
-            callback.accept(FlushOutcome.NOT_WRITTEN);
             return;
         }
         window.awaitStageWithin(pending, outcome -> outcome == CommitOutcome.WRITTEN || outcome == CommitOutcome.UNCHANGED
                 ? AsyncWaitOutcome.WRITTEN : AsyncWaitOutcome.FAILED, state -> {
-            if (status != null && status.isResolved()) {
-                callback.accept(flushOutcomeForResolved(window, status));
+            if (status != null) {
+                callback.accept(commandOutcomeOf(window, status, claims, true));
                 return;
             }
+            // No WriteStatus: claimService == null (writeWithoutClaim).
             if (state == AsyncWaitOutcome.WRITTEN) {
                 callback.accept(FlushOutcome.WRITTEN);
-            } else if (state == AsyncWaitOutcome.TIMED_OUT
-                    || (claims != null && claims.hasKeptWrite(window.ownerUuid, window.pageNum))) {
-                if (claims != null) {
-                    claims.noteSavePending(window.ownerUuid, window.pageNum);
-                }
+            } else if (state == AsyncWaitOutcome.TIMED_OUT) {
                 callback.accept(FlushOutcome.NOT_WRITTEN);
             } else {
-                boolean shouldSend = window.reportedOutcomeWriteIds.add(status != null ? status.getWriteId() : -1L);
-                callback.accept(shouldSend ? FlushOutcome.FAILED : FlushOutcome.FAILED_REPORTED_BY_WINDOW);
+                callback.accept(FlushOutcome.FAILED);
             }
         });
     }
 
-    private static FlushOutcome flushOutcomeForResolved(RemoteBagContentGUI window,
-                                                        BagEditClaimService.WriteStatus status) {
-        if (status.getVerdict() == BagEditClaimService.WriteVerdict.LANDED) {
-            window.reportedOutcomeWriteIds.add(status.getWriteId());
-            return FlushOutcome.WRITTEN;
-        }
-        return window.reportedOutcomeWriteIds.add(status.getWriteId())
-                ? FlushOutcome.FAILED
-                : FlushOutcome.FAILED_REPORTED_BY_WINDOW;
+    /**
+     * Resolves {@code /bag save} outcome from the authoritative {@link BagEditClaimService.WriteStatus} alone,
+     * never touching {@link #reportedOutcomeWriteIds} (which tracks the window / toolbar Save requester independently).
+     */
+    private static FlushOutcome commandOutcomeOf(RemoteBagContentGUI window, BagEditClaimService.WriteStatus status,
+                                                BagEditClaimService claims, boolean treatPendingAsNotWritten) {
+        return switch (status.getVerdict()) {
+            case LANDED -> FlushOutcome.WRITTEN;
+            case REFUSED, ABANDONED -> FlushOutcome.FAILED;
+            case PENDING -> {
+                if (treatPendingAsNotWritten
+                        || (claims != null && claims.isSaveAwaitingRetry(window.ownerUuid, window.pageNum))) {
+                    if (claims != null) {
+                        claims.noteSavePending(window.ownerUuid, window.pageNum);
+                    }
+                    yield FlushOutcome.NOT_WRITTEN;
+                }
+                yield null;
+            }
+        };
     }
 
     /**
@@ -1364,6 +1405,8 @@ public final class RemoteBagContentGUI {
         if (viewer == null) {
             return;
         }
+        SAVE_REQUESTED_WINDOWS.entrySet()
+                .removeIf(entry -> viewer.getUniqueId().equals(entry.getValue().viewer.getUniqueId()));
         RemoteBagContentGUI window = OPEN.get(viewer.getUniqueId());
         if (window != null) {
             window.settleClose();
@@ -1377,6 +1420,7 @@ public final class RemoteBagContentGUI {
      * this is what is left when it has not.
      */
     public static void keepOpenEditWindowsForDisable() {
+        SAVE_REQUESTED_WINDOWS.clear();
         for (RemoteBagContentGUI window : List.copyOf(OPEN.values())) {
             window.settleClose(true);
         }
@@ -1405,6 +1449,10 @@ public final class RemoteBagContentGUI {
 
     private boolean isCommitting() {
         return container != null && container.state() == ContainerState.COMMITTING;
+    }
+
+    private boolean isFrozenFailed() {
+        return container != null && container.state() == ContainerState.FAILED;
     }
 
     private boolean isFrozenOrEnded() {

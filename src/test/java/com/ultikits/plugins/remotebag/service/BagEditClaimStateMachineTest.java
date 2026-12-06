@@ -28,6 +28,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockbukkit.mockbukkit.ServerMock;
 import org.mockbukkit.mockbukkit.entity.PlayerMock;
 
@@ -2190,6 +2192,353 @@ class BagEditClaimStateMachineTest {
         editing.close();
     }
 
+    @ParameterizedTest(name = "consumer={0}")
+    @ValueSource(strings = {"bagSave", "toolbarSave", "closeWait"})
+    @DisplayName("P2-1 (RED->GREEN): commitTimeout while write lands between checks never fails on /bag save, toolbar Save, or close wait")
+    void p2_1_commitTimeoutWhileWriteLandsBetweenChecksNeverFailsAcrossBagSaveToolbarAndClose(String consumer)
+            throws Exception {
+        // Check each interactive consumer independently: /bag save, toolbar Save, and close wait (awaitContainerEnd).
+        servers.writePageElsewhere(ownerId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        owner.getInventory().clear();
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+
+        BagEditClaimService realClaims = serverA.claimService;
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .onlyMethods("updateIf");
+        faults.add(bagsA);
+        try {
+            // Window opens with generous 5000ms deadline -> container commitTimeout = 7000ms (140 ticks).
+            // Opening also initializes realClaims.storage so the spy shares the tracked executor.
+            Window editing = serverA.openAsOwner(owner, PAGE);
+            assertThat(editing.isEdit()).as(consumer + ": owner edits").isTrue();
+            BagEditClaimService spiedClaims = org.mockito.Mockito.spy(realClaims);
+            UltiRemoteBagTestHelper.setField(serverA.lockService, "claimService", spiedClaims);
+            serverA.manualPassesOnly();
+            UltiRemoteBagTestHelper.setFieldIfPresent(spiedClaims, "callDeadlineMillis", 10_000L);
+            drainPlayerMessages(owner);
+
+            bagsA.set(StorageFaults.Mode.HANG);
+            placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+            // Advance 6000ms (120 ticks) so commitTimeout (~7000ms) will fire BEFORE awaitStageWithin's 2000ms timer.
+            servers.live().getScheduler().performTicks(120L);
+
+            if ("bagSave".equals(consumer)) {
+                serverA.command().saveBag(owner);
+            } else if ("toolbarSave".equals(consumer)) {
+                clickWithoutTickWait(editing, SharedDatabaseServers.TOOLBAR_SAVE_SLOT);
+            } else {
+                owner.closeInventory();
+            }
+
+            // Deterministically simulate DB landing right between status.isResolved() and hasKeptWrite().
+            java.util.concurrent.atomic.AtomicInteger hasKeptCalls = new java.util.concurrent.atomic.AtomicInteger();
+            java.util.concurrent.atomic.AtomicReference<Throwable> hookError = new java.util.concurrent.atomic.AtomicReference<>();
+            org.mockito.Mockito.doAnswer(invocation -> {
+                hasKeptCalls.incrementAndGet();
+                try {
+                    bagsA.heal();
+                    awaitRenewerSettlement(serverA);
+                    if (realClaims.hasKeptWrite(ownerId(), PAGE)) {
+                        serverA.renewOffMainThread();
+                        awaitRenewerSettlement(serverA);
+                    }
+                    Object keptNow = invocation.callRealMethod();
+                    if (!Boolean.FALSE.equals(keptNow)) {
+                        throw new AssertionError(consumer + ": expected Kept=false inside hasKeptWrite hook, got " + keptNow);
+                    }
+                    return keptNow;
+                } catch (Throwable t) {
+                    hookError.compareAndSet(null, t);
+                    throw t;
+                }
+            }).when(spiedClaims).hasKeptWrite(ownerId(), PAGE);
+
+            // Advance past commitTimeout (30 more ticks -> total 7500ms > 7000ms) before 2s WAIT_FOR_WRITE_MILLIS.
+            servers.live().getScheduler().performTicks(30L);
+            if (hookError.get() != null) {
+                throw new AssertionError("hasKeptWrite hook failed", hookError.get());
+            }
+            bagsA.heal();
+            awaitRenewerSettlement(serverA);
+            if (serverA.claimService.hasKeptWrite(ownerId(), PAGE)) {
+                backgroundPassOffMainThreadUntil(serverA, consumer + ": kept write settles after heal",
+                        () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+            }
+            servers.live().getScheduler().performTicks(4L);
+            serverA.runMainThread();
+
+            List<String> msgs = drainPlayerMessages(owner);
+            assertThat(hasKeptCalls.get())
+                    .as(consumer + ": fixed path consults WriteStatus verdict directly without hasKeptWrite fallback")
+                    .isZero();
+            assertThat(msgs)
+                    .as(consumer + ": landed write must never report msg_save_failed (saw " + msgs + ")")
+                    .doesNotContain("msg_save_failed");
+            if ("bagSave".equals(consumer)) {
+                assertThat(msgs)
+                        .as("bagSave: reports save confirmation without failure")
+                        .containsAnyOf("bag_saved_manually", "msg_bag_saved");
+                editing.close();
+            } else if ("toolbarSave".equals(consumer)) {
+                assertThat(msgs).as("toolbarSave: confirms saved when landed").contains("msg_bag_saved");
+                editing.close();
+            }
+            assertThat(servers.total(Material.EMERALD, ownerId(), owner))
+                    .as(consumer + ": emerald conserved (1 -> 1)").isEqualTo(1);
+        } finally {
+            bagsA.heal();
+            UltiRemoteBagTestHelper.setField(serverA.lockService, "claimService", realClaims);
+            serverA.healthyCallsGetAGenerousDeadline();
+        }
+    }
+
+    @ParameterizedTest(name = "delayedPastTwoSeconds={0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("P2-2 (RED->GREEN): clicking toolbar Save then closing window before write settles still delivers msg_bag_saved when online without refreshing closed window")
+    void p2_2_toolbarSaveThenCloseBeforeWriteLandsStillDeliversBagSavedWithoutRefreshing(boolean delayedPastTwoSeconds)
+            throws Exception {
+        // Case false: < 2s commit settles after close; Case true: > 2s kept retry settles after close.
+        servers.writePageElsewhere(ownerId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        owner.getInventory().clear();
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        serverA.manualPassesOnly();
+        drainPlayerMessages(owner);
+
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .onlyMethods("updateIf").whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        try {
+            bagsA.set(delayedPastTwoSeconds ? StorageFaults.Mode.THROW : StorageFaults.Mode.HANG);
+            placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+            if (delayedPastTwoSeconds) {
+                awaitRenewerSettlement(serverA);
+            }
+            clickWithoutTickWait(editing, SharedDatabaseServers.TOOLBAR_SAVE_SLOT);
+            // Let the framework's UI pump deliver the toolbar Save click before closing the window.
+            servers.live().getScheduler().performTicks(1L);
+            owner.closeInventory();
+            servers.live().getScheduler().performTicks(delayedPastTwoSeconds ? 45L : 1L);
+            serverA.runMainThread();
+
+            bagsA.heal();
+            if (delayedPastTwoSeconds) {
+                backgroundPassOffMainThreadUntil(serverA, "delayed kept retry lands after close",
+                        () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+                serverA.runMainThread();
+            } else {
+                awaitRenewerSettlement(serverA);
+                servers.live().getScheduler().performTicks(4L);
+                serverA.runMainThread();
+            }
+
+            List<String> msgs = drainPlayerMessages(owner);
+            assertThat(msgs)
+                    .as((delayedPastTwoSeconds ? "delayed >2s" : "fast <2s")
+                            + " Save before close must still deliver msg_bag_saved while online")
+                    .contains("msg_bag_saved")
+                    .doesNotContain("msg_save_failed");
+            assertThat(java.util.Collections.frequency(msgs, "msg_bag_saved")).isEqualTo(1);
+            assertThat(com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI.isPageOpenBy(
+                    ownerId(), PAGE, owner.getUniqueId())).isFalse();
+            assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1);
+        } finally {
+            bagsA.heal();
+        }
+    }
+
+    @Test
+    @DisplayName("P2-2 control (GREEN): closing dirty window without clicking Save stays silent when delayed kept write lands after close")
+    void p2_2_closeWithoutSaveDoesNotEmitBagSavedWhenDelayedWriteLandsAfterClose() throws Exception {
+        servers.writePageElsewhere(ownerId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        owner.getInventory().clear();
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        serverA.manualPassesOnly();
+        drainPlayerMessages(owner);
+
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .onlyMethods("updateIf").whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        try {
+            bagsA.set(StorageFaults.Mode.THROW);
+            placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+            awaitRenewerSettlement(serverA);
+            owner.closeInventory();
+            servers.live().getScheduler().performTicks(45L);
+            serverA.runMainThread();
+            drainPlayerMessages(owner);
+
+            bagsA.heal();
+            backgroundPassOffMainThreadUntil(serverA, "unrequested close kept retry lands",
+                    () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+            serverA.runMainThread();
+
+            List<String> afterLanded = drainPlayerMessages(owner);
+            assertThat(afterLanded)
+                    .as("normal close without Save must stay silent when delayed kept write lands")
+                    .doesNotContain("msg_bag_saved", "msg_save_failed");
+            assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1);
+        } finally {
+            bagsA.heal();
+        }
+    }
+
+    @Test
+    @DisplayName("P3 (RED->GREEN): /bag save replying msg_save_pending due to another pending page does not suppress toolbar msg_bag_saved on current page")
+    void p3_concurrentBagSaveWithAnotherPagePendingDoesNotSwallowToolbarBagSaved() throws Exception {
+        int otherPage = 2;
+        serverA.manualPassesOnly();
+        servers.seedPage(ownerId(), otherPage, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        assertThat(serverA.claimService.claim(ownerId(), otherPage, owner.getUniqueId()))
+                .isEqualTo(Outcome.CLAIMED);
+        String otherToken = serverA.claimService.tokenOf(ownerId(), otherPage);
+        assertThat(serverA.claimService.keepWindowWithStatus(
+                owner.getUniqueId(), ownerId(), otherPage,
+                new ItemStack[SharedDatabaseServers.PAGE_SIZE],
+                serverA.bagService.readPage(ownerId(), otherPage), otherToken)).isNotNull();
+        assertThat(serverA.lockService.hasSavePending(ownerId())).isTrue();
+
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        drainPlayerMessages(owner);
+
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .onlyMethods("updateIf").whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        try {
+            bagsA.set(StorageFaults.Mode.HANG);
+            placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+            clickWithoutTickWait(editing, SharedDatabaseServers.TOOLBAR_SAVE_SLOT);
+
+            // Page 1 lands cleanly while inFlightCommit ticks haven't run yet; page 2 remains pending.
+            bagsA.heal();
+            awaitRenewerSettlement(serverA);
+            serverA.command().saveBag(owner);
+            servers.live().getScheduler().performTicks(4L);
+            serverA.runMainThread();
+
+            List<String> msgs = drainPlayerMessages(owner);
+            assertThat(msgs)
+                    .as("/bag save answers msg_save_pending for whole bag while toolbar Save still confirms msg_bag_saved for current page")
+                    .contains("msg_save_pending", "msg_bag_saved")
+                    .doesNotContain("bag_saved_manually", "msg_save_failed");
+            editing.close();
+        } finally {
+            bagsA.heal();
+            backgroundPassUntil(serverA, "clean up kept page 2",
+                    () -> !serverA.claimService.hasKeptWrite(ownerId(), otherPage));
+            serverA.claimService.release(ownerId(), otherPage, otherToken);
+        }
+    }
+
+    @Test
+    @DisplayName("P2-2 refusal: clicking toolbar Save then closing before delayed refusal still delivers msg_save_failed once when online")
+    void p2_2_toolbarSaveThenCloseBeforeRefusalStillDeliversSaveFailedWithoutRefreshing() throws Exception {
+        servers.writePageElsewhere(ownerId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        owner.getInventory().clear();
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        serverA.manualPassesOnly();
+        drainPlayerMessages(owner);
+
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .onlyMethods("updateIf").whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        try {
+            bagsA.set(StorageFaults.Mode.THROW);
+            placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+            awaitRenewerSettlement(serverA);
+            clickWithoutTickWait(editing, SharedDatabaseServers.TOOLBAR_SAVE_SLOT);
+            servers.live().getScheduler().performTicks(1L);
+            owner.closeInventory();
+            servers.live().getScheduler().performTicks(45L);
+            serverA.runMainThread();
+            drainPlayerMessages(owner);
+
+            // Another server modifies the page cleanly while serverA's kept write retries, forcing REFUSED settlement.
+            servers.writePageElsewhere(ownerId(), PAGE, pageWith(SLOT, new ItemStack(Material.DIAMOND)));
+            bagsA.heal();
+            backgroundPassOffMainThreadUntil(serverA, "delayed kept retry refused after close",
+                    () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+            serverA.claimService.drainReturns();
+            servers.live().getScheduler().performTicks(4L);
+            serverA.runMainThread();
+
+            List<String> afterRefusal = drainPlayerMessages(owner);
+            assertThat(afterRefusal)
+                    .as("Save requested before close still delivers msg_save_failed once after refusal settles")
+                    .contains("msg_save_failed")
+                    .doesNotContain("msg_bag_saved");
+            assertThat(java.util.Collections.frequency(afterRefusal, "msg_save_failed")).isEqualTo(1);
+            assertThat(com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI.isPageOpenBy(
+                    ownerId(), PAGE, owner.getUniqueId())).isFalse();
+            assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1);
+        } finally {
+            bagsA.heal();
+        }
+    }
+
+    @Test
+    @DisplayName("P3 symmetric: toolbar Save reporting msg_bag_saved first does not suppress /bag save bag_saved_manually reply")
+    void p3_toolbarBagSavedFirstDoesNotSwallowBagSaveReply() throws Exception {
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        drainPlayerMessages(owner);
+
+        // Hold writeGateReleased so activeWriteStatus (LANDED) remains attached on window after toolbar Save answers.
+        java.util.concurrent.atomic.AtomicBoolean holdGuiGlobal = new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.Queue<Runnable> held = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        Scheduler realScheduler = (Scheduler) UltiRemoteBagTestHelper.getField(editing.gui, "scheduler");
+        UltiRemoteBagTestHelper.setField(editing.gui, "scheduler", gateGlobalExecute(realScheduler, holdGuiGlobal, held));
+
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .onlyMethods("updateIf").whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        try {
+            bagsA.set(StorageFaults.Mode.HANG);
+            placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+            clickWithoutTickWait(editing, SharedDatabaseServers.TOOLBAR_SAVE_SLOT);
+            servers.live().getScheduler().performTicks(1L);
+
+            bagsA.heal();
+            awaitRenewerSettlement(serverA);
+            // Pump finishCommit so saveButtonClicked's awaitStageWithin delivers msg_bag_saved synchronously while
+            // writeGateReleased (clearing activeWriteStatus) stays paused in held.
+            servers.live().getScheduler().performTicks(4L);
+            assertThat(held).hasSize(1);
+            List<String> toolbarMsgs = drainPlayerMessages(owner);
+            assertThat(toolbarMsgs).containsExactly("msg_bag_saved");
+
+            // activeWriteStatus still has the SAME writeId (already in reportedOutcomeWriteIds); /bag save must still answer.
+            serverA.command().saveBag(owner);
+            List<String> commandMsgs = drainPlayerMessages(owner);
+            assertThat(commandMsgs)
+                    .as("/bag save still confirms bag_saved_manually for the same writeId after toolbar Save reported msg_bag_saved")
+                    .containsExactly("bag_saved_manually");
+
+            holdGuiGlobal.set(false);
+            Runnable release;
+            while ((release = held.poll()) != null) {
+                release.run();
+            }
+            servers.live().getScheduler().performTicks(4L);
+            serverA.runMainThread();
+            editing.close();
+        } finally {
+            holdGuiGlobal.set(false);
+            bagsA.heal();
+        }
+    }
+
     private void awaitRenewerSettlement(Server server) throws Exception {
         servers.awaitStorageCallsSettled();
         java.util.concurrent.ScheduledExecutorService renewer =
@@ -2210,6 +2559,18 @@ class BagEditClaimStateMachineTest {
                 view, slotType, slot,
                 org.bukkit.event.inventory.ClickType.LEFT,
                 org.bukkit.event.inventory.InventoryAction.PLACE_ALL);
+        org.bukkit.Bukkit.getPluginManager().callEvent(event);
+    }
+
+    private static void clickWithoutTickWait(Window window, int slot) {
+        org.bukkit.inventory.InventoryView view = window.view();
+        org.bukkit.event.inventory.InventoryType.SlotType slotType = slot < view.getTopInventory().getSize()
+                ? org.bukkit.event.inventory.InventoryType.SlotType.CONTAINER
+                : org.bukkit.event.inventory.InventoryType.SlotType.QUICKBAR;
+        org.bukkit.event.inventory.InventoryClickEvent event = new org.bukkit.event.inventory.InventoryClickEvent(
+                view, slotType, slot,
+                org.bukkit.event.inventory.ClickType.LEFT,
+                org.bukkit.event.inventory.InventoryAction.PICKUP_ALL);
         org.bukkit.Bukkit.getPluginManager().callEvent(event);
     }
 
