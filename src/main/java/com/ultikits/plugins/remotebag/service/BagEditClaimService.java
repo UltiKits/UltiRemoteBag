@@ -160,10 +160,22 @@ public class BagEditClaimService {
     public enum PendingWriteState {
         /** An unsettled kept write of this session's token is held and marked deferred. */
         KEPT,
-        /** No unsettled kept write remains for this still-valid claim (it already settled). */
-        ALREADY_SETTLED,
+        /** This session's write already landed and left {@code kept}. */
+        ALREADY_LANDED,
+        /** This session's write already settled by refusal or abandonment and left {@code kept}. */
+        ALREADY_REFUSED,
         /** The session's claim was lost or another session holds the kept write. */
         CLAIM_LOST
+    }
+
+    /** Final outcome delivered on the server thread when a kept write finishes settling. */
+    public enum KeptSettlementOutcome {
+        /** The kept write landed in storage. */
+        LANDED,
+        /** The kept write was refused because the stored page changed. */
+        REFUSED,
+        /** The kept write was abandoned without landing after its edit claim was lost. */
+        ABANDONED_REFUNDED
     }
 
     /** A save's outcome and, when written, the page as stored. */
@@ -1098,14 +1110,18 @@ public class BagEditClaimService {
         }
         Kept pending = kept.get(id);
         if (pending == null) {
-            return PendingWriteState.ALREADY_SETTLED;
+            return refundedTokens.contains(token)
+                    ? PendingWriteState.ALREADY_REFUSED
+                    : PendingWriteState.ALREADY_LANDED;
         }
         if (!pending.token.equals(token)) {
             return PendingWriteState.CLAIM_LOST;
         }
         synchronized (pending) {
             if (pending.settled) {
-                return PendingWriteState.ALREADY_SETTLED;
+                return pending.landed
+                        ? PendingWriteState.ALREADY_LANDED
+                        : PendingWriteState.ALREADY_REFUSED;
             }
             pending.deferred = true;
         }
@@ -1938,20 +1954,21 @@ public class BagEditClaimService {
         if (write.deferred || write.awaitingRetry || write.pendingLogged.get()) {
             logLanded(write);
         }
-        finishRemovedKept(write);
+        finishRemovedKept(write, KeptSettlementOutcome.LANDED);
     }
 
     private void settleRefunded(Kept write, boolean logUpdateFailed) {
-        if (!claimSettled(write)) {
+        if (!claimSettledForRefund(write)) {
             return;
         }
-        refundedTokens.add(write.token);
         if (logUpdateFailed) {
             // Definitive: the claim was this session's and the stored page is not what the window read.
             plugin.getLogger().error(bagText.log("log_bag_update_failed"));
         }
         giveBackPutIns(write);
-        finishRemovedKept(write);
+        finishRemovedKept(write, logUpdateFailed
+                ? KeptSettlementOutcome.REFUSED
+                : KeptSettlementOutcome.ABANDONED_REFUNDED);
     }
 
     /** What the session's record row says of {@code write}'s attempts; {@code null} if it cannot be read in time. */
@@ -2046,7 +2063,21 @@ public class BagEditClaimService {
         return kept.remove(write.id, write);
     }
 
-    private void finishRemovedKept(Kept write) {
+    /** Atomically marks the session token refunded while removing its settled {@code Kept} entry. */
+    private boolean claimSettledForRefund(Kept write) {
+        boolean[] removed = new boolean[1];
+        kept.computeIfPresent(write.id, (k, cur) -> {
+            if (cur != write) {
+                return cur;
+            }
+            refundedTokens.add(write.token);
+            removed[0] = true;
+            return null;
+        });
+        return removed[0];
+    }
+
+    private void finishRemovedKept(Kept write, KeptSettlementOutcome outcome) {
         tellWaitingContainer(write);
         Held claim = held.get(write.id);
         if (claim != null && claim.token.equals(write.token)) {
@@ -2069,7 +2100,8 @@ public class BagEditClaimService {
                 return null;
             });
         }
-        onMainThread(() -> RemoteBagContentGUI.keptWriteSettled(write.ownerUuid, write.page));
+        onMainThread(() -> RemoteBagContentGUI.keptWriteSettled(
+                write.holderUuid, write.ownerUuid, write.page, write.token, outcome));
     }
 
     /**

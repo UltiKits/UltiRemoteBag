@@ -142,6 +142,10 @@ public final class RemoteBagContentGUI {
     /** The edit claim this window's session holds, recorded when it opened; {@code null} when it holds none. */
     private String claimToken;
     private boolean editRightsLost;
+    private boolean troubleNoticeSent;
+    private boolean claimLostNoticeSent;
+    private boolean awaitingKeptOutcome;
+    private boolean terminalOutcomeNotified;
     /** The page's own write gate: set before {@code commit()}, cleared once the answer has been applied. */
     private boolean writeInFlight;
     /** The page's write as the framework started it, or {@code null} while no write is running. */
@@ -416,6 +420,10 @@ public final class RemoteBagContentGUI {
             return;
         }
         writeInFlight = true;
+        troubleNoticeSent = false;
+        claimLostNoticeSent = false;
+        awaitingKeptOutcome = false;
+        terminalOutcomeNotified = false;
         try {
             CompletableFuture<CommitOutcome> commit = container.commit().toCompletableFuture();
             inFlightCommit = commit;
@@ -453,6 +461,8 @@ public final class RemoteBagContentGUI {
         BagEditClaimService claims = lockService.getClaimService();
         if (claims != null && claims.holdsUnsettledWrite(ownerUuid, pageNum, claimToken)) {
             claims.deferPendingWrite(ownerUuid, pageNum, claimToken);
+            terminalOutcomeNotified = false;
+            awaitingKeptOutcome = true;
             turnReadOnly("bag_storage_trouble_read_only");
             return;
         }
@@ -464,6 +474,8 @@ public final class RemoteBagContentGUI {
             turnReadOnly("bag_claim_lost_read_only");
             return;
         }
+        terminalOutcomeNotified = false;
+        awaitingKeptOutcome = true;
         turnReadOnly("bag_storage_trouble_read_only");
     }
 
@@ -488,21 +500,31 @@ public final class RemoteBagContentGUI {
             }
             inFlightCommit = null;
             writeInFlight = false;
-            if (outcome != CommitOutcome.WRITTEN && outcome != CommitOutcome.UNCHANGED) {
-                BagEditClaimService claims = lockService.getClaimService();
-                if (claims != null && claims.holdsUnsettledWrite(ownerUuid, pageNum, claimToken)) {
-                    claims.deferPendingWrite(ownerUuid, pageNum, claimToken);
-                    if (isEditable()) {
-                        turnReadOnly("bag_storage_trouble_read_only");
-                    }
-                    return;
+            if (outcome == CommitOutcome.WRITTEN || outcome == CommitOutcome.UNCHANGED) {
+                if (troubleNoticeSent) {
+                    notifyTerminalOutcome("msg_bag_saved", false);
+                } else {
+                    terminalOutcomeNotified = false;
                 }
-                editRightsLost = true;
-                SoundUtil.playErrorSound(viewer, config);
-                bagText.send(viewer, "msg_save_failed");
-                refreshFromStoredPage();
-                markFrozenReadOnly();
+                return;
             }
+            BagEditClaimService claims = lockService.getClaimService();
+            if (claims != null && claims.holdsUnsettledWrite(ownerUuid, pageNum, claimToken)) {
+                claims.deferPendingWrite(ownerUuid, pageNum, claimToken);
+                terminalOutcomeNotified = false;
+                awaitingKeptOutcome = true;
+                if (isEditable()) {
+                    turnReadOnly("bag_storage_trouble_read_only");
+                }
+                return;
+            }
+            editRightsLost = true;
+            awaitingKeptOutcome = false;
+            if (!claimLostNoticeSent) {
+                notifyTerminalOutcome("msg_save_failed", true);
+            }
+            refreshFromStoredPage();
+            markFrozenReadOnly();
         });
     }
 
@@ -720,8 +742,11 @@ public final class RemoteBagContentGUI {
                 return;
             }
             if (state == AsyncWaitOutcome.WRITTEN) {
-                SoundUtil.playCloseSound(viewer, config);
-                bagText.send(viewer, "msg_bag_saved");
+                if (!terminalOutcomeNotified) {
+                    terminalOutcomeNotified = true;
+                    SoundUtil.playCloseSound(viewer, config);
+                    bagText.send(viewer, "msg_bag_saved");
+                }
             } else if (state == AsyncWaitOutcome.TIMED_OUT) {
                 if (claims != null && claims.hasKeptWrite(ownerUuid, pageNum)) {
                     claims.noteSavePending(ownerUuid, pageNum);
@@ -922,7 +947,8 @@ public final class RemoteBagContentGUI {
                 if (viewer.isOnline()) {
                     bagText.send(viewer, "msg_save_pending");
                 }
-            } else if (state == AsyncWaitOutcome.FAILED && viewer.isOnline()) {
+            } else if (state == AsyncWaitOutcome.FAILED && viewer.isOnline() && !terminalOutcomeNotified) {
+                terminalOutcomeNotified = true;
                 bagText.send(viewer, "msg_save_failed");
             }
         });
@@ -955,6 +981,11 @@ public final class RemoteBagContentGUI {
     /** Stops this window writing anything more, and tells the viewer why. */
     private void turnReadOnly(String messageKey) {
         editRightsLost = true;
+        if ("bag_storage_trouble_read_only".equals(messageKey)) {
+            troubleNoticeSent = true;
+        } else if ("bag_claim_lost_read_only".equals(messageKey)) {
+            claimLostNoticeSent = true;
+        }
         SoundUtil.playErrorSound(viewer, config);
         bagText.send(viewer, messageKey);
         try {
@@ -1015,8 +1046,8 @@ public final class RemoteBagContentGUI {
                 return;
             }
             switch (claims.deferPendingWriteState(ownerUuid, page, token)) {
-                case KEPT -> window.turnReadOnly("bag_storage_trouble_read_only");
-                case ALREADY_SETTLED -> window.markFrozenReadOnly();
+                case KEPT, ALREADY_LANDED -> window.turnReadOnly("bag_storage_trouble_read_only");
+                case ALREADY_REFUSED -> window.markFrozenReadOnly();
                 case CLAIM_LOST -> window.turnReadOnly("bag_claim_lost_read_only");
             }
             return;
@@ -1027,18 +1058,36 @@ public final class RemoteBagContentGUI {
             window.turnReadOnly("bag_claim_lost_read_only");
             return;
         }
+        window.terminalOutcomeNotified = false;
+        window.awaitingKeptOutcome = true;
         window.turnReadOnly("bag_storage_trouble_read_only");
     }
 
     /**
-     * Called on the server thread when a kept write of a page settled: every window of the page on this server
-     * that is not itself writing shows the page as stored now (UltiKits/UltiRemoteBag#54).
+     * Called on the server thread when a kept write of a page settled: notifies the matching session window of
+     * its final outcome without altering frozen display contents, and refreshes any other open non-writing,
+     * non-frozen read-only views (UltiKits/UltiRemoteBag#54).
      */
     public static void keptWriteSettled(UUID ownerUuid, int page) {
+        keptWriteSettled(null, ownerUuid, page, null, null);
+    }
+
+    /**
+     * Token-aware {@link #keptWriteSettled(UUID, int)} delivering the final settlement outcome to a still-open
+     * window of the same session, even when that window froze after timeout.
+     */
+    public static void keptWriteSettled(UUID holderUuid, UUID ownerUuid, int page, String token,
+                                        BagEditClaimService.KeptSettlementOutcome outcome) {
         for (RemoteBagContentGUI window : OPEN.values()) {
+            if (window.ended || window.pageNum != page || !ownerUuid.equals(window.ownerUuid)) {
+                continue;
+            }
+            if (outcome != null && window.holdsClaim(token)
+                    && (holderUuid == null || holderUuid.equals(window.viewer.getUniqueId()))) {
+                window.onKeptWriteSettledForOwnWindow(outcome);
+            }
             BagEditClaimService claims = window.lockService.getClaimService();
-            if (window.pageNum == page && ownerUuid.equals(window.ownerUuid)
-                    && !window.isEditable() && !window.writeInFlight && !window.isFrozenOrEnded()
+            if (!window.isEditable() && !window.writeInFlight && !window.isFrozenOrEnded()
                     && (claims == null || !claims.holdsUnsettledWrite(ownerUuid, page, window.claimToken))) {
                 try {
                     window.refreshFromStoredPage();
@@ -1048,6 +1097,32 @@ public final class RemoteBagContentGUI {
                 }
             }
         }
+    }
+
+    private void onKeptWriteSettledForOwnWindow(BagEditClaimService.KeptSettlementOutcome outcome) {
+        if (ended || writeInFlight || !awaitingKeptOutcome || terminalOutcomeNotified) {
+            return;
+        }
+        switch (outcome) {
+            case LANDED -> notifyTerminalOutcome("msg_bag_saved", false);
+            case REFUSED, ABANDONED_REFUNDED -> {
+                if (!claimLostNoticeSent) {
+                    notifyTerminalOutcome("msg_save_failed", true);
+                }
+            }
+        }
+    }
+
+    private void notifyTerminalOutcome(String messageKey, boolean errorSound) {
+        if (ended || terminalOutcomeNotified || !viewer.isOnline()) {
+            return;
+        }
+        terminalOutcomeNotified = true;
+        awaitingKeptOutcome = false;
+        if (errorSound) {
+            SoundUtil.playErrorSound(viewer, config);
+        }
+        bagText.send(viewer, messageKey);
     }
 
     /**

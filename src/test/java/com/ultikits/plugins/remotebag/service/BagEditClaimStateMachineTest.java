@@ -1411,6 +1411,373 @@ class BagEditClaimStateMachineTest {
         assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1);
     }
 
+    @Test
+    @DisplayName("P2 (RED->GREEN): commitTimeout followed by background refusal with zero put-ins notifies msg_save_failed once without overwriting frozen window")
+    void p2_commitTimeoutThenBackgroundRefusalWithNoPutInsNotifiesSaveFailedOnceWithoutOverwritingFrozenWindow() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        serverA.manualPassesOnly();
+        drainPlayerMessages(owner);
+
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        bagsA.set(StorageFaults.Mode.THROW);
+
+        // Take out the page's diamond: putIn is empty, so later refusal emits zero msg_items_returned.
+        editing.pickUp(SLOT);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        servers.awaitStorageCallsSettled();
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isTrue();
+
+        // Timeout freezes container (FAILED) and tells trouble notice first.
+        servers.live().getScheduler().performTicks(160L);
+        serverA.runMainThread();
+        assertThat(drainPlayerMessages(owner))
+                .as("P2: commitTimeout reports trouble first and keeps SLOT empty")
+                .containsExactly("bag_storage_trouble_read_only");
+        assertThat(editing.shown(SLOT)).isNull();
+
+        // External writer changes stored page -> background retry gets REFUSED -> settles via settleRefunded (empty putIn).
+        servers.writePageElsewhere(ownerId(), PAGE, pageWith(OTHER_SLOT, new ItemStack(Material.GOLD_INGOT)));
+        bagsA.heal();
+        backgroundPassUntil(serverA, "P2 refused kept write settles",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+        serverA.runMainThread();
+        serverA.claimService.drainReturns();
+
+        List<String> afterSettlement = drainPlayerMessages(owner);
+        assertThat(afterSettlement)
+                .as("P2: frozen window receives msg_save_failed exactly once when refusal settles with empty put-ins")
+                .contains("msg_save_failed")
+                .doesNotContain("msg_items_returned", "msg_bag_saved");
+        assertThat(java.util.Collections.frequency(afterSettlement, "msg_save_failed"))
+                .as("P2: msg_save_failed delivered exactly once")
+                .isEqualTo(1);
+        assertThat(editing.shown(SLOT)).as("frozen window is not redrawn/modified").isNull();
+        assertThat(editing.shown(OTHER_SLOT)).as("frozen window does not show external GOLD_INGOT").isNull();
+
+        editing.close();
+        org.junit.jupiter.api.Assertions.assertAll("P2 conservation",
+                () -> assertThat(count(servers.storedPage(ownerId(), PAGE), Material.GOLD_INGOT)).isEqualTo(1),
+                () -> assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).isZero(),
+                () -> assertThat(count(owner.getInventory(), Material.DIAMOND)).isEqualTo(1),
+                () -> assertThat(servers.total(Material.DIAMOND, ownerId(), owner)).isEqualTo(1),
+                () -> assertThat(servers.total(Material.GOLD_INGOT, ownerId(), owner)).isEqualTo(1));
+    }
+
+    @Test
+    @DisplayName("P3-1 (RED->GREEN): claimTroubled after landed write removed Kept before writeGateReleased(WRITTEN) notifies renewal trouble and confirms saved without msg_save_failed")
+    void p3_1_claimTroubledAfterLandedRemovedKeptBeforeWriteGateReleasedExplainsTroubleAndConfirmsSaved() throws Exception {
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        SlotContainer container = (SlotContainer) UltiRemoteBagTestHelper.getField(editing.gui, "container");
+        serverA.manualPassesOnly();
+        drainPlayerMessages(owner);
+
+        // Write lands cleanly and settleCompletedWrite removes Kept BEFORE Bukkit ticks execute finishCommit/writeGateReleased.
+        placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+        servers.awaitStorageCallsSettled();
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE))
+                .as("P3-1 precondition: landed write already removed Kept").isFalse();
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).isEqualTo(1);
+        assertThat(container.state())
+                .as("P3-1 precondition: container still COMMITTING before finishCommit").isEqualTo(ContainerState.COMMITTING);
+        assertThat(editing.gui.isWriteSettled())
+                .as("P3-1 precondition: writeGateReleased has not run yet").isFalse();
+
+        // Renewal fails -> claimTroubled executes on main thread BEFORE finishCommit/writeGateReleased.
+        StorageFaults claimsA = StorageFaults.install(serverA.claimService, "claims")
+                .onlyMethods("getById", "updateIf").whileHangArmed(serverA::hangArmed);
+        faults.add(claimsA);
+        claimsA.set(StorageFaults.Mode.THROW);
+
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        serverA.renewOffMainThread();
+        drainPlayerMessages(owner);
+        serverA.runMainThread();
+
+        List<String> troubleMsgs = drainPlayerMessages(owner);
+        assertThat(troubleMsgs)
+                .as("P3-1: renewal trouble while ALREADY_LANDED must explain trouble and turn read-only (README:285-288)")
+                .containsExactly("bag_storage_trouble_read_only");
+        assertThat((Boolean) UltiRemoteBagTestHelper.getField(editing.gui, "editRightsLost"))
+                .as("P3-1 marked editRightsLost=true").isTrue();
+
+        // Queued finishCommit + writeGateReleased(WRITTEN) runs -> confirms saved once, zero msg_save_failed.
+        claimsA.heal();
+        servers.live().getScheduler().performTicks(4L);
+        serverA.runMainThread();
+        assertThat(editing.shown(SharedDatabaseServers.TOOLBAR_SAVE_SLOT).getType())
+                .as("P3-1 switched toolbar Save to disabled red pane").isEqualTo(Material.RED_STAINED_GLASS_PANE);
+        List<String> gateMsgs = drainPlayerMessages(owner);
+        assertThat(gateMsgs)
+                .as("P3-1: subsequent writeGateReleased(WRITTEN) confirms saved once without error")
+                .containsExactly("msg_bag_saved");
+
+        editing.close();
+        org.junit.jupiter.api.Assertions.assertAll("P3-1 conservation",
+                () -> assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).isEqualTo(1),
+                () -> assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).isEqualTo(1),
+                () -> assertThat(count(owner.getInventory(), Material.EMERALD)).isZero(),
+                () -> assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1),
+                () -> assertThat(servers.total(Material.DIAMOND, ownerId(), owner)).isEqualTo(1));
+    }
+
+    @Test
+    @DisplayName("Matrix Row 3 Col 2 (RED->GREEN): delayed kept write landing while window stays frozen after commitTimeout sends msg_bag_saved once without overwriting display")
+    void delayedKeptLandedWhileFrozenWindowOpenNotifiesBagSavedOnceWithoutOverwritingFrozenDisplay() throws Exception {
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        serverA.manualPassesOnly();
+        drainPlayerMessages(owner);
+
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        bagsA.set(StorageFaults.Mode.THROW);
+
+        placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+        servers.awaitStorageCallsSettled();
+        servers.live().getScheduler().performTicks(160L);
+        serverA.runMainThread();
+        assertThat(drainPlayerMessages(owner)).containsExactly("bag_storage_trouble_read_only");
+
+        bagsA.heal();
+        backgroundPassUntil(serverA, "delayed kept write lands",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+        serverA.runMainThread();
+
+        List<String> afterLanded = drainPlayerMessages(owner);
+        assertThat(afterLanded)
+                .as("Row 3 Col 2: frozen window receives msg_bag_saved exactly once on delayed landing")
+                .containsExactly("msg_bag_saved");
+        assertThat(editing.shown(OTHER_SLOT)).isEqualTo(new ItemStack(Material.EMERALD));
+        assertThat(editing.shown(SLOT)).isEqualTo(new ItemStack(Material.DIAMOND));
+
+        editing.close();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1);
+        assertThat(servers.total(Material.DIAMOND, ownerId(), owner)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Matrix Row 4 Col 2 (RED->GREEN): commitTimeout followed by background refusal with put-in notifies both msg_items_returned and msg_save_failed once without overwriting frozen window")
+    void commitTimeoutThenRefusalWithPutInNotifiesSaveFailedAndItemsReturnedWithoutOverwritingFrozenWindow() throws Exception {
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        serverA.manualPassesOnly();
+        drainPlayerMessages(owner);
+
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        bagsA.set(StorageFaults.Mode.THROW);
+
+        placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+        servers.awaitStorageCallsSettled();
+        servers.live().getScheduler().performTicks(160L);
+        serverA.runMainThread();
+        assertThat(drainPlayerMessages(owner)).containsExactly("bag_storage_trouble_read_only");
+
+        servers.writePageElsewhere(ownerId(), PAGE, pageWith(SLOT + 1, new ItemStack(Material.GOLD_INGOT)));
+        bagsA.heal();
+        backgroundPassUntil(serverA, "refused put-in settles after timeout",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+        serverA.runMainThread();
+        serverA.claimService.drainReturns();
+
+        List<String> afterRefusal = drainPlayerMessages(owner);
+        assertThat(afterRefusal)
+                .as("Row 4 Col 2: frozen window gets both msg_items_returned and msg_save_failed once")
+                .containsExactlyInAnyOrder("msg_items_returned", "msg_save_failed");
+        assertThat(editing.shown(OTHER_SLOT)).as("frozen view not overwritten").isEqualTo(new ItemStack(Material.EMERALD));
+        assertThat(editing.shown(SLOT + 1)).as("frozen view does not gain GOLD_INGOT").isNull();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isEqualTo(1);
+
+        editing.close();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Matrix Row 6 Col 2 (RED->GREEN): claim lost and abandoned without landing after commitTimeout freezes notifies msg_save_failed once on still-open frozen window")
+    void abandonedAfterTimeoutAndClaimLostWithoutLandingNotifiesSaveFailedOnceOnFrozenWindow() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        serverA.manualPassesOnly();
+        drainPlayerMessages(owner);
+
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        bagsA.set(StorageFaults.Mode.THROW);
+
+        editing.pickUp(SLOT);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        servers.awaitStorageCallsSettled();
+        servers.live().getScheduler().performTicks(160L);
+        serverA.runMainThread();
+        assertThat(drainPlayerMessages(owner)).containsExactly("bag_storage_trouble_read_only");
+
+        // Another server takes over after a full timeout -> serverA's claim is lost -> settleAbandoned refunds (empty putIn).
+        Window look = serverB.openAsAdmin(admin, ownerId(), PAGE);
+        if (look.gui != null) {
+            look.close();
+        }
+        serverB.advance(TIMEOUT_MS + 1);
+        Window taken = serverB.openAsAdmin(admin, ownerId(), PAGE);
+        assertThat(taken.isEdit()).isTrue();
+        taken.close();
+
+        bagsA.heal();
+        backgroundPassUntil(serverA, "abandoned kept write settles after claim lost",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+        serverA.runMainThread();
+        serverA.claimService.drainReturns();
+
+        List<String> afterAbandoned = drainPlayerMessages(owner);
+        assertThat(afterAbandoned)
+                .as("Row 6 Col 2: still-open frozen window is notified msg_save_failed once when abandoned without landing")
+                .containsExactly("msg_save_failed");
+        assertThat(editing.shown(SLOT)).as("frozen view stays untouched").isNull();
+
+        editing.close();
+        assertThat(count(owner.getInventory(), Material.DIAMOND)).isEqualTo(1);
+        assertThat(count(servers.storedPage(ownerId(), PAGE), Material.DIAMOND)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Matrix Row 5 Col 1/3: immediate refusal with empty put-ins notifies msg_save_failed once both while open and on immediate close without msg_items_returned")
+    void immediateRefusalWithNoPutInsNotifiesSaveFailedWithoutItemsReturned() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        drainPlayerMessages(owner);
+
+        // Row 5 Col 1 (open window): external writer changes page -> take-out gets REFUSED immediately (empty putIn).
+        servers.writePageElsewhere(ownerId(), PAGE, pageWith(OTHER_SLOT, new ItemStack(Material.GOLD_INGOT)));
+        editing.pickUp(SLOT);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        assertThat(serverA.awaitUntil("immediate refusal settles",
+                () -> editing.gui.isWriteSettled() && !serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
+        serverA.runMainThread();
+        serverA.claimService.drainReturns();
+
+        List<String> openMsgs = drainPlayerMessages(owner);
+        assertThat(openMsgs)
+                .as("Row 5 Col 1: immediate refusal with no put-ins notifies msg_save_failed once without msg_items_returned")
+                .containsExactly("msg_save_failed");
+        editing.close();
+
+        // Row 5 Col 3 (closing within 2s on immediate refusal with no put-ins): emits msg_save_failed once without double send.
+        servers.writePageElsewhere(ownerId(), PAGE, pageWith(SLOT, new ItemStack(Material.DIAMOND)));
+        Window closing = serverA.openAsOwner(owner, PAGE);
+        assertThat(closing.isEdit()).isTrue();
+        drainPlayerMessages(owner);
+        servers.writePageElsewhere(ownerId(), PAGE, pageWith(OTHER_SLOT, new ItemStack(Material.GOLD_INGOT)));
+        closing.pickUp(SLOT);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        owner.closeInventory();
+        servers.live().getScheduler().performTicks(2L);
+        servers.awaitStorageCallsSettled();
+        servers.live().getScheduler().performTicks(4L);
+        serverA.runMainThread();
+        serverA.claimService.drainReturns();
+
+        List<String> closeMsgs = drainPlayerMessages(owner);
+        assertThat(java.util.Collections.frequency(closeMsgs, "msg_save_failed"))
+                .as("Row 5 Col 3: closing with refusal delivers msg_save_failed once")
+                .isEqualTo(1);
+        assertThat(closeMsgs).doesNotContain("msg_items_returned");
+    }
+
+    @Test
+    @DisplayName("Matrix Row 6 Col 2 (receipt landed): claim lost after commitTimeout when receipt shows write landed notifies msg_bag_saved once")
+    void abandonedAfterTimeoutAndClaimLostWhenReceiptLandedNotifiesBagSavedOnce() throws Exception {
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        serverA.manualPassesOnly();
+        drainPlayerMessages(owner);
+
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .onlyMethods("transaction", "updateIf")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        bagsA.set(StorageFaults.Mode.COMMIT_THEN_THROW);
+
+        placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+        servers.awaitStorageCallsSettled();
+        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isTrue();
+
+        servers.live().getScheduler().performTicks(160L);
+        serverA.runMainThread();
+        assertThat(drainPlayerMessages(owner)).containsExactly("bag_storage_trouble_read_only");
+
+        bagsA.onlyMethods();
+        bagsA.set(StorageFaults.Mode.THROW);
+        StorageFaults claimsA = StorageFaults.install(serverA.claimService, "claims")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(claimsA);
+        claimsA.set(StorageFaults.Mode.THROW);
+
+        Window look = serverB.openAsAdmin(admin, ownerId(), PAGE);
+        if (look.gui != null) {
+            look.close();
+        }
+        serverB.advance(TIMEOUT_MS + 1);
+        Window taken = serverB.openAsAdmin(admin, ownerId(), PAGE);
+        assertThat(taken.isEdit()).isTrue();
+        taken.close();
+
+        bagsA.heal();
+        claimsA.heal();
+        backgroundPassUntil(serverA, "abandoned landed write settles via receipt",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+        serverA.runMainThread();
+        serverA.claimService.drainReturns();
+
+        assertThat(drainPlayerMessages(owner))
+                .as("Row 6 Col 2 (landed receipt): still-open frozen window gets msg_bag_saved once")
+                .containsExactly("msg_bag_saved");
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isZero();
+
+        editing.close();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("claim state queries handle null arguments and mismatched session tokens cleanly")
+    void claimStateQueriesHandleNullAndForeignTokenSafely() throws Exception {
+        assertThat(serverA.claimService.holdsUnsettledWrite(null, PAGE, "tok")).isFalse();
+        assertThat(serverA.claimService.holdsUnsettledWrite(ownerId(), PAGE, null)).isFalse();
+        assertThat(serverA.claimService.holdsUnsettledWrite(ownerId(), PAGE, "missing")).isFalse();
+        assertThat(serverA.claimService.deferPendingWriteState(ownerId(), PAGE, "missing"))
+                .isEqualTo(BagEditClaimService.PendingWriteState.CLAIM_LOST);
+
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        String activeToken = claim().getHolderToken();
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .whileHangArmed(serverA::hangArmed);
+        faults.add(bagsA);
+        bagsA.set(StorageFaults.Mode.THROW);
+
+        editing.pickUp(SLOT);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        servers.awaitStorageCallsSettled();
+        assertThat(serverA.claimService.holdsUnsettledWrite(ownerId(), PAGE, activeToken)).isTrue();
+        assertThat(serverA.claimService.holdsUnsettledWrite(ownerId(), PAGE, "other-token")).isFalse();
+        assertThat(serverA.claimService.deferPendingWriteState(ownerId(), PAGE, "other-token"))
+                .isEqualTo(BagEditClaimService.PendingWriteState.CLAIM_LOST);
+
+        bagsA.heal();
+        backgroundPassUntil(serverA, "kept write lands for cleanup",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+        editing.close();
+    }
+
     private static void placeWithoutTickWait(Window window, int slot, Material material) {
         window.viewer.getInventory().removeItem(new ItemStack(material));
         window.viewer.setItemOnCursor(new ItemStack(material));
