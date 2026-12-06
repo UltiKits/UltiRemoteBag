@@ -4,7 +4,6 @@ import com.ultikits.plugins.remotebag.MockBukkitSupport;
 import com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper;
 import com.ultikits.plugins.remotebag.config.RemoteBagConfig;
 
-import com.cryptomorin.xseries.XSound;
 import org.bukkit.Location;
 import org.bukkit.Sound;
 import org.bukkit.World;
@@ -25,8 +24,8 @@ class SoundUtilTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        // Live test-time Bukkit server: SoundUtil.playSound resolves sounds through XSound's own
-        // XRegistry-backed static initializer, which needs a live registry.
+        // Live test-time Bukkit server: SoundUtil.playSound resolves sound names against the server's
+        // sound registry, which needs a live server.
         // MockBukkitSupport.bootstrapLiveServer() is this module's shared bootstrap entry
         // point.
         MockBukkitSupport.bootstrapLiveServer();
@@ -56,7 +55,7 @@ class SoundUtilTest {
 
             verify(player).playSound(
                     any(Location.class),
-                    eq(XSound.BLOCK_CHEST_OPEN.get()),
+                    eq(Sound.BLOCK_CHEST_OPEN),
                     eq(1.0f),
                     eq(1.0f)
             );
@@ -69,7 +68,7 @@ class SoundUtilTest {
 
             verify(player).playSound(
                     any(Location.class),
-                    eq(XSound.BLOCK_CHEST_OPEN.get()),
+                    eq(Sound.BLOCK_CHEST_OPEN),
                     eq(1.0f),
                     eq(1.0f)
             );
@@ -116,7 +115,7 @@ class SoundUtilTest {
 
             verify(player).playSound(
                     any(Location.class),
-                    eq(XSound.BLOCK_CHEST_OPEN.get()),
+                    eq(Sound.BLOCK_CHEST_OPEN),
                     eq(0.5f),
                     eq(1.5f)
             );
@@ -140,7 +139,7 @@ class SoundUtilTest {
 
             verify(player).playSound(
                     any(Location.class),
-                    eq(XSound.BLOCK_CHEST_OPEN.get()),
+                    eq(Sound.BLOCK_CHEST_OPEN),
                     eq(0.8f),
                     eq(1.2f)
             );
@@ -175,7 +174,7 @@ class SoundUtilTest {
 
             verify(player).playSound(
                     any(Location.class),
-                    eq(XSound.BLOCK_CHEST_OPEN.get()),
+                    eq(Sound.BLOCK_CHEST_OPEN),
                     eq(1.0f),
                     eq(1.0f)
             );
@@ -210,7 +209,7 @@ class SoundUtilTest {
 
             verify(player).playSound(
                     any(Location.class),
-                    eq(XSound.BLOCK_CHEST_CLOSE.get()),
+                    eq(Sound.BLOCK_CHEST_CLOSE),
                     eq(1.0f),
                     eq(1.0f)
             );
@@ -245,7 +244,7 @@ class SoundUtilTest {
 
             verify(player).playSound(
                     any(Location.class),
-                    eq(XSound.ENTITY_PLAYER_LEVELUP.get()),
+                    eq(Sound.ENTITY_PLAYER_LEVELUP),
                     eq(1.0f),
                     eq(1.0f)
             );
@@ -280,7 +279,7 @@ class SoundUtilTest {
 
             verify(player).playSound(
                     any(Location.class),
-                    eq(XSound.ENTITY_VILLAGER_NO.get()),
+                    eq(Sound.ENTITY_VILLAGER_NO),
                     eq(1.0f),
                     eq(1.0f)
             );
@@ -314,7 +313,7 @@ class SoundUtilTest {
 
             verify(player).playSound(
                     any(Location.class),
-                    eq(XSound.UI_BUTTON_CLICK.get()),
+                    eq(Sound.UI_BUTTON_CLICK),
                     eq(0.5f),  // half volume
                     eq(1.0f)
             );
@@ -331,7 +330,7 @@ class SoundUtilTest {
 
             verify(player).playSound(
                     any(Location.class),
-                    eq(XSound.UI_BUTTON_CLICK.get()),
+                    eq(Sound.UI_BUTTON_CLICK),
                     eq(0.3f),  // 0.6 * 0.5
                     eq(1.5f)
             );

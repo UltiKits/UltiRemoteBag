@@ -1,4 +1,6 @@
 package com.ultikits.plugins.remotebag.service;
+import com.ultikits.plugins.remotebag.text.BagText;
+import com.ultikits.ultitools.annotations.Autowired;
 
 import com.ultikits.plugins.remotebag.config.RemoteBagConfig;
 import com.ultikits.plugins.remotebag.entity.RemoteBagData;
@@ -14,7 +16,16 @@ import org.bukkit.Material;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.nodes.MappingNode;
+import org.yaml.snakeyaml.nodes.Node;
+import org.yaml.snakeyaml.nodes.NodeTuple;
+import org.yaml.snakeyaml.nodes.ScalarNode;
+import org.yaml.snakeyaml.nodes.Tag;
+import org.yaml.snakeyaml.DumperOptions;
 
+import java.io.StringReader;
+import java.io.StringWriter;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -27,6 +38,9 @@ import java.util.stream.Collectors;
  */
 @Service
 public class RemoteBagService {
+
+    @Autowired
+    private BagText bagText;
 
     private final UltiToolsPlugin plugin;
     private final RemoteBagConfig config;
@@ -99,8 +113,8 @@ public class RemoteBagService {
                 .list();
 
         for (RemoteBagData bagData : data) {
-            ItemStack[] items = deserializeItems(bagData.getContents(), bagData.getPageNumber());
-            pages.put(bagData.getPageNumber(), items);
+            PageRead read = decodePage(playerUuid, bagData.getPageNumber(), bagData);
+            pages.put(bagData.getPageNumber(), read.getItems());
         }
 
         bagCache.put(playerUuid, pages);
@@ -121,17 +135,32 @@ public class RemoteBagService {
      * What one window read of one stored page: its items, and what it must still find stored for its
      * save to be written ({@link #savePage}).
      */
+    public enum PageStatus {
+        ABSENT, READY, DAMAGED_SLOTS, UNREADABLE
+    }
+
     public static final class PageRead {
         private final ItemStack[] items;
-        private final boolean stored;
+        private final PageStatus status;
         private final String contents;
         private final long lastUpdated;
+        private final Set<Integer> damagedSlots;
 
         PageRead(ItemStack[] items, boolean stored, String contents, long lastUpdated) {
+            this(items, stored ? PageStatus.READY : PageStatus.ABSENT, contents, lastUpdated, Set.of());
+        }
+
+        private PageRead(ItemStack[] items, PageStatus status, String contents, long lastUpdated) {
+            this(items, status, contents, lastUpdated, Set.of());
+        }
+
+        private PageRead(ItemStack[] items, PageStatus status, String contents, long lastUpdated,
+                         Set<Integer> damagedSlots) {
             this.items = items;
-            this.stored = stored;
+            this.status = status;
             this.contents = contents;
             this.lastUpdated = lastUpdated;
+            this.damagedSlots = Set.copyOf(damagedSlots);
         }
 
         /** The page's items as read. */
@@ -141,7 +170,24 @@ public class RemoteBagService {
 
         /** Whether a row was stored for the page when it was read. */
         public boolean isStored() {
-            return stored;
+            return status != PageStatus.ABSENT;
+        }
+
+        public PageStatus getStatus() {
+            return status;
+        }
+
+        public boolean isWritable() {
+            return status == PageStatus.ABSENT || status == PageStatus.READY;
+        }
+
+        /**
+         * The slot indexes this page holds that could not be read, in ascending order; empty unless
+         * {@link #getStatus()} is {@link PageStatus#DAMAGED_SLOTS}. The window shows these slots as unusable
+         * instead of as empty, and never writes the page over them.
+         */
+        public Set<Integer> getDamagedSlots() {
+            return damagedSlots;
         }
 
         /** The stored contents as read, in the storage format; {@code null} when none were stored. */
@@ -166,13 +212,9 @@ public class RemoteBagService {
         // the caller, so a timed-out read cannot later replace a view or its cached baseline.
         List<RemoteBagData> rows = claimService == null ? storedRows(playerUuid, page)
                 : claimService.readWithinDeadline(() -> storedRows(playerUuid, page));
-        PageRead read;
-        if (rows.isEmpty()) {
-            read = new PageRead(new ItemStack[config.getPageCapacity()], false, null, 0L);
-        } else {
-            RemoteBagData row = rows.get(0);
-            read = new PageRead(deserializeItems(row.getContents(), page), true, row.getContents(), row.getLastUpdated());
-        }
+        PageRead read = rows.isEmpty()
+                ? new PageRead(new ItemStack[MAX_PAGE_SLOTS], false, null, 0L)
+                : decodePage(playerUuid, page, rows.get(0));
         Map<Integer, ItemStack[]> pages = bagCache.get(playerUuid);
         if (pages != null && read.isStored()) {
             pages.put(page, com.ultikits.plugins.remotebag.util.ItemReturns.deepCopy(read.getItems()));
@@ -260,6 +302,9 @@ public class RemoteBagService {
     }
 
     private PageRead write(UUID playerUuid, int page, ItemStack[] items, String contents, PageRead read, boolean logMiss) {
+        if (!read.isWritable()) {
+            return null;
+        }
         List<RemoteBagData> rows = storedRows(playerUuid, page);
         boolean written;
         RemoteBagData target = null;
@@ -285,13 +330,13 @@ public class RemoteBagService {
                 if (!(e.getCause() instanceof IllegalAccessException)) {
                     throw e;
                 }
-                plugin.getLogger().error(plugin.i18n("log_bag_update_failed"), e.getCause());
+                plugin.getLogger().error(bagText.log("log_bag_update_failed"), e.getCause());
                 return null;
             }
         }
         if (!written) {
             if (logMiss) {
-                plugin.getLogger().error(plugin.i18n("log_bag_update_failed"));
+                plugin.getLogger().error(bagText.log("log_bag_update_failed"));
             }
             return null;
         }
@@ -380,104 +425,136 @@ public class RemoteBagService {
         }
     }
 
+    /** Whether a stack represents an empty page slot (null, air, or non-positive amount). */
+    private static boolean isEmptySlot(ItemStack item) {
+        return item == null || item.getType() == null || item.getType().isAir() || item.getAmount() <= 0;
+    }
+
     /**
-     * Serialize items to YAML string.
+     * Serialize items to YAML string, skipping empty slots so only occupied slots take keys.
      */
     private String serializeItems(ItemStack[] items) {
         if (items == null) return "";
-        
+
         YamlConfiguration yaml = new YamlConfiguration();
         for (int i = 0; i < items.length; i++) {
-            if (items[i] != null) {
+            if (!isEmptySlot(items[i])) {
                 yaml.set("items." + i, items[i]);
             }
         }
         return yaml.saveToString();
     }
     
-    /**
-     * Deserialize items from YAML string.
-     * <p>
-     * The returned array holds every accepted stored index, even after configuration shrinks.
-     * The GUI exposes excess rows through its lossless overflow screens; all saves include them.
-     *
-     * A single unreadable entry — a non-numeric key, a negative index, or an index at or beyond
-     * {@link #MAX_PAGE_SLOTS} — is skipped with a warning naming the page and the key instead of
-     * costing the whole page. The ceiling is applied before any array is allocated, so no stored key
-     * can size the allocation. This method's contract is unchanged: loading never loses a stored
-     * item.
-     *
-     * @param data       stored YAML, may be null or empty
-     * @param pageNumber the page this data belongs to, for the warning messages
-     * @return the page's items, indexable for every slot the stored data uses
-     */
-    private ItemStack[] deserializeItems(String data, int pageNumber) {
-        if (data == null || data.isEmpty()) {
-            return new ItemStack[config.getPageCapacity()];
-        }
-
+    private PageRead decodePage(UUID owner, int page, RemoteBagData row) {
+        String data = row.getContents();
+        ItemStack[] items = new ItemStack[MAX_PAGE_SLOTS];
+        PageStatus status = PageStatus.READY;
+        Set<Integer> damaged = new TreeSet<>();
         try {
-            YamlConfiguration yaml = new YamlConfiguration();
-            yaml.loadFromString(data);
-
-            if (!yaml.isConfigurationSection("items")) {
-                return new ItemStack[config.getPageCapacity()];
+            Yaml yaml = new Yaml();
+            Node root = data == null ? null : yaml.compose(new StringReader(data));
+            Set<String> seen = new HashSet<>();
+            for (NodeTuple entry : slotNodes(root)) {
+                String key = entry.getKeyNode() instanceof ScalarNode
+                        ? ((ScalarNode) entry.getKeyNode()).getValue() : "<non-scalar key>";
+                Integer slot = parseSlot(owner, page, key);
+                if (slot == null) {
+                    status = PageStatus.DAMAGED_SLOTS;
+                    // An index that is not an index has no slot to mark; the page is unreadable in that key only.
+                    damaged.add(UNPLACEABLE_SLOT);
+                } else if (!seen.add(key)) {
+                    items[slot] = null;
+                    damaged.add(slot);
+                    status = PageStatus.DAMAGED_SLOTS;
+                    warnSkippedSlot(owner, page, key, "duplicate slot");
+                } else {
+                    ItemStack decoded = decodeSlot(yaml, entry.getValueNode());
+                    if (decoded == null) {
+                        warnSkippedSlot(owner, page, key, "unreadable item");
+                        damaged.add(slot);
+                        status = PageStatus.DAMAGED_SLOTS;
+                    } else if (!isEmptySlot(decoded)) {
+                        items[slot] = decoded;
+                    }
+                }
             }
+        } catch (RuntimeException e) {
+            plugin.getLogger().warn(e, bagText.log("log_bag_deserialize_failed") + pageLocation(owner, page));
+            return new PageRead(new ItemStack[MAX_PAGE_SLOTS], PageStatus.UNREADABLE, data, row.getLastUpdated());
+        }
+        return new PageRead(items, status, data, row.getLastUpdated(), damaged);
+    }
 
-            Set<String> keys = yaml.getConfigurationSection("items").getKeys(false);
-            Map<Integer, String> slots = new LinkedHashMap<>();
-            int highestSlot = -1;
-            for (String key : keys) {
-                int slot;
-                try {
-                    slot = Integer.parseInt(key);
-                } catch (NumberFormatException e) {
-                    warnSkippedSlot(pageNumber, key, plugin.i18n("log_skipped_slot_not_a_number"));
-                    continue;
-                }
-                if (slot < 0) {
-                    warnSkippedSlot(pageNumber, key, plugin.i18n("log_skipped_slot_negative"));
-                    continue;
-                }
-                if (!key.equals(Integer.toString(slot))) {
-                    // Integer.parseInt accepts a signed or padded key, so items.'+5', items.'05' and
-                    // items.' 5' all parse to 5 and collide with items.'5' on one map entry -- the
-                    // second put wins and the first item is gone with no warning at all, the only
-                    // path here that discarded an entry silently. Not reachable from serializeItems,
-                    // which writes plain decimal indices, so it takes a hand-edited or
-                    // foreign-written row to produce.
-                    warnSkippedSlot(pageNumber, key, plugin.i18n("log_skipped_slot_not_canonical"));
-                    continue;
-                }
-                if (slot >= MAX_PAGE_SLOTS) {
-                    warnSkippedSlot(pageNumber, key, plugin.i18n("log_skipped_slot_beyond_max")
-                            .replace("{MAX}", String.valueOf(MAX_PAGE_SLOTS)));
-                    continue;
-                }
-                slots.put(slot, key);
-                highestSlot = Math.max(highestSlot, slot);
-            }
+    /**
+     * Marks a page whose stored data holds a key that is not a slot index at all: the value has no slot to show,
+     * so the page is damaged somewhere the window cannot point at.
+     */
+    public static final int UNPLACEABLE_SLOT = -1;
 
-            ItemStack[] items = new ItemStack[Math.max(config.getPageCapacity(), highestSlot + 1)];
-            for (Map.Entry<Integer, String> entry : slots.entrySet()) {
-                items[entry.getKey()] = yaml.getItemStack("items." + entry.getValue());
+    private static List<NodeTuple> slotNodes(Node root) {
+        if (root == null) {
+            return Collections.emptyList();
+        }
+        if (root instanceof MappingNode && Tag.MAP.equals(root.getTag())) {
+            List<NodeTuple> entries = ((MappingNode) root).getValue();
+            if (entries.isEmpty()) {
+                return entries;
             }
-            return items;
+            NodeTuple entry = entries.get(0);
+            Node value = entry.getValueNode();
+            if (entries.size() == 1 && entry.getKeyNode() instanceof ScalarNode
+                    && "items".equals(((ScalarNode) entry.getKeyNode()).getValue())
+                    && value instanceof MappingNode && Tag.MAP.equals(value.getTag())) {
+                return ((MappingNode) value).getValue();
+            }
+        }
+        throw new IllegalArgumentException("Expected a bag page with an items mapping");
+    }
+
+    /** Isolate Bukkit deserialization to one slot so a bad value cannot hide valid neighbors. */
+    private static ItemStack decodeSlot(Yaml yaml, Node node) {
+        ScalarNode key = new ScalarNode(Tag.STR, "item", null, null, DumperOptions.ScalarStyle.PLAIN);
+        Node document = new MappingNode(Tag.MAP, Collections.singletonList(new NodeTuple(key, node)),
+                DumperOptions.FlowStyle.BLOCK);
+        try {
+            StringWriter serialized = new StringWriter();
+            yaml.serialize(document, serialized);
+            YamlConfiguration config = new YamlConfiguration();
+            config.loadFromString(serialized.toString());
+            return config.getItemStack("item");
         } catch (Exception e) {
-            // The module's own logger, not an inline java.util.logging one: every other line this
-            // module emits carries the framework's [UltiTools] [UltiRemoteBag] prefix, and a checklist
-            // row looks for this exact text, so an unprefixed line is a line a tester cannot match.
-            plugin.getLogger().warn(e, plugin.i18n("log_bag_deserialize_failed"));
-            return new ItemStack[config.getPageCapacity()];
+            return null;
         }
     }
 
-    private void warnSkippedSlot(int pageNumber, String key, String reason) {
-        plugin.getLogger().warn(plugin.i18n("log_skipped_slot")
-                .replace("{PAGE}", String.valueOf(pageNumber))
-                .replace("{REASON}", reason)
-                // The stored key last: it is data, so a brace sequence inside it stays as written.
-                .replace("{KEY}", key));
+    private Integer parseSlot(UUID owner, int page, String key) {
+        int slot;
+        try {
+            slot = Integer.parseInt(key);
+        } catch (NumberFormatException e) {
+            warnSkippedSlot(owner, page, key, bagText.log("log_skipped_slot_not_a_number"));
+            return null;
+        }
+        String reason;
+        if (slot < 0) {
+            reason = bagText.log("log_skipped_slot_negative");
+        } else if (!key.equals(Integer.toString(slot))) {
+            reason = bagText.log("log_skipped_slot_not_canonical");
+        } else if (slot >= MAX_PAGE_SLOTS) {
+            reason = bagText.log("log_skipped_slot_beyond_max", String.valueOf(MAX_PAGE_SLOTS));
+        } else {
+            return slot;
+        }
+        warnSkippedSlot(owner, page, key, reason);
+        return null;
+    }
+
+    private void warnSkippedSlot(UUID owner, int page, String key, String reason) {
+        plugin.getLogger().warn(bagText.log("log_skipped_slot", String.valueOf(page), key, reason) + pageLocation(owner, page));
+    }
+
+    private static String pageLocation(UUID owner, int page) {
+        return " (owner " + owner + ", page " + page + ")";
     }
 
     /**
@@ -708,18 +785,10 @@ public class RemoteBagService {
         }
         String amount = formatAmount(price);
         if (refunded) {
-            plugin.getLogger().warn(plugin.i18n("log_purchase_refunded")
-                    .replace("{PLAYER}", player.getName())
-                    .replace("{UUID}", player.getUniqueId().toString())
-                    .replace("{PAGE}", String.valueOf(page))
-                    .replace("{AMOUNT}", amount));
+            plugin.getLogger().warn(bagText.log("log_purchase_refunded", player.getName(), player.getUniqueId().toString(), String.valueOf(page), amount));
             return PurchaseResult.REFUNDED;
         }
-        String line = plugin.i18n("log_purchase_refund_failed")
-                .replace("{PLAYER}", player.getName())
-                .replace("{UUID}", player.getUniqueId().toString())
-                .replace("{PAGE}", String.valueOf(page))
-                .replace("{AMOUNT}", amount);
+        String line = bagText.log("log_purchase_refund_failed", player.getName(), player.getUniqueId().toString(), String.valueOf(page), amount);
         if (failure != null) {
             plugin.getLogger().error(failure, line);
         } else {
@@ -855,7 +924,7 @@ public class RemoteBagService {
                 return true;
             }
         }
-        plugin.getLogger().error(plugin.i18n("log_bag_update_failed"));
+        plugin.getLogger().error(bagText.log("log_bag_update_failed"));
         return false;
     }
 

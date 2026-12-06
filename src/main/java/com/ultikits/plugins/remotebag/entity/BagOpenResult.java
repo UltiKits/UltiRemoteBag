@@ -2,10 +2,13 @@ package com.ultikits.plugins.remotebag.entity;
 
 import com.ultikits.plugins.remotebag.enums.AccessMode;
 import com.ultikits.plugins.remotebag.enums.LockType;
+import com.ultikits.plugins.remotebag.text.BagKeys;
+import com.ultikits.plugins.remotebag.text.BagText;
 import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
 import lombok.Data;
+import net.kyori.adventure.audience.Audience;
 
-import javax.annotation.Nullable;
+import org.jetbrains.annotations.Nullable;
 
 /**
  * 背包打开结果实体
@@ -31,7 +34,7 @@ public class BagOpenResult {
     /**
      * Which notice the holder of the result is shown (read-only or blocked), or {@code null} for an
      * edit-mode result, which shows none. The text itself comes from the language file when it is
-     * rendered ({@link #renderMessage(UltiToolsPlugin)}), in the server's language.
+     * rendered by {@link #sendTo(BagText, Audience)}, in each recipient's language.
      */
     @Nullable
     private final Notice notice;
@@ -68,7 +71,25 @@ public class BagOpenResult {
          * The page's last changes on this server are still being written (a save the database did not answer is
          * kept and retried), so it opens read-only and shows them (UltiKits/UltiRemoteBag#54).
          */
-        READ_ONLY_SAVE_PENDING
+        READ_ONLY_SAVE_PENDING;
+
+        /** The message this notice shows. */
+        public String messageKey() {
+            switch (this) {
+                case READ_ONLY_IN_USE:
+                    return "bag_read_only_in_use";
+                case BLOCKED_BY_ADMIN:
+                    return "bag_blocked_by_admin";
+                case READ_ONLY_OTHER_SERVER:
+                    return "bag_read_only_other_server";
+                case READ_ONLY_CLAIM_FAILED:
+                    return "bag_read_only_claim_failed";
+                case READ_ONLY_SAVE_PENDING:
+                    return "bag_read_only_save_pending";
+                default:
+                    return "bag_blocked_in_use";
+            }
+        }
     }
     
     /**
@@ -129,41 +150,25 @@ public class BagOpenResult {
     }
 
     /**
-     * The notice this result shows, in the server's language, with the lock holder's name filled in;
-     * {@code null} for an edit-mode result, which shows none. The holder's name is filled in after the
-     * text is read, so the name is shown as written.
+     * Sends the notice this result carries, in the recipient's language, with the lock holder's name filled
+     * in. An edit-mode result carries no notice and sends nothing. The holder's name goes in as a value, so
+     * it stays as written.
      *
-     * @param plugin the module, whose language file gives the text
-     * @return the text to send, or {@code null}
+     * @param text     this module's message helper
+     * @param audience who is told
      */
-    @Nullable
-    public String renderMessage(UltiToolsPlugin plugin) {
+    public void sendTo(BagText text, Audience audience) {
         if (notice == null) {
-            return null;
-        }
-        String text;
-        switch (notice) {
-            case READ_ONLY_IN_USE:
-                text = plugin.i18n("bag_read_only_in_use");
-                break;
-            case BLOCKED_BY_ADMIN:
-                text = plugin.i18n("bag_blocked_by_admin");
-                break;
-            case READ_ONLY_OTHER_SERVER:
-                text = plugin.i18n("bag_read_only_other_server");
-                break;
-            case READ_ONLY_CLAIM_FAILED:
-                text = plugin.i18n("bag_read_only_claim_failed");
-                break;
-            case READ_ONLY_SAVE_PENDING:
-                text = plugin.i18n("bag_read_only_save_pending");
-                break;
-            default:
-                text = plugin.i18n("bag_blocked_in_use");
-                break;
+            return;
         }
         String holder = existingLock == null ? "" : String.valueOf(existingLock.getHolderName());
-        return text.replace("{PLAYER}", holder);
+        // 6.x filled {PLAYER} after reading the text, so notices whose text names no player sent none.
+        // The catalogue declares its placeholders, so pass the holder only where the message asks for one.
+        if (BagKeys.placeholders(BagKeys.key(notice.messageKey())).isEmpty()) {
+            text.send(audience, notice.messageKey());
+        } else {
+            text.send(audience, notice.messageKey(), holder);
+        }
     }
     
     /**

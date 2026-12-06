@@ -49,10 +49,6 @@ public final class UltiRemoteBagTestHelper {
         mockLogger = mock(PluginLogger.class);
         lenient().when(mockPlugin.getLogger()).thenReturn(mockLogger);
 
-        // Mock i18n to return the key as-is
-        lenient().when(mockPlugin.i18n(anyString()))
-                .thenAnswer(inv -> inv.getArgument(0));
-
         // Mock getDataOperator
         lenient().when(mockPlugin.getDataOperator(any()))
                 .thenReturn(mock(DataOperator.class));
@@ -67,6 +63,15 @@ public final class UltiRemoteBagTestHelper {
 
     public static UltiRemoteBag getMockPlugin() {
         return mockPlugin;
+    }
+
+    /**
+     * The module's message service, answering from the shipped catalogue of {@code code} ("en" or "zh").
+     * 7.x services take a {@code BagText} instead of asking the plugin for text, so a hand-wired service
+     * gets one of these set on its {@code bagText} field.
+     */
+    public static com.ultikits.plugins.remotebag.text.BagText text(String code) {
+        return com.ultikits.plugins.remotebag.testsupport.BagTexts.in(code);
     }
 
     public static PluginLogger getMockLogger() {

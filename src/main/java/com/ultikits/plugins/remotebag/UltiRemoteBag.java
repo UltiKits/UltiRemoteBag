@@ -1,4 +1,6 @@
 package com.ultikits.plugins.remotebag;
+import com.ultikits.plugins.remotebag.text.BagText;
+import com.ultikits.ultitools.annotations.Autowired;
 
 import com.ultikits.plugins.remotebag.config.RemoteBagConfig;
 import com.ultikits.plugins.remotebag.config.RemovedConfigKeys;
@@ -11,8 +13,6 @@ import org.bukkit.plugin.Plugin;
 import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
 import com.ultikits.ultitools.annotations.UltiToolsModule;
 
-import java.util.Arrays;
-import java.util.List;
 
 /**
  * UltiRemoteBag - Virtual cloud storage module.
@@ -26,20 +26,20 @@ import java.util.List;
 )
 public class UltiRemoteBag extends UltiToolsPlugin {
 
+
     @Override
     public boolean registerSelf() {
+        BagText bagText = getContext().getBean(BagText.class);
         String serverVersion = Bukkit.getBukkitVersion();
         Plugin core = Bukkit.getPluginManager().getPlugin("UltiTools");
         String frameworkVersion = core == null ? null : core.getDescription().getVersion();
         FrameworkCompatibility.Decision compatibility = FrameworkCompatibility.evaluate(serverVersion, frameworkVersion);
         if (compatibility == FrameworkCompatibility.Decision.REFUSE) {
-            getLogger().error(i18n("framework_compatibility_refused")
-                    .replace("{0}", String.valueOf(serverVersion)).replace("{1}", String.valueOf(frameworkVersion)));
+            getLogger().error(bagText.log("framework_compatibility_refused", String.valueOf(serverVersion), String.valueOf(frameworkVersion)));
             return false;
         }
         if (compatibility == FrameworkCompatibility.Decision.UNKNOWN) {
-            getLogger().warn(i18n("framework_compatibility_unknown")
-                    .replace("{0}", String.valueOf(serverVersion)).replace("{1}", String.valueOf(frameworkVersion)));
+            getLogger().warn(bagText.log("framework_compatibility_unknown", String.valueOf(serverVersion), String.valueOf(frameworkVersion)));
         }
         // 初始化服务
         RemoteBagService bagService = getContext().getBean(RemoteBagService.class);
@@ -59,9 +59,9 @@ public class UltiRemoteBag extends UltiToolsPlugin {
 
         // Settings removed in 6.3.0 stay in the operator's file until they delete them, so say so
         // once per boot rather than letting an edited value fail silently.
-        RemovedConfigKeys.warnIfStillPresent(config, getLogger());
+        RemovedConfigKeys.warnIfStillPresent(config, getLogger(), getContext().getBean(BagText.class));
 
-        getLogger().info(i18n("bag_enabled"));
+        getLogger().info(bagText.log("bag_enabled"));
         return true;
     }
 
@@ -74,16 +74,11 @@ public class UltiRemoteBag extends UltiToolsPlugin {
      */
     @Override
     protected void onUnregister() {
+        getLogger().info(getContext().getBean(BagText.class).log("bag_disabled"));
         BagEditClaimService claimService = getContext().getBean(BagEditClaimService.class);
         if (claimService != null) {
             RemoteBagContentGUI.keepOpenEditWindowsForDisable();
             claimService.shutdown();
         }
-        getLogger().info(i18n("bag_disabled"));
-    }
-
-    @Override
-    public List<String> supported() {
-        return Arrays.asList("zh", "en");
     }
 }

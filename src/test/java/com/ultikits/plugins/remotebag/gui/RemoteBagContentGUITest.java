@@ -1,933 +1,357 @@
 package com.ultikits.plugins.remotebag.gui;
 
-import com.ultikits.plugins.remotebag.MockBukkitSupport;
-import com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper;
-import com.ultikits.plugins.remotebag.config.RemoteBagConfig;
-import com.ultikits.plugins.remotebag.enums.AccessMode;
-import com.ultikits.plugins.remotebag.service.BagLockService;
-import com.ultikits.plugins.remotebag.service.RemoteBagService;
-import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
-import com.ultikits.ultitools.entities.Colors;
-import com.ultikits.ultitools.utils.XVersionUtils;
+import com.ultikits.plugins.remotebag.UltiRemoteBag;
+import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers;
+import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.FrameworkLive;
+import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Server;
+import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Window;
+import com.ultikits.plugins.remotebag.testsupport.StorageFaults;
+import com.ultikits.ultitools.annotations.Autowired;
+import com.ultikits.ultitools.scheduling.Scheduler;
+import com.ultikits.ultitools.testkit.UltiToolsTest;
+import com.ultikits.ultitools.ui.UiService;
 
-import com.cryptomorin.xseries.XSound;
-import org.bukkit.Location;
+import org.bukkit.Bukkit;
 import org.bukkit.Material;
-import org.bukkit.Sound;
-import org.bukkit.entity.Player;
-import org.bukkit.event.inventory.InventoryCloseEvent;
-import org.bukkit.event.inventory.InventoryOpenEvent;
-import org.bukkit.inventory.Inventory;
+import org.bukkit.event.inventory.ClickType;
+import org.bukkit.event.inventory.InventoryAction;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.meta.ItemMeta;
-import org.junit.jupiter.api.*;
-import org.mockito.MockedConstruction;
-import org.mockito.MockedStatic;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockbukkit.mockbukkit.ServerMock;
+import org.mockbukkit.mockbukkit.entity.PlayerMock;
 
-import java.lang.reflect.Method;
-import java.util.UUID;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
-import static org.assertj.core.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
-import static org.mockito.Mockito.*;
+import static com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.count;
+import static com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.pageWith;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 /**
- * Tests for RemoteBagContentGUI methods that need neither an open inventory nor the GUI library:
- * buildTitle(), the toolbar icon builders, onClose(), and saveCurrentContents() through reflection.
- * <p>
- * Click and drag behaviour is deliberately NOT here. It lives in
- * RemoteBagContentGUIInteractionMatrixTest, which dispatches real events through the GUI library's
- * own listener and asserts both inventories' contents afterwards -- the only way to tell "cancelled"
- * from "allowed", since this class cannot reach the code that turns the return value into
- * event.setCancelled(...). See the note where those cases used to sit.
+ * What the 7.x content window shows in its toolbar and title, and what its buttons answer --
+ * on the framework's own window (the {@link SharedDatabaseServers} harness), reading the screen
+ * the player reads.
+ *
+ * <p>The 6.x file was white-box ({@code buildTitle}, {@code setupToolbar}, {@code loadBagContents},
+ * {@code onClose}, {@code saveCurrentContents} by reflection). On 7.x those seams are the
+ * framework's; what the module owns -- the grid it draws, the buttons' answers, close-time
+ * settlement -- is asserted here through the screen and the store. The rest of the 6.x file maps
+ * as follows (the pi5 report lists it per case): title colour/format internals are retired with
+ * the 6.x text pipeline (the observable part, edit title vs read-only title, is a case below);
+ * {@code onClose}'s save-and-release and read-only-release contracts are pinned by
+ * {@code BagStorageFailureTest} (F2/F3, {@code assertClaimReleased}) and
+ * {@code RemoteBagSharedDatabaseTest#quittingSavesAndDropsTheOwnersEntry}; {@code saveCurrentContents}
+ * is 6.x's save path, replaced by write-on-change and pinned by the same suites; the constructor,
+ * {@code loadBagContents} and {@code setupContent} plumbing cases are exercised by every case here
+ * (their content-loading facts by {@code RemoteBagDeserializationTest} and the read-back asserts);
+ * and the two open-sound cases are pinned by {@code SoundUtilTest} (the window's open sound is one
+ * unconditional call whose config semantics that suite owns).
  */
-@DisplayName("RemoteBagContentGUI Tests")
+@DisplayName("The 7.x content window: title, toolbar, and what its buttons answer")
+@UltiToolsTest(UltiRemoteBag.class)
 class RemoteBagContentGUITest {
 
-    private RemoteBagService bagService;
-    private BagLockService lockService;
-    private RemoteBagConfig config;
-    private UltiToolsPlugin mockPlugin;
-    private Player player;
-    private UUID playerUuid;
-    private RemoteBagService.PageRead pageRead;
-    private UUID ownerUuid;
+    private static final int PAGE = 1;
+    private static final int TOOLBAR = 45;
+
+    private static final AtomicInteger NAME_SEQ = new AtomicInteger();
+
+    @Autowired
+    private UiService ui;
+    @Autowired
+    private Scheduler scheduler;
+
+    @TempDir
+    Path dir;
+
+    private SharedDatabaseServers servers;
+    private Server serverA;
+    private Server serverB;
+    private PlayerMock owner;
+    private PlayerMock admin;
 
     @BeforeEach
-    void setUp() throws Exception {
-        // Live test-time Bukkit server: RemoteBagContentGUI extends obliviate-invs' Gui, whose
-        // constructor touches InventoryType/MenuType, which needs a live registry to resolve.
-        // MockBukkitSupport.bootstrapLiveServer() is this module's shared bootstrap
-        // entry point.
-        MockBukkitSupport.bootstrapLiveServer();
-
-        UltiRemoteBagTestHelper.setUp();
-
-        bagService = mock(RemoteBagService.class);
-        lockService = mock(BagLockService.class);
-        // What a real BagLockService answers when no lock is held on the page -- the ordinary case,
-        // in which a save must go through. The save path asks the LIVE lock rather than the mode the
-        // page was constructed with, so a mock left unstubbed would answer false and every save case
-        // below would refuse for a reason that has nothing to do with what it tests. The refusal
-        // itself is asserted in SaveCurrentContents#refusesWhenTheLockIsNoLongerOurs.
-        lenient().when(lockService.mayWrite(any(), anyInt(), any())).thenReturn(true);
-        config = UltiRemoteBagTestHelper.createDefaultConfig();
-        mockPlugin = mock(UltiToolsPlugin.class);
-        when(mockPlugin.i18n(anyString())).thenAnswer(inv -> inv.getArgument(0));
-        // A page's save is the service's savePage over what the window read, since
-        // UltiKits/UltiRemoteBag#54 (maintainer decision 2026-10-06 00:04). What a real service answers for
-        // a page with no row, read and written: an unstubbed mock would answer null, i.e. "not written",
-        // and every save case would report failure.
-        RemoteBagService real = new RemoteBagService(mockPlugin, config);
-        UltiRemoteBagTestHelper.setField(real, "dataOperator", new com.ultikits.plugins.remotebag.service.InMemoryRemoteBagStore());
-        pageRead = real.readPage(UUID.randomUUID(), 1);
-        lenient().when(bagService.savePage(any(), anyInt(), any(), any())).thenReturn(pageRead);
-
-        playerUuid = UUID.randomUUID();
-        ownerUuid = UUID.randomUUID();
-        player = UltiRemoteBagTestHelper.createMockPlayer("TestPlayer", playerUuid);
+    void setUp(ServerMock server) throws Exception {
+        servers = SharedDatabaseServers.start(new FrameworkLive(server, ui, scheduler), dir);
+        serverA = servers.newServer("A");
+        serverB = servers.newServer("B");
+        serverA.healthyCallsGetAGenerousDeadline();
+        serverB.healthyCallsGetAGenerousDeadline();
+        owner = servers.live().addPlayer("Owner" + NAME_SEQ.incrementAndGet());
+        admin = servers.live().addPlayer("Admin" + NAME_SEQ.incrementAndGet());
+        servers.seedPage(owner.getUniqueId(), PAGE, pageWith(0, new ItemStack(Material.DIAMOND)));
     }
 
     @AfterEach
     void tearDown() throws Exception {
-        UltiRemoteBagTestHelper.tearDown();
-        MockBukkitSupport.safeUnmock();
-    }
-
-    // ==================== buildTitle ====================
-
-    @Nested
-    @DisplayName("buildTitle")
-    class BuildTitle {
-
-        @Test
-        @DisplayName("Should build edit mode title without read-only prefix")
-        void editModeTitle() throws Exception {
-            Method buildTitle = RemoteBagContentGUI.class.getDeclaredMethod(
-                    "buildTitle", UltiToolsPlugin.class, int.class, AccessMode.class);
-            buildTitle.setAccessible(true);
-
-            String title = (String) buildTitle.invoke(null, mockPlugin, 1, AccessMode.EDIT);
-
-            assertThat(title).contains("bag_name");
-            assertThat(title).doesNotContain("read_only");
-        }
-
-        @Test
-        @DisplayName("Should build read-only mode title with prefix")
-        void readOnlyModeTitle() throws Exception {
-            Method buildTitle = RemoteBagContentGUI.class.getDeclaredMethod(
-                    "buildTitle", UltiToolsPlugin.class, int.class, AccessMode.class);
-            buildTitle.setAccessible(true);
-
-            String title = (String) buildTitle.invoke(null, mockPlugin, 1, AccessMode.READ_ONLY);
-
-            assertThat(title).contains("read_only");
-            assertThat(title).contains("bag_name");
-        }
-
-        @Test
-        @DisplayName("Should include page number in title")
-        void includesPageNumber() throws Exception {
-            // i18n returns key as-is, so bag_name is the literal string
-            // but the replace("{0}", "3") replaces the placeholder
-            when(mockPlugin.i18n("bag_name")).thenReturn("Bag #{0}");
-
-            Method buildTitle = RemoteBagContentGUI.class.getDeclaredMethod(
-                    "buildTitle", UltiToolsPlugin.class, int.class, AccessMode.class);
-            buildTitle.setAccessible(true);
-
-            String title = (String) buildTitle.invoke(null, mockPlugin, 3, AccessMode.EDIT);
-
-            assertThat(title).contains("3");
-        }
-
-        @Test
-        @DisplayName("Should use gold color for edit mode")
-        void editModeUsesGoldColor() throws Exception {
-            Method buildTitle = RemoteBagContentGUI.class.getDeclaredMethod(
-                    "buildTitle", UltiToolsPlugin.class, int.class, AccessMode.class);
-            buildTitle.setAccessible(true);
-
-            String title = (String) buildTitle.invoke(null, mockPlugin, 1, AccessMode.EDIT);
-
-            // Gold color code is section symbol + 6
-            assertThat(title).startsWith("\u00a76");
-        }
-
-        @Test
-        @DisplayName("Should use gray color for read-only prefix")
-        void readOnlyUsesGrayColor() throws Exception {
-            Method buildTitle = RemoteBagContentGUI.class.getDeclaredMethod(
-                    "buildTitle", UltiToolsPlugin.class, int.class, AccessMode.class);
-            buildTitle.setAccessible(true);
-
-            String title = (String) buildTitle.invoke(null, mockPlugin, 1, AccessMode.READ_ONLY);
-
-            // Gray color code is section symbol + 7
-            assertThat(title).startsWith("\u00a77");
-        }
-    }
-
-    // ==================== onClick / onDrag ====================
-    //
-    // Deliberately absent here. The cases that used to sit in this position asserted only the
-    // boolean onClick returns, reading it through the comment "true = cancel event" -- the inverse
-    // of the deployed GUI library's real contract, so they were green while a read-only viewer
-    // could genuinely take another player's item (UltiKits/UltiRemoteBag#27). Reading that return
-    // value also never runs the code that turns it into event.setCancelled(...), so no assertion on
-    // it can tell "cancelled" from "allowed".
-    //
-    // Click and drag behaviour is now asserted in RemoteBagContentGUIInteractionMatrixTest, which
-    // dispatches real events through the library's own listener and asserts both inventories'
-    // contents afterwards.
-
-    // ==================== onClose ====================
-
-    @Nested
-    @DisplayName("onClose")
-    class OnClose {
-
-        /**
-         * Closing an edit-mode page writes it, with nothing in the configuration able to stop it.
-         * <p>
-         * The configuration mock deliberately stubs NOTHING about closing. `save_on_close` was
-         * briefly wired to gate this call and the maintainer reversed that on 2026-09-23
-         * (UltiKits/UltiRemoteBag#18): the off branch had no way to hand the window's contents back,
-         * so turning it off destroyed whatever the player had dragged in. With the key deleted, any
-         * future re-introduction of a gate would have to read something, and reading anything off
-         * this unstubbed mock answers false, which this case fails on.
-         */
-        @Test
-        @DisplayName("Should save and release lock in edit mode, with no setting able to prevent it")
-        void savesAndReleasesInEditMode() {
-            RemoteBagContentGUI gui = createGui(AccessMode.EDIT);
-
-            // Mock inventory for saveCurrentContents
-            Inventory mockInventory = mock(Inventory.class);
-            setInventory(gui, mockInventory);
-
-            InventoryCloseEvent event = mock(InventoryCloseEvent.class);
-            gui.onClose(event);
-
-            // Verify save was called
-            verify(bagService).savePage(eq(ownerUuid), eq(1), any(ItemStack[].class), any());
-            // Verify lock release
-            verify(lockService).release(ownerUuid, 1, playerUuid);
-        }
-
-        @Test
-        @DisplayName("Should only release lock in read-only mode (no save)")
-        void onlyReleasesInReadOnlyMode() {
-            RemoteBagContentGUI gui = createGui(AccessMode.READ_ONLY);
-
-            InventoryCloseEvent event = mock(InventoryCloseEvent.class);
-            gui.onClose(event);
-
-            // Should NOT save
-            verify(bagService, never()).savePage(any(), anyInt(), any(), any());
-            // Should still release lock
-            verify(lockService).release(ownerUuid, 1, playerUuid);
-        }
-
-        @Test
-        @DisplayName("Should release lock for correct player and page")
-        void releasesCorrectLock() {
-            UUID specificOwner = UUID.randomUUID();
-            RemoteBagContentGUI gui = new RemoteBagContentGUI(
-                    player, mockPlugin, specificOwner, 5,
-                    bagService, lockService, config, AccessMode.READ_ONLY);
-
-            InventoryCloseEvent event = mock(InventoryCloseEvent.class);
-            gui.onClose(event);
-
-            verify(lockService).release(specificOwner, 5, playerUuid);
-        }
-    }
-
-    // ==================== saveCurrentContents ====================
-
-    @Nested
-    @DisplayName("saveCurrentContents")
-    class SaveCurrentContents {
-
-        @Test
-        @DisplayName("Should extract items from inventory and save")
-        void extractsAndSaves() throws Exception {
-            RemoteBagContentGUI gui = createGui(AccessMode.EDIT);
-
-            Inventory mockInventory = mock(Inventory.class);
-            ItemStack mockItem = mock(ItemStack.class);
-            when(mockInventory.getItem(0)).thenReturn(mockItem);
-            when(mockInventory.getItem(1)).thenReturn(null);
-            setInventory(gui, mockInventory);
-
-            // Call saveCurrentContents via reflection
-            Method saveMethod = RemoteBagContentGUI.class.getDeclaredMethod("saveCurrentContents");
-            saveMethod.setAccessible(true);
-            saveMethod.invoke(gui);
-
-            verify(bagService).savePage(eq(ownerUuid), eq(1), any(ItemStack[].class), any());
-        }
-
-        @Test
-        @DisplayName("Should save 45 item slots (CONTENT_SIZE)")
-        void savesCorrectSlotCount() throws Exception {
-            RemoteBagContentGUI gui = createGui(AccessMode.EDIT);
-
-            Inventory mockInventory = mock(Inventory.class);
-            setInventory(gui, mockInventory);
-
-            Method saveMethod = RemoteBagContentGUI.class.getDeclaredMethod("saveCurrentContents");
-            saveMethod.setAccessible(true);
-            saveMethod.invoke(gui);
-
-            // Verify getItem was called for slots 0-44
-            for (int i = 0; i < 45; i++) {
-                verify(mockInventory).getItem(i);
-            }
-        }
-
-        @Test
-        @DisplayName("Refuses to write, with a message, when the live lock is no longer this page's")
-        void refusesWhenTheLockIsNoLongerOurs() throws Exception {
-            // Defence in depth for the lost update found reviewing pull request #34: this page was
-            // constructed in EDIT mode, but the live lock now says READ_ONLY, i.e. somebody else holds
-            // the page. Writing would overwrite their committed edits with a snapshot taken before
-            // they existed. The primary protection is that a lock can no longer expire while its page
-            // is open, so this state should be unreachable; this asserts the guard behind it.
-            RemoteBagContentGUI gui = createGui(AccessMode.EDIT);
-            when(lockService.mayWrite(ownerUuid, 1, playerUuid)).thenReturn(false);
-
-            Inventory mockInventory = mock(Inventory.class);
-            setInventory(gui, mockInventory);
-
-            Method saveMethod = RemoteBagContentGUI.class.getDeclaredMethod("saveCurrentContents");
-            saveMethod.setAccessible(true);
-            Object written = saveMethod.invoke(gui);
-
-            assertThat(written).as("the write must be reported as not performed").isEqualTo(false);
-            verify(bagService, never()).savePage(any(), anyInt(), any(), any());
-            verify(player).sendMessage(contains("msg_save_refused_lock_taken"));
-        }
-
-        @Test
-        @DisplayName("Reports failure, with a message, when the persistence write did not land")
-        void reportsFailureWhenThePersistenceWriteFails() throws Exception {
-            // savePage returns null when the page was not written (a conditional write that missed, a row
-            // that vanished, a field-access failure). Discarding that result and reporting success is the
-            // same defect as reporting a save that did not happen -- raised as a P2 on pull request #34's
-            // second external review round.
-            RemoteBagContentGUI gui = createGui(AccessMode.EDIT);
-            when(lockService.mayWrite(ownerUuid, 1, playerUuid)).thenReturn(true);
-            when(bagService.savePage(eq(ownerUuid), eq(1), any(), any())).thenReturn(null);
-
-            Inventory mockInventory = mock(Inventory.class);
-            setInventory(gui, mockInventory);
-
-            Method saveMethod = RemoteBagContentGUI.class.getDeclaredMethod("saveCurrentContents");
-            saveMethod.setAccessible(true);
-            Object written = saveMethod.invoke(gui);
-
-            assertThat(written).as("a failed write must not be reported as performed").isEqualTo(false);
-            verify(player).sendMessage(contains("msg_save_failed"));
-            verify(player, never()).sendMessage(contains("msg_bag_saved"));
-        }
-
-        @Test
-        @DisplayName("Still writes when no lock is held at all, which is the ordinary case")
-        void stillWritesWhenNobodyHoldsTheLock() throws Exception {
-            // mayWrite answers true when the map holds no lock for the page -- the lock expired and
-            // nobody took it. A guard that refused there would silently stop persisting every normal
-            // session, so this is the control that the guard above is not that.
-            RemoteBagContentGUI gui = createGui(AccessMode.EDIT);
-            when(lockService.mayWrite(ownerUuid, 1, playerUuid)).thenReturn(true);
-
-            Inventory mockInventory = mock(Inventory.class);
-            setInventory(gui, mockInventory);
-
-            Method saveMethod = RemoteBagContentGUI.class.getDeclaredMethod("saveCurrentContents");
-            saveMethod.setAccessible(true);
-            Object written = saveMethod.invoke(gui);
-
-            assertThat(written).isEqualTo(true);
-            verify(bagService).savePage(eq(ownerUuid), eq(1), any(ItemStack[].class), any());
-        }
-    }
-
-    // ==================== Constructor ====================
-
-    @Nested
-    @DisplayName("Constructor")
-    class Constructor {
-
-        @Test
-        @DisplayName("Should create GUI with edit mode")
-        void createsWithEditMode() {
-            assertThatCode(() -> createGui(AccessMode.EDIT)).doesNotThrowAnyException();
-        }
-
-        @Test
-        @DisplayName("Should create GUI with read-only mode")
-        void createsWithReadOnlyMode() {
-            assertThatCode(() -> createGui(AccessMode.READ_ONLY)).doesNotThrowAnyException();
-        }
-
-        @Test
-        @DisplayName("Should accept different page numbers")
-        void acceptsDifferentPages() {
-            for (int page = 1; page <= 10; page++) {
-                final int p = page;
-                assertThatCode(() -> new RemoteBagContentGUI(
-                        player, mockPlugin, ownerUuid, p,
-                        bagService, lockService, config, AccessMode.EDIT
-                )).doesNotThrowAnyException();
-            }
-        }
-    }
-
-    // ==================== loadBagContents ====================
-
-    @Nested
-    @DisplayName("loadBagContents")
-    class LoadBagContents {
-
-        @Test
-        @DisplayName("Should load contents from service into inventory")
-        void loadsContentsIntoInventory() throws Exception {
-            RemoteBagContentGUI gui = createGui(AccessMode.EDIT);
-
-            Inventory mockInventory = mock(Inventory.class);
-            setInventory(gui, mockInventory);
-
-            ItemStack mockItem = mock(ItemStack.class);
-            when(mockItem.clone()).thenReturn(mockItem);
-            ItemStack[] contents = new ItemStack[45];
-            contents[0] = mockItem;
-            contents[10] = mockItem;
-
-            when(bagService.readPage(ownerUuid, 1)).thenReturn(com.ultikits.plugins.remotebag.service.PageReads.of(contents));
-
-            Method loadMethod = RemoteBagContentGUI.class.getDeclaredMethod("loadBagContents");
-            loadMethod.setAccessible(true);
-            loadMethod.invoke(gui);
-
-            verify(bagService).readPage(ownerUuid, 1);
-            verify(mockInventory).setItem(0, mockItem);
-            verify(mockInventory).setItem(10, mockItem);
-        }
-
-        @Test
-        @DisplayName("Should handle null contents from service")
-        void handlesNullContents() throws Exception {
-            RemoteBagContentGUI gui = createGui(AccessMode.EDIT);
-
-            Inventory mockInventory = mock(Inventory.class);
-            setInventory(gui, mockInventory);
-
-            when(bagService.readPage(ownerUuid, 1)).thenReturn(com.ultikits.plugins.remotebag.service.PageReads.of(null));
-
-            Method loadMethod = RemoteBagContentGUI.class.getDeclaredMethod("loadBagContents");
-            loadMethod.setAccessible(true);
-            loadMethod.invoke(gui);
-
-            verify(bagService).readPage(ownerUuid, 1);
-            // No setItem calls when contents is null
-            verify(mockInventory, never()).setItem(anyInt(), any(ItemStack.class));
-        }
-
-        @Test
-        @DisplayName("Should skip null items in contents array")
-        void skipsNullItems() throws Exception {
-            RemoteBagContentGUI gui = createGui(AccessMode.EDIT);
-
-            Inventory mockInventory = mock(Inventory.class);
-            setInventory(gui, mockInventory);
-
-            ItemStack mockItem = mock(ItemStack.class);
-            when(mockItem.clone()).thenReturn(mockItem);
-            ItemStack[] contents = new ItemStack[45];
-            contents[5] = mockItem; // Only slot 5 has an item
-
-            when(bagService.readPage(ownerUuid, 1)).thenReturn(com.ultikits.plugins.remotebag.service.PageReads.of(contents));
-
-            Method loadMethod = RemoteBagContentGUI.class.getDeclaredMethod("loadBagContents");
-            loadMethod.setAccessible(true);
-            loadMethod.invoke(gui);
-
-            // Only slot 5 should have been set
-            verify(mockInventory).setItem(5, mockItem);
-            verify(mockInventory, times(1)).setItem(anyInt(), any(ItemStack.class));
-        }
-
-        @Test
-        @DisplayName("Should handle contents array smaller than CONTENT_SIZE")
-        void handlesSmallContentsArray() throws Exception {
-            RemoteBagContentGUI gui = createGui(AccessMode.EDIT);
-
-            Inventory mockInventory = mock(Inventory.class);
-            setInventory(gui, mockInventory);
-
-            ItemStack mockItem = mock(ItemStack.class);
-            when(mockItem.clone()).thenReturn(mockItem);
-            ItemStack[] contents = new ItemStack[10]; // Smaller than 45
-            contents[0] = mockItem;
-
-            when(bagService.readPage(ownerUuid, 1)).thenReturn(com.ultikits.plugins.remotebag.service.PageReads.of(contents));
-
-            Method loadMethod = RemoteBagContentGUI.class.getDeclaredMethod("loadBagContents");
-            loadMethod.setAccessible(true);
-            loadMethod.invoke(gui);
-
-            verify(mockInventory).setItem(0, mockItem);
-        }
-    }
-
-    // ==================== setupToolbar ====================
-
-    @Nested
-    @DisplayName("setupToolbar")
-    class SetupToolbar {
-
-        @Test
-        @DisplayName("Should set up toolbar for edit mode")
-        void setupToolbarEditMode() throws Exception {
-            ItemStack mockGlass = mock(ItemStack.class);
-            ItemMeta mockMeta = mock(ItemMeta.class);
-            when(mockGlass.getItemMeta()).thenReturn(mockMeta);
-
-            try (MockedStatic<XVersionUtils> xvMock = mockStatic(XVersionUtils.class)) {
-                xvMock.when(() -> XVersionUtils.getColoredPlaneGlass(any(Colors.class)))
-                        .thenReturn(mockGlass);
-
-                RemoteBagContentGUI gui = createGui(AccessMode.EDIT);
-
-                // Set up mock inventory for addToBottomRow (getSize() -> slot calculation)
-                Inventory mockInventory = mock(Inventory.class);
-                when(mockInventory.getSize()).thenReturn(54); // 6 rows * 9
-                setInventory(gui, mockInventory);
-
-                Method setupMethod = RemoteBagContentGUI.class.getDeclaredMethod("setupToolbar");
-                setupMethod.setAccessible(true);
-                setupMethod.invoke(gui);
-
-                // Verify i18n calls for edit mode buttons
-                verify(mockPlugin).i18n("btn_back");
-                verify(mockPlugin).i18n("btn_save");
-                verify(mockPlugin).i18n("btn_close");
-                verify(mockPlugin).i18n("mode_edit");
-            }
-        }
-
-        @Test
-        @DisplayName("Should set up toolbar for read-only mode")
-        void setupToolbarReadOnlyMode() throws Exception {
-            ItemStack mockGlass = mock(ItemStack.class);
-            ItemMeta mockMeta = mock(ItemMeta.class);
-            when(mockGlass.getItemMeta()).thenReturn(mockMeta);
-
-            try (MockedStatic<XVersionUtils> xvMock = mockStatic(XVersionUtils.class)) {
-                xvMock.when(() -> XVersionUtils.getColoredPlaneGlass(any(Colors.class)))
-                        .thenReturn(mockGlass);
-
-                try (MockedConstruction<ItemStack> isMock = mockConstruction(ItemStack.class,
-                        (mock, context) -> when(mock.getItemMeta()).thenReturn(mockMeta))) {
-
-                    RemoteBagContentGUI gui = createGui(AccessMode.READ_ONLY);
-
-                    // Set up mock inventory for addToBottomRow
-                    Inventory mockInventory = mock(Inventory.class);
-                    when(mockInventory.getSize()).thenReturn(54);
-                    setInventory(gui, mockInventory);
-
-                    Method setupMethod = RemoteBagContentGUI.class.getDeclaredMethod("setupToolbar");
-                    setupMethod.setAccessible(true);
-                    setupMethod.invoke(gui);
-
-                    // Verify i18n calls for read-only mode buttons
-                    verify(mockPlugin).i18n("btn_back");
-                    verify(mockPlugin).i18n("btn_refresh");
-                    verify(mockPlugin).i18n("btn_save_disabled");
-                    verify(mockPlugin).i18n("btn_close");
-                    verify(mockPlugin).i18n("mode_readonly");
-                }
-            }
-        }
-    }
-
-    // ==================== setupContent ====================
-
-    @Nested
-    @DisplayName("setupContent")
-    class SetupContent {
-
-        @Test
-        @DisplayName("Should call loadBagContents and setupToolbar")
-        void callsLoadAndSetup() throws Exception {
-            ItemStack mockGlass = mock(ItemStack.class);
-            ItemMeta mockMeta = mock(ItemMeta.class);
-            when(mockGlass.getItemMeta()).thenReturn(mockMeta);
-
-            try (MockedStatic<XVersionUtils> xvMock = mockStatic(XVersionUtils.class)) {
-                xvMock.when(() -> XVersionUtils.getColoredPlaneGlass(any(Colors.class)))
-                        .thenReturn(mockGlass);
-
-                RemoteBagContentGUI gui = createGui(AccessMode.EDIT);
-                Inventory mockInventory = mock(Inventory.class);
-                when(mockInventory.getSize()).thenReturn(54);
-                setInventory(gui, mockInventory);
-
-                when(bagService.readPage(ownerUuid, 1)).thenReturn(com.ultikits.plugins.remotebag.service.PageReads.of(null));
-
-                InventoryOpenEvent event = mock(InventoryOpenEvent.class);
-
-                Method setupContent = RemoteBagContentGUI.class.getDeclaredMethod(
-                        "setupContent", InventoryOpenEvent.class);
-                setupContent.setAccessible(true);
-                setupContent.invoke(gui, event);
-
-                // Verify loadBagContents was called
-                verify(bagService).readPage(ownerUuid, 1);
-                // Verify setupToolbar was called (btn_back is from toolbar)
-                verify(mockPlugin).i18n("btn_back");
-            }
-        }
-    }
-
-    // ==================== afterSetup ====================
-
-    @Nested
-    @DisplayName("afterSetup")
-    class AfterSetup {
-
-        /**
-         * UltiKits/UltiRemoteBag#29: the shared test machine has no audio device, so the checklist's
-         * "the configured open sound plays" cannot be observed there. This proves it instead: opening
-         * the page (through {@code afterSetup}, the hook the framework's {@code onOpen} runs last)
-         * plays exactly the configured, non-default sound at the configured
-         * volume and pitch. It replaces a test that invoked {@code afterSetup} and asserted nothing.
-         */
-        @Test
-        @DisplayName("Opening the page plays the configured open sound (UltiKits/UltiRemoteBag#29)")
-        void opensWithConfiguredSound() {
-            configureNonDefaultOpenSound(true);
-            RemoteBagContentGUI gui = createGui(AccessMode.EDIT);
-
-            openThroughAfterSetup(gui);
-
-            verify(player).playSound(any(Location.class), eq(XSound.BLOCK_BARREL_OPEN.get()), eq(0.5f), eq(1.5f));
-        }
-
-        @Test
-        @DisplayName("With sound.enabled: false, opening the page plays no sound (UltiKits/UltiRemoteBag#29)")
-        void opensSilentlyWhenSoundDisabled() {
-            configureNonDefaultOpenSound(false);
-            RemoteBagContentGUI gui = createGui(AccessMode.EDIT);
-
-            openThroughAfterSetup(gui);
-
-            verify(player, never()).playSound(any(Location.class), any(Sound.class), anyFloat(), anyFloat());
-        }
-
-        /**
-         * Runs the page's {@code afterSetup}, the hook the framework's final
-         * {@code BaseInventoryPage#onOpen} calls after {@code setupBottomToolbar} and
-         * {@code setupContent} (measured on the shaded framework jar: {@code onOpen} invokes the
-         * three at offsets 8, 13 and 18). Those two need the inventory a real {@code open()} creates,
-         * which this test's mocked player cannot provide, so the open is driven from the hook that
-         * plays the sound.
-         */
-        private void openThroughAfterSetup(RemoteBagContentGUI gui) {
-            try {
-                java.lang.reflect.Method afterSetup = RemoteBagContentGUI.class.getDeclaredMethod(
-                        "afterSetup", InventoryOpenEvent.class);
-                afterSetup.setAccessible(true); // NOPMD - the framework calls this protected hook
-                afterSetup.invoke(gui, mock(InventoryOpenEvent.class));
-            } catch (ReflectiveOperationException e) {
-                throw new AssertionError(e);
-            }
-        }
-
-        private void configureNonDefaultOpenSound(boolean enabled) {
-            when(config.isSoundEnabled()).thenReturn(enabled);
-            lenient().when(config.getOpenSound()).thenReturn("BLOCK_BARREL_OPEN");
-            lenient().when(config.getSoundVolume()).thenReturn(0.5);
-            lenient().when(config.getSoundPitch()).thenReturn(1.5);
-        }
-    }
-
-    // ==================== createModeIndicator ====================
-
-    @Nested
-    @DisplayName("createModeIndicator")
-    class CreateModeIndicator {
-
-        @Test
-        @DisplayName("Should create edit mode indicator with green color")
-        void editModeIndicator() throws Exception {
-            ItemStack mockGlass = mock(ItemStack.class);
-            ItemMeta mockMeta = mock(ItemMeta.class);
-            when(mockGlass.getItemMeta()).thenReturn(mockMeta);
-
-            try (MockedStatic<XVersionUtils> xvMock = mockStatic(XVersionUtils.class)) {
-                xvMock.when(() -> XVersionUtils.getColoredPlaneGlass(any(Colors.class)))
-                        .thenReturn(mockGlass);
-
-                RemoteBagContentGUI gui = createGui(AccessMode.EDIT);
-
-                Method method = RemoteBagContentGUI.class.getDeclaredMethod("createModeIndicator");
-                method.setAccessible(true);
-                Object icon = method.invoke(gui);
-
-                assertThat(icon).isNotNull();
-                verify(mockPlugin).i18n("mode_edit");
-                verify(mockPlugin).i18n("lore_edit_mode");
-            }
-        }
-
-        @Test
-        @DisplayName("Should create read-only mode indicator with yellow color")
-        void readOnlyModeIndicator() throws Exception {
-            ItemStack mockGlass = mock(ItemStack.class);
-            ItemMeta mockMeta = mock(ItemMeta.class);
-            when(mockGlass.getItemMeta()).thenReturn(mockMeta);
-
-            try (MockedStatic<XVersionUtils> xvMock = mockStatic(XVersionUtils.class)) {
-                xvMock.when(() -> XVersionUtils.getColoredPlaneGlass(any(Colors.class)))
-                        .thenReturn(mockGlass);
-
-                RemoteBagContentGUI gui = createGui(AccessMode.READ_ONLY);
-
-                Method method = RemoteBagContentGUI.class.getDeclaredMethod("createModeIndicator");
-                method.setAccessible(true);
-                Object icon = method.invoke(gui);
-
-                assertThat(icon).isNotNull();
-                verify(mockPlugin).i18n("mode_readonly");
-                verify(mockPlugin).i18n("lore_readonly_mode1");
-                verify(mockPlugin).i18n("lore_readonly_mode2");
-            }
-        }
-    }
-
-    // ==================== createBackButton ====================
-
-    @Nested
-    @DisplayName("createBackButton")
-    class CreateBackButton {
-
-        @Test
-        @DisplayName("Should create back button with lore")
-        void createsBackButton() throws Exception {
-            ItemStack mockGlass = mock(ItemStack.class);
-            ItemMeta mockMeta = mock(ItemMeta.class);
-            when(mockGlass.getItemMeta()).thenReturn(mockMeta);
-
-            try (MockedStatic<XVersionUtils> xvMock = mockStatic(XVersionUtils.class)) {
-                xvMock.when(() -> XVersionUtils.getColoredPlaneGlass(any(Colors.class)))
-                        .thenReturn(mockGlass);
-
-                RemoteBagContentGUI gui = createGui(AccessMode.EDIT);
-
-                Method method = RemoteBagContentGUI.class.getDeclaredMethod("createBackButton");
-                method.setAccessible(true);
-                Object icon = method.invoke(gui);
-
-                assertThat(icon).isNotNull();
-                verify(mockPlugin).i18n("btn_back");
-                verify(mockPlugin).i18n("lore_back_to_main");
-                verify(mockMeta).setLore(anyList());
-            }
-        }
-    }
-
-    // ==================== createSaveButton ====================
-
-    @Nested
-    @DisplayName("createSaveButton")
-    class CreateSaveButton {
-
-        @Test
-        @DisplayName("Should create save button with lore")
-        void createsSaveButton() throws Exception {
-            ItemStack mockGlass = mock(ItemStack.class);
-            ItemMeta mockMeta = mock(ItemMeta.class);
-            when(mockGlass.getItemMeta()).thenReturn(mockMeta);
-
-            try (MockedStatic<XVersionUtils> xvMock = mockStatic(XVersionUtils.class)) {
-                xvMock.when(() -> XVersionUtils.getColoredPlaneGlass(any(Colors.class)))
-                        .thenReturn(mockGlass);
-
-                RemoteBagContentGUI gui = createGui(AccessMode.EDIT);
-
-                Method method = RemoteBagContentGUI.class.getDeclaredMethod("createSaveButton");
-                method.setAccessible(true);
-                Object icon = method.invoke(gui);
-
-                assertThat(icon).isNotNull();
-                verify(mockPlugin).i18n("btn_save");
-                verify(mockPlugin).i18n("lore_save_hint");
-                verify(mockMeta).setLore(anyList());
-            }
-        }
-    }
-
-    // ==================== createDisabledSaveButton ====================
-
-    @Nested
-    @DisplayName("createDisabledSaveButton")
-    class CreateDisabledSaveButton {
-
-        @Test
-        @DisplayName("Should create disabled save button for read-only mode")
-        void createsDisabledSaveButton() throws Exception {
-            ItemStack mockGlass = mock(ItemStack.class);
-            ItemMeta mockMeta = mock(ItemMeta.class);
-            when(mockGlass.getItemMeta()).thenReturn(mockMeta);
-
-            try (MockedStatic<XVersionUtils> xvMock = mockStatic(XVersionUtils.class)) {
-                xvMock.when(() -> XVersionUtils.getColoredPlaneGlass(any(Colors.class)))
-                        .thenReturn(mockGlass);
-
-                RemoteBagContentGUI gui = createGui(AccessMode.READ_ONLY);
-
-                Method method = RemoteBagContentGUI.class.getDeclaredMethod("createDisabledSaveButton");
-                method.setAccessible(true);
-                Object icon = method.invoke(gui);
-
-                assertThat(icon).isNotNull();
-                verify(mockPlugin).i18n("btn_save_disabled");
-                verify(mockPlugin).i18n("lore_readonly_hint1");
-                verify(mockPlugin).i18n("lore_readonly_hint2");
-                verify(mockPlugin).i18n("lore_readonly_hint3");
-                verify(mockPlugin).i18n("lore_readonly_hint4");
-            }
-        }
-    }
-
-    // ==================== createCloseButton ====================
-
-    @Nested
-    @DisplayName("createCloseButton")
-    class CreateCloseButton {
-
-        @Test
-        @DisplayName("Should create close button with edit mode lore")
-        void createsCloseButtonEditMode() throws Exception {
-            ItemStack mockGlass = mock(ItemStack.class);
-            ItemMeta mockMeta = mock(ItemMeta.class);
-            when(mockGlass.getItemMeta()).thenReturn(mockMeta);
-
-            try (MockedStatic<XVersionUtils> xvMock = mockStatic(XVersionUtils.class)) {
-                xvMock.when(() -> XVersionUtils.getColoredPlaneGlass(any(Colors.class)))
-                        .thenReturn(mockGlass);
-
-                RemoteBagContentGUI gui = createGui(AccessMode.EDIT);
-
-                Method method = RemoteBagContentGUI.class.getDeclaredMethod("createCloseButton");
-                method.setAccessible(true);
-                Object icon = method.invoke(gui);
-
-                assertThat(icon).isNotNull();
-                verify(mockPlugin).i18n("btn_close");
-                verify(mockPlugin).i18n("lore_close_save");
-            }
-        }
-
-        @Test
-        @DisplayName("Should create close button with read-only mode lore")
-        void createsCloseButtonReadOnlyMode() throws Exception {
-            ItemStack mockGlass = mock(ItemStack.class);
-            ItemMeta mockMeta = mock(ItemMeta.class);
-            when(mockGlass.getItemMeta()).thenReturn(mockMeta);
-
-            try (MockedStatic<XVersionUtils> xvMock = mockStatic(XVersionUtils.class)) {
-                xvMock.when(() -> XVersionUtils.getColoredPlaneGlass(any(Colors.class)))
-                        .thenReturn(mockGlass);
-
-                RemoteBagContentGUI gui = createGui(AccessMode.READ_ONLY);
-
-                Method method = RemoteBagContentGUI.class.getDeclaredMethod("createCloseButton");
-                method.setAccessible(true);
-                Object icon = method.invoke(gui);
-
-                assertThat(icon).isNotNull();
-                verify(mockPlugin).i18n("btn_close");
-                verify(mockPlugin).i18n("lore_close_discard");
-            }
-        }
-    }
-
-    // ==================== createRefreshButton ====================
-
-    @Nested
-    @DisplayName("createRefreshButton")
-    class CreateRefreshButton {
-
-        @Test
-        @DisplayName("Should create refresh button with lore hints")
-        void createsRefreshButton() throws Exception {
-            ItemStack mockItem = mock(ItemStack.class);
-            ItemMeta mockMeta = mock(ItemMeta.class);
-            when(mockItem.getItemMeta()).thenReturn(mockMeta);
-
-            try (MockedConstruction<ItemStack> isMock = mockConstruction(ItemStack.class,
-                    (mock, context) -> when(mock.getItemMeta()).thenReturn(mockMeta))) {
-
-                RemoteBagContentGUI gui = createGui(AccessMode.READ_ONLY);
-
-                Method method = RemoteBagContentGUI.class.getDeclaredMethod("createRefreshButton");
-                method.setAccessible(true);
-                Object icon = method.invoke(gui);
-
-                assertThat(icon).isNotNull();
-                verify(mockPlugin).i18n("btn_refresh");
-                verify(mockPlugin).i18n("lore_refresh_hint1");
-                verify(mockPlugin).i18n("lore_refresh_hint2");
-                verify(mockPlugin).i18n("lore_refresh_hint3");
-            }
-        }
-    }
-
-    // ==================== Helper Methods ====================
-
-    private RemoteBagContentGUI createGui(AccessMode mode) {
-        RemoteBagContentGUI gui = new RemoteBagContentGUI(
-                player, mockPlugin, ownerUuid, 1,
-                bagService, lockService, config, mode);
-        // As if the window had opened and read its page: a save is conditioned on that read.
+        servers.kickAllPlayers();
         try {
-            UltiRemoteBagTestHelper.setField(gui, "pageRead", pageRead);
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
+            assertThat(serverA.stopClaimService()).as("server A pools ended").isTrue();
+            assertThat(serverB.stopClaimService()).as("server B pools ended").isTrue();
+        } finally {
+            servers.stop();
         }
-        return gui;
     }
 
-    private void setInventory(RemoteBagContentGUI gui, Inventory inventory) {
+    @Test
+    @DisplayName("The window titles differ between edit and read-only, and both name the page")
+    void titlesDifferByMode() {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        String editTitle = title(editing);
+        editing.close();
+        Window bEditing = serverB.openAsOwner(owner, PAGE);
+        Window view = serverA.openAsOwner(owner, PAGE);
+        String readOnlyTitle = title(view);
+        view.close();
+        bEditing.close();
+
+        assertThat(editTitle).as("the edit window carries the edit title").contains("bag_name");
+        assertThat(readOnlyTitle).as("the read-only window says so on the title bar").contains("bag_readonly");
+        assertThat(readOnlyTitle).isNotEqualTo(editTitle);
+    }
+
+    @Test
+    @DisplayName("The edit toolbar: back, save, an edit mode light, close -- and no refresh, no dead arrows")
+    void editToolbarLayout() {
+        Window editing = serverA.openAsOwner(owner, PAGE);
         try {
-            // The inventory field is in the parent class (Gui)
-            java.lang.reflect.Field inventoryField = findField(gui.getClass(), "inventory");
-            if (inventoryField == null) {
-                // Create a real inventory for testing
-                return;
-            }
-            inventoryField.setAccessible(true);
-            inventoryField.set(gui, inventory);
-        } catch (Exception e) {
-            // If we can't set the inventory, tests will verify what they can
+            assertThat(shown(editing, TOOLBAR).getType())
+                    .as("back").isEqualTo(Material.YELLOW_STAINED_GLASS_PANE);
+            assertThat(shown(editing, TOOLBAR + 1).getType())
+                    .as("no previous screen exists on a one-screen page").isEqualTo(Material.GRAY_STAINED_GLASS_PANE);
+            assertThat(shown(editing, TOOLBAR + 3).getType())
+                    .as("refresh belongs to read-only windows").isEqualTo(Material.GRAY_STAINED_GLASS_PANE);
+            assertThat(shown(editing, SharedDatabaseServers.TOOLBAR_SAVE_SLOT).getType())
+                    .as("save (edit mode)").isEqualTo(Material.EMERALD);
+            assertThat(shown(editing, TOOLBAR + 5).getType())
+                    .as("mode light: editing").isEqualTo(Material.LIME_STAINED_GLASS_PANE);
+            assertThat(shown(editing, TOOLBAR + 7).getType())
+                    .as("no next screen exists on a one-screen page").isEqualTo(Material.GRAY_STAINED_GLASS_PANE);
+            assertThat(shown(editing, TOOLBAR + 8).getType())
+                    .as("close").isEqualTo(Material.RED_STAINED_GLASS_PANE);
+        } finally {
+            editing.close();
         }
     }
 
-    private java.lang.reflect.Field findField(Class<?> clazz, String name) {
-        Class<?> current = clazz;
-        while (current != null) {
-            try {
-                return current.getDeclaredField(name);
-            } catch (NoSuchFieldException e) {
-                current = current.getSuperclass();
-            }
+    @Test
+    @DisplayName("The read-only toolbar: a disabled save where the save was, a refresh, a read-only mode light")
+    void readOnlyToolbarLayout() {
+        Window bEditing = serverB.openAsOwner(owner, PAGE);
+        Window view = serverA.openAsOwner(owner, PAGE);
+        try {
+            assertThat(view.isReadOnly()).as("precondition: read-only").isTrue();
+            assertThat(shown(view, SharedDatabaseServers.TOOLBAR_SAVE_SLOT).getType())
+                    .as("the disabled save is a different icon, in place").isEqualTo(Material.RED_STAINED_GLASS_PANE);
+            assertThat(shown(view, TOOLBAR + 3).getType())
+                    .as("refresh").isEqualTo(Material.SUNFLOWER);
+            assertThat(shown(view, TOOLBAR + 5).getType())
+                    .as("mode light: read-only").isEqualTo(Material.RED_STAINED_GLASS_PANE);
+        } finally {
+            view.close();
+            bEditing.close();
         }
-        return null;
+    }
+
+    @Test
+    @DisplayName("Save on a page with no unsent change says there is nothing to save")
+    void saveOnACleanPageSaysNothingToSave() {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        try {
+            editing.save();
+            assertThat(messages(owner)).as("the button answers about the page the player is looking at")
+                    .contains("msg_nothing_to_save");
+        } finally {
+            editing.close();
+        }
+    }
+
+    @Test
+    @DisplayName("Clicking the disabled save in a read-only window says why, and writes nothing")
+    void disabledSaveExplainsItself() throws Exception {
+        Window bEditing = serverB.openAsOwner(owner, PAGE);
+        Window view = serverA.openAsOwner(owner, PAGE);
+        String storedBefore = servers.storedRow(owner.getUniqueId(), PAGE).getContents();
+        try {
+            view.click(SharedDatabaseServers.TOOLBAR_SAVE_SLOT);
+            assertThat(messages(owner)).contains("msg_cannot_save_readonly");
+            assertThat(servers.storedRow(owner.getUniqueId(), PAGE).getContents())
+                    .as("a read-only window writes nothing, even from its buttons").isEqualTo(storedBefore);
+        } finally {
+            view.close();
+            bEditing.close();
+        }
+    }
+
+    @Test
+    @DisplayName("The close button settles the page and gives up its claim")
+    void closeButtonSettlesAndReleases() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        org.bukkit.event.inventory.InventoryClickEvent pe = editing.pickUp(0);
+        System.err.println("DBG cursor=" + owner.getItemOnCursor() + " cancelled=" + pe.isCancelled()
+                + " shown0=" + editing.shown(0) + " stored0=" + servers.storedPage(owner.getUniqueId(), PAGE)[0]);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        assertThat(serverA.awaitUntil("the take-out is written",
+                () -> count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND) == 0)).isTrue();
+
+        editing.click(SharedDatabaseServers.TOOLBAR_SAVE_SLOT + 4); // column 8: close
+
+        assertThat(editing.isClosed()).as("the window is closed").isTrue();
+        assertThat(serverA.awaitUntil("the claim is released",
+                () -> {
+                    com.ultikits.plugins.remotebag.entity.RemoteBagEditClaim row = servers.claimRow(owner.getUniqueId(), PAGE);
+                    return row == null || row.getHolderToken() == null || row.getHolderToken().isEmpty();
+                })).isTrue();
+    }
+
+    @Test
+    @DisplayName("A read-only close writes nothing and leaves the editing server's page alone")
+    void readOnlyCloseWritesNothing() throws Exception {
+        Window bEditing = serverB.openAsOwner(owner, PAGE);
+        // B takes the diamond out; A is watching its read-only copy of the older page.
+        bEditing.pickUp(0);
+        SharedDatabaseServers.returnCursorToInventory(owner);
+        assertThat(serverB.awaitUntil("B's take-out is written",
+                () -> count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND) == 0)).isTrue();
+        admin.addAttachment(org.mockbukkit.mockbukkit.MockBukkit.createMockPlugin("PermsCR" + NAME_SEQ.get()), "ultibag.admin", true);
+        Window aView = serverA.openAsAdmin(admin, owner.getUniqueId(), PAGE);
+        assertThat(aView.isReadOnly()).as("precondition: A is read-only (B edits)").isTrue();
+        String storedBefore = servers.storedRow(owner.getUniqueId(), PAGE).getContents();
+
+        aView.click(SharedDatabaseServers.TOOLBAR_SAVE_SLOT + 4); // close
+
+        assertThat(aView.isClosed()).as("the read-only window closed").isTrue();
+        assertThat(servers.storedRow(owner.getUniqueId(), PAGE).getContents())
+                .as("the view wrote nothing back").isEqualTo(storedBefore);
+        aView.close();
+        bEditing.close();
+    }
+
+    @Test
+    @DisplayName("The back button gives up the page and shows the bag list")
+    void backButtonShowsTheBagList() {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+
+        editing.click(TOOLBAR); // back
+
+        assertThat(editing.isClosed()).as("the content window is closed").isTrue();
+        assertThat(editing.view().getTopInventory().getSize())
+                .as("the six-row bag list is on screen now").isEqualTo(54);
+        assertThat(shown(editing, 0).getType()).as("the list's first page chest").isEqualTo(Material.CHEST);
+        owner.closeInventory();
+        servers.live().getScheduler().performTicks(2L);
+    }
+
+    @Test
+    @DisplayName("A normal UI write emits no WARN or kept-landed log, keeps editing window matching storage, and refreshes another read-only view")
+    void normalEditWriteDoesNotWarnOrLogKeptAndRefreshesReadOnlyWindow() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        Window readOnlyView = serverA.openAsAdmin(admin, owner.getUniqueId(), PAGE);
+        assertThat(editing.isEdit()).isTrue();
+        assertThat(readOnlyView.isReadOnly()).isTrue();
+        assertThat(readOnlyView.shown(0).getType()).isEqualTo(Material.DIAMOND);
+        try {
+            owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+            owner.getInventory().removeItem(new ItemStack(Material.EMERALD));
+            owner.setItemOnCursor(new ItemStack(Material.EMERALD));
+            InventoryView view = owner.getOpenInventory();
+            Bukkit.getPluginManager().callEvent(new InventoryClickEvent(
+                    view, InventoryType.SlotType.CONTAINER, 1, ClickType.LEFT, InventoryAction.PLACE_ALL));
+
+            // Wait until keptWriteSettled is queued on serverA.mainThreadTasks (after claimSettled &
+            // finishRemovedKept), then drain mainThreadTasks BEFORE pumping ticks for writeGateReleased,
+            // hitting the exact COMMITTING state window that caused WARN noise on every healthy write.
+            long deadline = System.currentTimeMillis() + 10_000L;
+            while (serverA.mainThreadTasks.isEmpty() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(5L);
+            }
+            assertThat(serverA.mainThreadTasks).as("keptWriteSettled was queued").isNotEmpty();
+            serverA.runMainThread();
+            assertThat(serverA.awaitUntil("editing write gate settles",
+                    () -> editing.gui.isWriteSettled()
+                            && !serverA.claimService.hasKeptWrite(owner.getUniqueId(), PAGE))).isTrue();
+            serverA.runMainThread();
+
+            assertThat(editing.gui.isWriteSettled()).isTrue();
+            assertThat(count(servers.storedPage(owner.getUniqueId(), PAGE), Material.EMERALD)).isEqualTo(1);
+            assertThat(servers.storedRow(owner.getUniqueId(), PAGE).getContents().toLowerCase(java.util.Locale.ROOT))
+                    .as("stored YAML omits empty container slots and contains no air entries")
+                    .doesNotContain("air");
+            assertThat(shown(editing, 1).getType()).isEqualTo(Material.EMERALD);
+            assertThat(shown(readOnlyView, 1).getType())
+                    .as("the other read-only window on this server is refreshed with the stored emerald")
+                    .isEqualTo(Material.EMERALD);
+            verify(serverA.logger, never()).warn(any(Throwable.class), anyString());
+            verify(serverA.logger, never()).warn(contains("log_bag_update_failed"));
+            verify(serverA.logger, never()).info(contains("log_bag_save_landed"));
+        } finally {
+            readOnlyView.close();
+            editing.close();
+        }
+    }
+
+    @Test
+    @DisplayName("A kept write that failed and retried to land still logs both pending and kept-landed")
+    void realKeptWriteAfterFailureStillLogsPendingAndLanded() throws Exception {
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
+                .whileHangArmed(serverA::hangArmed);
+        try {
+            Window editing = serverA.openAsOwner(owner, PAGE);
+            bagsA.set(StorageFaults.Mode.THROW);
+            owner.setItemOnCursor(new ItemStack(Material.EMERALD));
+            editing.place(1);
+
+            assertThat(serverA.awaitUntil("failed write enters kept retry queue",
+                    () -> serverA.claimService.isSaveAwaitingRetry(owner.getUniqueId(), PAGE))).isTrue();
+
+            bagsA.heal();
+            assertThat(serverA.awaitUntil("kept write lands on retry pass",
+                    () -> !serverA.claimService.hasKeptWrite(owner.getUniqueId(), PAGE)
+                            && count(servers.storedPage(owner.getUniqueId(), PAGE), Material.EMERALD) == 1)).isTrue();
+            servers.live().getScheduler().performTicks(2L);
+            serverA.runMainThread();
+
+            verify(serverA.logger, atLeastOnce()).warn(any(Throwable.class), contains("log_bag_save_pending"));
+            verify(serverA.logger, atLeastOnce()).info(contains("log_bag_save_landed"));
+            verify(serverA.logger, never()).warn(any(Throwable.class), contains("log_bag_update_failed"));
+            editing.close();
+        } finally {
+            bagsA.heal();
+        }
+    }
+
+    // ==================== Harness ====================
+
+    private static ItemStack shown(Window window, int slot) {
+        return window.shown(slot);
+    }
+
+    private static String title(Window window) {
+        return window.view().getTitle();
+    }
+
+    /** Every message the player has been sent and not yet read, without colour codes. */
+    private static List<String> messages(PlayerMock player) {
+        List<String> all = new ArrayList<>();
+        String next;
+        while ((next = player.nextMessage()) != null) {
+            all.add(org.bukkit.ChatColor.stripColor(next));
+        }
+        return all;
     }
 }

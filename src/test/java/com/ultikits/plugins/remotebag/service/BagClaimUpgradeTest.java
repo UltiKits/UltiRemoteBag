@@ -3,11 +3,17 @@ package com.ultikits.plugins.remotebag.service;
 import com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper;
 import com.ultikits.plugins.remotebag.entity.RemoteBagData;
 import com.ultikits.plugins.remotebag.entity.RemoteBagEditClaim;
+import com.ultikits.plugins.remotebag.UltiRemoteBag;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers;
+import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.FrameworkLive;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Server;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Window;
 import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
+import com.ultikits.ultitools.annotations.Autowired;
+import com.ultikits.ultitools.scheduling.Scheduler;
+import com.ultikits.ultitools.testkit.UltiToolsTest;
 import com.ultikits.ultitools.interfaces.DataOperator;
+import com.ultikits.ultitools.ui.UiService;
 
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
@@ -15,6 +21,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockbukkit.mockbukkit.ServerMock;
 import org.mockbukkit.mockbukkit.entity.PlayerMock;
 
 import java.nio.charset.StandardCharsets;
@@ -36,7 +43,14 @@ import static org.mockito.Mockito.when;
  * new jar; no existing table changes; a page with no claim row is unclaimed.
  */
 @DisplayName("Upgrading: the claims table is new, every page opens for editing, no bag row changes (UltiRemoteBag#54)")
+@UltiToolsTest(UltiRemoteBag.class)
 class BagClaimUpgradeTest {
+
+    /** The framework's own UI service and scheduler: what every page window here is shown through. */
+    @Autowired
+    private UiService ui;
+    @Autowired
+    private Scheduler scheduler;
 
     @TempDir
     Path dir;
@@ -97,15 +111,6 @@ class BagClaimUpgradeTest {
     @Test
     @DisplayName("Real SQLite: a database with remote_bags only gets remote_bag_claims at start; remote_bags' columns and rows are byte-identical; every page can be claimed")
     void upgradeOnRealSqlite() throws Exception {
-        com.ultikits.plugins.remotebag.MockBukkitSupport.bootstrapLiveServer();
-        try {
-            upgradeOnRealSqliteWithALiveServer();
-        } finally {
-            com.ultikits.plugins.remotebag.MockBukkitSupport.safeUnmock();
-        }
-    }
-
-    private void upgradeOnRealSqliteWithALiveServer() throws Exception {
         java.nio.file.Path file = dir.resolve("upgrade.db");
         org.sqlite.SQLiteDataSource source = new org.sqlite.SQLiteDataSource();
         source.setUrl("jdbc:sqlite:" + file.toAbsolutePath());
@@ -149,8 +154,8 @@ class BagClaimUpgradeTest {
 
     @Test
     @DisplayName("Data written by the current master (bag rows, no claims): every page opens for editing and no bag row's contents change")
-    void upgradeWithoutMigration() throws Exception {
-        servers = SharedDatabaseServers.start(dir);
+    void upgradeWithoutMigration(ServerMock server) throws Exception {
+        servers = SharedDatabaseServers.start(new FrameworkLive(server, ui, scheduler), dir);
         Server upgraded = servers.newServer("upgraded");
         PlayerMock owner = servers.live().addPlayer("Owner");
         UUID ownerId = owner.getUniqueId();

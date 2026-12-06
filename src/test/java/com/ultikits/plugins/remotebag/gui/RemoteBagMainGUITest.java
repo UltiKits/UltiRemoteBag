@@ -1,785 +1,344 @@
 package com.ultikits.plugins.remotebag.gui;
 
-import com.ultikits.plugins.remotebag.MockBukkitSupport;
-import com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper;
-import com.ultikits.plugins.remotebag.config.RemoteBagConfig;
-import com.ultikits.plugins.remotebag.service.BagLockService;
-import com.ultikits.plugins.remotebag.service.RemoteBagService;
-import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
-import com.ultikits.ultitools.entities.Colors;
-import com.ultikits.ultitools.utils.EconomyUtils;
-import com.ultikits.ultitools.utils.XVersionUtils;
-import mc.obliviate.inventory.Icon;
-
-import com.cryptomorin.xseries.XSound;
-import org.bukkit.Location;
-import org.bukkit.Sound;
-import org.bukkit.entity.Player;
-import org.bukkit.event.inventory.InventoryOpenEvent;
+import com.ultikits.plugins.remotebag.UltiRemoteBag;
+import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers;
+import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.FrameworkLive;
+import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Server;
+import com.ultikits.ultitools.annotations.Autowired;
+import com.ultikits.ultitools.scheduling.Scheduler;
+import com.ultikits.ultitools.testkit.UltiToolsTest;
+import com.ultikits.ultitools.ui.UiService;
+import net.milkbowl.vault.economy.Economy;
+import net.milkbowl.vault.economy.EconomyResponse;
+import org.bukkit.Bukkit;
+import org.bukkit.Material;
+import org.bukkit.OfflinePlayer;
+import org.bukkit.event.inventory.ClickType;
+import org.bukkit.event.inventory.InventoryAction;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.meta.ItemMeta;
-import org.junit.jupiter.api.*;
-import org.mockito.MockedConstruction;
-import org.mockito.MockedStatic;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.ServicesManager;
+import org.bukkit.plugin.ServicePriority;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockbukkit.mockbukkit.MockBukkit;
+import org.mockbukkit.mockbukkit.ServerMock;
+import org.mockbukkit.mockbukkit.entity.PlayerMock;
 
-import java.lang.reflect.Method;
-import java.util.Arrays;
-import java.util.Collections;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
-import static org.assertj.core.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
-import static org.mockito.Mockito.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
- * Tests for RemoteBagMainGUI non-open methods.
- * Tests constructor and field initialization.
- * Does NOT test open() or methods that require InventoryAPI initialization.
+ * The bag list (main GUI) on the 7.x framework UI: what it offers, and what clicking each offer
+ * does -- against the real command, the real lock service and claim service, and a real framework
+ * window (the {@link SharedDatabaseServers} harness), on a shared store.
+ *
+ * <p>6.x asserted the {@code obliviate} icon objects; 7.x draws a {@code Grid}, so what is asserted
+ * here is what a player can observe: which slot holds which offer (the page chest, the cart, the
+ * barrier), what a click adds to the store, and what the player is told. The 6.x file's
+ * constructor/title/menu-structure cases are re-expressed as the icon-listing cases below;
+ * "opening plays the configured open sound" is pinned by {@code SoundUtilTest} (the open sound is
+ * one unconditional call whose semantics that suite owns), and the icon {@code lore} value facts
+ * (item counts, the slot denominator from retained capacity) are pinned by
+ * {@code RemoteBagServiceTest} (counts) and {@code PageCapacityConfigTest} (capacity math); this
+ * file asserts the lore is drawn at all.
  */
-@DisplayName("RemoteBagMainGUI Tests")
+@DisplayName("The bag list on the 7.x UI: offers, purchases, and opening pages")
+@UltiToolsTest(UltiRemoteBag.class)
 class RemoteBagMainGUITest {
 
-    private RemoteBagService bagService;
-    private BagLockService lockService;
-    private RemoteBagConfig config;
-    private UltiToolsPlugin mockPlugin;
-    private Player player;
-    private UUID playerUuid;
+    /** Main-GUI toolbar row: previous at column 3, close at 4, next at 5 (6.x's pagination layout). */
+    private static final int CLOSE_SLOT = 49;
+
+    private static final AtomicInteger NAME_SEQ = new AtomicInteger();
+
+    @Autowired
+    private UiService ui;
+    @Autowired
+    private Scheduler scheduler;
+
+    @TempDir
+    Path dir;
+
+    private SharedDatabaseServers servers;
+    private Server serverA;
+    private PlayerMock owner;
 
     @BeforeEach
-    void setUp() throws Exception {
-        // Live test-time Bukkit server: RemoteBagMainGUI extends obliviate-invs' Gui, whose
-        // constructor touches InventoryType/MenuType, which needs a live registry to resolve.
-        // MockBukkitSupport.bootstrapLiveServer() is this module's shared bootstrap
-        // entry point.
-        MockBukkitSupport.bootstrapLiveServer();
-
-        UltiRemoteBagTestHelper.setUp();
-
-        bagService = mock(RemoteBagService.class);
-        lockService = mock(BagLockService.class);
-        config = UltiRemoteBagTestHelper.createDefaultConfig();
-        mockPlugin = mock(UltiToolsPlugin.class);
-        when(mockPlugin.i18n(anyString())).thenAnswer(inv -> inv.getArgument(0));
-
-        playerUuid = UUID.randomUUID();
-        player = UltiRemoteBagTestHelper.createMockPlayer("TestPlayer", playerUuid);
+    void setUp(ServerMock server) throws Exception {
+        servers = SharedDatabaseServers.start(new FrameworkLive(server, ui, scheduler), dir);
+        serverA = servers.newServer("A");
+        serverA.healthyCallsGetAGenerousDeadline();
+        owner = servers.live().addPlayer("Owner" + NAME_SEQ.incrementAndGet());
     }
 
     @AfterEach
     void tearDown() throws Exception {
-        UltiRemoteBagTestHelper.tearDown();
-        MockBukkitSupport.safeUnmock();
-    }
-
-    // ==================== Constructor ====================
-
-    @Nested
-    @DisplayName("Constructor")
-    class ConstructorTests {
-
-        @Test
-        @DisplayName("Should create GUI with player bag pages")
-        void createsWithBagPages() {
-            when(bagService.getPlayerBagPages(playerUuid))
-                    .thenReturn(Arrays.asList(1, 2, 3));
-
-            assertThatCode(() -> new RemoteBagMainGUI(
-                    player, mockPlugin, bagService, lockService, config
-            )).doesNotThrowAnyException();
-
-            // Verify it queried the player's bag pages
-            verify(bagService).getPlayerBagPages(playerUuid);
-        }
-
-        @Test
-        @DisplayName("Should create GUI with empty bag pages")
-        void createsWithEmptyPages() {
-            when(bagService.getPlayerBagPages(playerUuid))
-                    .thenReturn(Collections.emptyList());
-
-            assertThatCode(() -> new RemoteBagMainGUI(
-                    player, mockPlugin, bagService, lockService, config
-            )).doesNotThrowAnyException();
-        }
-
-        @Test
-        @DisplayName("Should create GUI with single bag page")
-        void createsWithSinglePage() {
-            when(bagService.getPlayerBagPages(playerUuid))
-                    .thenReturn(Collections.singletonList(1));
-
-            assertThatCode(() -> new RemoteBagMainGUI(
-                    player, mockPlugin, bagService, lockService, config
-            )).doesNotThrowAnyException();
-        }
-
-        @Test
-        @DisplayName("Should use player name in title")
-        void usesPlayerNameInTitle() {
-            when(bagService.getPlayerBagPages(playerUuid))
-                    .thenReturn(Collections.singletonList(1));
-
-            // Constructor calls plugin.i18n("gui_main_title") for the title
-            RemoteBagMainGUI gui = new RemoteBagMainGUI(
-                    player, mockPlugin, bagService, lockService, config);
-
-            verify(mockPlugin).i18n("gui_main_title");
-        }
-
-        @Test
-        @DisplayName("Should handle many bag pages")
-        void handlesManyPages() {
-            when(bagService.getPlayerBagPages(playerUuid))
-                    .thenReturn(Arrays.asList(1, 2, 3, 4, 5, 6, 7, 8, 9, 10));
-
-            assertThatCode(() -> new RemoteBagMainGUI(
-                    player, mockPlugin, bagService, lockService, config
-            )).doesNotThrowAnyException();
+        owner.closeInventory();
+        servers.live().getScheduler().performTicks(2L);
+        servers.kickAllPlayers();
+        try {
+            assertThat(serverA.stopClaimService()).as("server A pools ended").isTrue();
+        } finally {
+            servers.stop();
         }
     }
 
-    // ==================== provideItems ====================
+    @Test
+    @DisplayName("The list shows one chest per stored page, and clicking a chest opens that page")
+    void storedPagesAreListedAndOpenable() {
+        servers.seedPage(owner.getUniqueId(), 1, new ItemStack[54]);
+        servers.seedPage(owner.getUniqueId(), 2, new ItemStack[54]);
+        openMain();
 
-    @Nested
-    @DisplayName("provideItems")
-    class ProvideItems {
+        assertThat(shown(0).getType()).as("page 1").isEqualTo(Material.CHEST);
+        assertThat(shown(1).getType()).as("page 2").isEqualTo(Material.CHEST);
 
-        @Test
-        @DisplayName("Should create bag icons for each page")
-        void createsBagIcons() throws Exception {
-            when(bagService.getPlayerBagPages(playerUuid))
-                    .thenReturn(Arrays.asList(1, 2));
-            when(bagService.getPlayerMaxPages(player)).thenReturn(10);
-            when(bagService.getItemCount(eq(playerUuid), anyInt())).thenReturn(5);
-            when(bagService.getStackCount(eq(playerUuid), anyInt())).thenReturn(3);
+        click(1); // page 2's chest
+        assertThat(RemoteBagContentGUI.isPageOpenBy(owner.getUniqueId(), 2, owner.getUniqueId()))
+                .as("clicking page 2's chest opens page 2").isTrue();
+    }
 
-            ItemStack mockItem = mock(ItemStack.class);
-            ItemMeta mockMeta = mock(ItemMeta.class);
-            when(mockItem.getItemMeta()).thenReturn(mockMeta);
+    @Test
+    @DisplayName("A player with nothing stored is still offered page 1 (UltiRemoteBag#26)")
+    void pageOneIsOfferedWhenNothingIsStored() {
+        openMain();
 
-            try (MockedConstruction<ItemStack> isMock = mockConstruction(ItemStack.class,
-                    (mock, context) -> when(mock.getItemMeta()).thenReturn(mockMeta));
-                 MockedStatic<EconomyUtils> econMock = mockStatic(EconomyUtils.class)) {
+        assertThat(shown(0).getType()).as("page 1 is on the list").isEqualTo(Material.CHEST);
+        click(0);
+        assertThat(RemoteBagContentGUI.isPageOpenBy(owner.getUniqueId(), 1, owner.getUniqueId()))
+                .as("and it opens").isTrue();
+    }
 
-                econMock.when(EconomyUtils::isAvailable).thenReturn(true);
-                econMock.when(() -> EconomyUtils.getBalance(any(Player.class))).thenReturn(100000.0);
-                econMock.when(() -> EconomyUtils.format(anyDouble())).thenReturn("$10,000");
+    @Test
+    @DisplayName("With no economy provider, the list offers a free create icon and its click creates the next page (#25)")
+    void freeCreateIconWhenNoEconomyProvider() {
+        owner.addAttachment(MockBukkit.createMockPlugin("PermsFC" + NAME_SEQ.get()), "ultibag.pages.3", true);
+        servers.seedPage(owner.getUniqueId(), 1, new ItemStack[54]);
+        openMain();
 
-                when(bagService.calculatePrice(anyInt())).thenReturn(10000);
+        assertThat(shown(1).getType())
+                .as("no Vault provider -> the offer is the free cart, not a priced icon")
+                .isEqualTo(Material.MINECART);
 
-                RemoteBagMainGUI gui = new RemoteBagMainGUI(
-                        player, mockPlugin, bagService, lockService, config);
+        click(1);
 
-                Method provideItems = RemoteBagMainGUI.class.getDeclaredMethod("provideItems");
-                provideItems.setAccessible(true);
-                @SuppressWarnings("unchecked")
-                List<Icon> icons = (List<Icon>) provideItems.invoke(gui);
+        assertThat(servers.storedPages(owner.getUniqueId())).as("page 2 created for free").contains(2);
+        assertThat(messages(owner)).contains("create_success");
+        assertThat(shown(2).getType())
+                .as("the list redraws to the next offer").isEqualTo(Material.MINECART);
+    }
 
-                // 2 bag icons + 1 purchase icon (economy enabled, under max)
-                assertThat(icons).hasSize(3);
-            }
-        }
+    @Test
+    @DisplayName("At the page limit no further-page offer is drawn; one page below it, it is (control)")
+    void offerFollowsThePageLimit() {
+        owner.addAttachment(MockBukkit.createMockPlugin("Perms1" + NAME_SEQ.get()), "ultibag.pages.2", true);
+        servers.seedPage(owner.getUniqueId(), 1, new ItemStack[54]);
+        servers.seedPage(owner.getUniqueId(), 2, new ItemStack[54]);
+        openMain();
 
-        @Test
-        @DisplayName("Should not add purchase icon when at max pages")
-        void noPurchaseAtMaxPages() throws Exception {
-            when(bagService.getPlayerBagPages(playerUuid))
-                    .thenReturn(Arrays.asList(1, 2, 3));
-            when(bagService.getPlayerMaxPages(player)).thenReturn(3); // at max
-            when(bagService.getItemCount(eq(playerUuid), anyInt())).thenReturn(0);
-            when(bagService.getStackCount(eq(playerUuid), anyInt())).thenReturn(0);
+        assertThat(shown(2) == null || shown(2).getType() == Material.AIR)
+                .as("the next page would be 3, above the limit of 2: no offer").isTrue();
+        owner.closeInventory();
+        servers.live().getScheduler().performTicks(2L);
 
-            ItemStack mockItem = mock(ItemStack.class);
-            ItemMeta mockMeta = mock(ItemMeta.class);
+        owner.addAttachment(MockBukkit.createMockPlugin("Perms2" + NAME_SEQ.get()), "ultibag.pages.3", true);
+        openMain();
+        assertThat(shown(2).getType())
+                .as("control: one page below the limit, the offer is there").isEqualTo(Material.MINECART);
+    }
 
-            try (MockedConstruction<ItemStack> isMock = mockConstruction(ItemStack.class,
-                    (mock, context) -> when(mock.getItemMeta()).thenReturn(mockMeta));
-                 MockedStatic<EconomyUtils> econMock = mockStatic(EconomyUtils.class)) {
+    @Test
+    @DisplayName("With a Vault provider the offer is priced: affordant chest-cart creates, short purse shows the barrier and buys nothing (#81 shapes)")
+    void pricedOfferWithVault() throws Exception {
+        owner.addAttachment(MockBukkit.createMockPlugin("PermsPV" + NAME_SEQ.get()), "ultibag.pages.3", true);
+        Economy economy = mockEconomy(1_000_000d);
+        Plugin vault = registerVaultEconomy(economy);
+        try {
+            servers.seedPage(owner.getUniqueId(), 1, new ItemStack[54]);
+            openMain();
 
-                econMock.when(EconomyUtils::isAvailable).thenReturn(true);
+            assertThat(shown(1).getType())
+                    .as("affordant player sees the purchasable cart").isEqualTo(Material.MINECART);
+            click(1);
 
-                RemoteBagMainGUI gui = new RemoteBagMainGUI(
-                        player, mockPlugin, bagService, lockService, config);
-
-                Method provideItems = RemoteBagMainGUI.class.getDeclaredMethod("provideItems");
-                provideItems.setAccessible(true);
-                @SuppressWarnings("unchecked")
-                List<Icon> icons = (List<Icon>) provideItems.invoke(gui);
-
-                // Only bag icons, no purchase icon
-                assertThat(icons).hasSize(3);
-            }
-        }
-
-        @Test
-        @DisplayName("With economy disabled, offers a free create icon instead of the purchase icon (UltiKits/UltiRemoteBag#25)")
-        void freeCreateIconWhenEconomyDisabled() throws Exception {
-            RemoteBagConfig noEconConfig = UltiRemoteBagTestHelper.createDefaultConfig();
-            when(noEconConfig.isEconomyEnabled()).thenReturn(false);
-
-            when(bagService.getPlayerBagPages(playerUuid))
-                    .thenReturn(Collections.singletonList(1));
-            when(bagService.getPlayerMaxPages(player)).thenReturn(10);
-            when(bagService.getItemCount(eq(playerUuid), anyInt())).thenReturn(0);
-            when(bagService.getStackCount(eq(playerUuid), anyInt())).thenReturn(0);
-
-            ItemStack mockItem = mock(ItemStack.class);
-            ItemMeta mockMeta = mock(ItemMeta.class);
-
-            try (MockedConstruction<ItemStack> isMock = mockConstruction(ItemStack.class,
-                    (mock, context) -> when(mock.getItemMeta()).thenReturn(mockMeta));
-                 MockedStatic<EconomyUtils> econMock = mockStatic(EconomyUtils.class)) {
-
-                econMock.when(EconomyUtils::isAvailable).thenReturn(true);
-
-                RemoteBagMainGUI gui = new RemoteBagMainGUI(
-                        player, mockPlugin, bagService, lockService, noEconConfig);
-
-                Method provideItems = RemoteBagMainGUI.class.getDeclaredMethod("provideItems");
-                provideItems.setAccessible(true);
-                @SuppressWarnings("unchecked")
-                List<Icon> icons = (List<Icon>) provideItems.invoke(gui);
-
-                // The page icon plus the free create icon; no priced purchase icon
-                assertThat(icons).hasSize(2);
-                verify(mockPlugin).i18n("create_button");
-                verify(mockPlugin, never()).i18n("purchase_button");
-            }
-        }
-
-        @Test
-        @DisplayName("With no economy provider, offers a free create icon instead of the purchase icon (UltiKits/UltiRemoteBag#25)")
-        void freeCreateIconWhenEconomyUnavailable() throws Exception {
-            when(bagService.getPlayerBagPages(playerUuid))
-                    .thenReturn(Collections.singletonList(1));
-            when(bagService.getPlayerMaxPages(player)).thenReturn(10);
-            when(bagService.getItemCount(eq(playerUuid), anyInt())).thenReturn(0);
-            when(bagService.getStackCount(eq(playerUuid), anyInt())).thenReturn(0);
-
-            ItemStack mockItem = mock(ItemStack.class);
-            ItemMeta mockMeta = mock(ItemMeta.class);
-
-            try (MockedConstruction<ItemStack> isMock = mockConstruction(ItemStack.class,
-                    (mock, context) -> when(mock.getItemMeta()).thenReturn(mockMeta));
-                 MockedStatic<EconomyUtils> econMock = mockStatic(EconomyUtils.class)) {
-
-                econMock.when(EconomyUtils::isAvailable).thenReturn(false);
-
-                RemoteBagMainGUI gui = new RemoteBagMainGUI(
-                        player, mockPlugin, bagService, lockService, config);
-
-                Method provideItems = RemoteBagMainGUI.class.getDeclaredMethod("provideItems");
-                provideItems.setAccessible(true);
-                @SuppressWarnings("unchecked")
-                List<Icon> icons = (List<Icon>) provideItems.invoke(gui);
-
-                // The page icon plus the free create icon; no priced purchase icon
-                assertThat(icons).hasSize(2);
-                verify(mockPlugin).i18n("create_button");
-                verify(mockPlugin, never()).i18n("purchase_button");
-            }
-        }
-
-        @Test
-        @DisplayName("With economy disabled and the page limit reached, offers no create icon (UltiKits/UltiRemoteBag#25)")
-        void noFreeCreateIconAtThePageLimit() throws Exception {
-            RemoteBagConfig noEconConfig = UltiRemoteBagTestHelper.createDefaultConfig();
-            when(noEconConfig.isEconomyEnabled()).thenReturn(false);
-            when(bagService.getPlayerBagPages(playerUuid)).thenReturn(Arrays.asList(1, 2));
-            when(bagService.getPlayerMaxPages(player)).thenReturn(2);
-            when(bagService.getItemCount(eq(playerUuid), anyInt())).thenReturn(0);
-            when(bagService.getStackCount(eq(playerUuid), anyInt())).thenReturn(0);
-            ItemMeta mockMeta = mock(ItemMeta.class);
-
-            try (MockedConstruction<ItemStack> isMock = mockConstruction(ItemStack.class,
-                    (mock, context) -> when(mock.getItemMeta()).thenReturn(mockMeta))) {
-                RemoteBagMainGUI gui = new RemoteBagMainGUI(
-                        player, mockPlugin, bagService, lockService, noEconConfig);
-
-                Method provideItems = RemoteBagMainGUI.class.getDeclaredMethod("provideItems");
-                provideItems.setAccessible(true);
-                @SuppressWarnings("unchecked")
-                List<Icon> icons = (List<Icon>) provideItems.invoke(gui);
-
-                assertThat(icons).hasSize(2);
-                verify(mockPlugin, never()).i18n("create_button");
-            }
-        }
-
-        /**
-         * UltiKits/UltiRemoteBag#25: the free icon's click takes the service's free path
-         * ({@code purchaseBag}, which creates a page without charging when economy is off) and
-         * reports the page it created.
-         */
-        @Test
-        @DisplayName("Clicking the free create icon creates the next page and says so (UltiKits/UltiRemoteBag#25)")
-        void clickingTheFreeCreateIconCreatesAPage() throws Exception {
-            RemoteBagConfig noEconConfig = UltiRemoteBagTestHelper.createDefaultConfig();
-            when(noEconConfig.isEconomyEnabled()).thenReturn(false);
-            when(bagService.getPlayerBagPages(playerUuid)).thenReturn(Collections.singletonList(1));
-            when(bagService.getPlayerMaxPages(player)).thenReturn(10);
-            when(bagService.getItemCount(eq(playerUuid), anyInt())).thenReturn(0);
-            when(bagService.getStackCount(eq(playerUuid), anyInt())).thenReturn(0);
-            when(bagService.purchaseBag(player)).thenReturn(true);
-            ItemMeta mockMeta = mock(ItemMeta.class);
-
-            List<Icon> icons;
-            RemoteBagMainGUI gui;
-            try (MockedConstruction<ItemStack> isMock = mockConstruction(ItemStack.class,
-                    (mock, context) -> when(mock.getItemMeta()).thenReturn(mockMeta))) {
-                gui = new RemoteBagMainGUI(player, mockPlugin, bagService, lockService, noEconConfig);
-                Method provideItems = RemoteBagMainGUI.class.getDeclaredMethod("provideItems");
-                provideItems.setAccessible(true);
-                @SuppressWarnings("unchecked")
-                List<Icon> provided = (List<Icon>) provideItems.invoke(gui);
-                icons = provided;
-            }
-            assertThat(icons).hasSize(2);
-
-            try {
-                icons.get(1).getClickAction().accept(null);
-            } catch (RuntimeException e) {
-                // Re-opening the refreshed window needs the GUI library, which this test does not start.
-            }
-
-            verify(bagService).purchaseBag(player);
-            verify(player).sendMessage(contains("create_success"));
-        }
-
-        /** Builds the owner's window with {@code economyOn} and returns the icon offering the next page. */
-        private Icon nextPageIcon(RemoteBagConfig cfg, boolean economyOn) throws Exception {
-            when(cfg.isEconomyEnabled()).thenReturn(economyOn);
-            when(bagService.getPlayerBagPages(playerUuid)).thenReturn(Collections.singletonList(1));
-            when(bagService.getPlayerMaxPages(player)).thenReturn(10);
-            lenient().when(bagService.getItemCount(eq(playerUuid), anyInt())).thenReturn(0);
-            lenient().when(bagService.getStackCount(eq(playerUuid), anyInt())).thenReturn(0);
-            lenient().when(bagService.calculatePrice(anyInt())).thenReturn(100);
-            ItemMeta mockMeta = mock(ItemMeta.class);
-            try (MockedConstruction<ItemStack> isMock = mockConstruction(ItemStack.class,
-                    (mock, context) -> when(mock.getItemMeta()).thenReturn(mockMeta))) {
-                RemoteBagMainGUI gui = new RemoteBagMainGUI(player, mockPlugin, bagService, lockService, cfg);
-                Method provideItems = RemoteBagMainGUI.class.getDeclaredMethod("provideItems");
-                provideItems.setAccessible(true);
-                @SuppressWarnings("unchecked")
-                List<Icon> icons = (List<Icon>) provideItems.invoke(gui);
-                assertThat(icons).hasSize(2);
-                return icons.get(1);
-            }
-        }
-
-        private void click(Icon icon) {
-            try {
-                icon.getClickAction().accept(null);
-            } catch (RuntimeException e) {
-                // Re-opening the refreshed window needs the GUI library, which this test does not start.
-            }
-        }
-
-        /**
-         * A free icon clicked after the economy came on (a reload, or a provider registering) must not
-         * charge the player: the icon said the page was free.
-         */
-        @Test
-        @DisplayName("A free icon clicked after the economy came on charges nothing and refreshes")
-        void aStaleFreeIconDoesNotCharge() throws Exception {
-            RemoteBagConfig cfg = UltiRemoteBagTestHelper.createDefaultConfig();
-            try (MockedStatic<EconomyUtils> econMock = mockStatic(EconomyUtils.class)) {
-                econMock.when(EconomyUtils::isAvailable).thenReturn(true);
-                econMock.when(() -> EconomyUtils.getBalance(any(Player.class))).thenReturn(1000.0);
-                econMock.when(() -> EconomyUtils.format(anyDouble())).thenReturn("$100");
-                Icon free = nextPageIcon(cfg, false);
-                when(cfg.isEconomyEnabled()).thenReturn(true);
-
-                click(free);
-
-                verify(bagService, never()).purchaseBag(player);
-                verify(player).sendMessage(contains("bag_price_changed"));
-            }
-        }
-
-        /** The mirror case: a purchase icon clicked after the economy went off does not act either. */
-        @Test
-        @DisplayName("A purchase icon clicked after the economy went off does nothing and refreshes")
-        void aStalePurchaseIconDoesNotAct() throws Exception {
-            RemoteBagConfig cfg = UltiRemoteBagTestHelper.createDefaultConfig();
-            try (MockedStatic<EconomyUtils> econMock = mockStatic(EconomyUtils.class)) {
-                econMock.when(EconomyUtils::isAvailable).thenReturn(true);
-                econMock.when(() -> EconomyUtils.getBalance(any(Player.class))).thenReturn(1000.0);
-                econMock.when(() -> EconomyUtils.format(anyDouble())).thenReturn("$100");
-                Icon paid = nextPageIcon(cfg, true);
-                when(cfg.isEconomyEnabled()).thenReturn(false);
-
-                click(paid);
-
-                verify(bagService, never()).purchaseBag(player);
-                verify(bagService, never()).purchasePage(player);
-                verify(player).sendMessage(contains("bag_price_changed"));
-            }
-        }
-
-        /**
-         * UltiKits/UltiRemoteBag#26: with nothing stored the owner's own window still offers page 1,
-         * as it did while the stored list invented it.
-         */
-        @Test
-        @DisplayName("Offers page 1 when nothing is stored (UltiKits/UltiRemoteBag#26)")
-        void offersPageOneWhenNothingIsStored() throws Exception {
-            when(bagService.getPlayerBagPages(playerUuid))
-                    .thenReturn(Collections.emptyList());
-            when(bagService.getPlayerMaxPages(player)).thenReturn(1);
-            when(bagService.getItemCount(eq(playerUuid), anyInt())).thenReturn(0);
-            when(bagService.getStackCount(eq(playerUuid), anyInt())).thenReturn(0);
-
-            ItemMeta mockMeta = mock(ItemMeta.class);
-
-            try (MockedConstruction<ItemStack> isMock = mockConstruction(ItemStack.class,
-                    (mock, context) -> when(mock.getItemMeta()).thenReturn(mockMeta));
-                 MockedStatic<EconomyUtils> econMock = mockStatic(EconomyUtils.class)) {
-                econMock.when(EconomyUtils::isAvailable).thenReturn(true);
-                econMock.when(() -> EconomyUtils.getBalance(any(Player.class))).thenReturn(0.0);
-                econMock.when(() -> EconomyUtils.format(anyDouble())).thenReturn("$0");
-
-                RemoteBagMainGUI gui = new RemoteBagMainGUI(
-                        player, mockPlugin, bagService, lockService, config);
-
-                Method provideItems = RemoteBagMainGUI.class.getDeclaredMethod("provideItems");
-                provideItems.setAccessible(true);
-                @SuppressWarnings("unchecked")
-                List<Icon> icons = (List<Icon>) provideItems.invoke(gui);
-
-                // Page 1's icon; at the one-page limit, no purchase icon
-                assertThat(icons).hasSize(1);
-                verify(bagService).getItemCount(playerUuid, 1);
-            }
+            assertThat(servers.storedPages(owner.getUniqueId())).as("page 2 bought").contains(2);
+            assertThat(messages(owner)).contains("purchase_success");
+            verify(economy).withdrawPlayer(any(OfflinePlayer.class), anyDouble());
+        } finally {
+            unregisterVaultEconomy(vault);
         }
     }
 
-    // ==================== open sound (UltiKits/UltiRemoteBag#29) ====================
+    @Test
+    @DisplayName("A player who cannot afford the page sees the barrier and a click says so without creating the page")
+    void pricedOfferWithoutTheMoney() throws Exception {
+        owner.addAttachment(MockBukkit.createMockPlugin("PermsPW" + NAME_SEQ.get()), "ultibag.pages.3", true);
+        Economy economy = mockEconomy(1d);
+        Plugin vault = registerVaultEconomy(economy);
+        try {
+            servers.seedPage(owner.getUniqueId(), 1, new ItemStack[54]);
+            openMain();
 
-    /**
-     * UltiKits/UltiRemoteBag#29: the shared test machine has no audio device, so the checklist's
-     * "the configured open sound plays" cannot be observed there. Opening the window (through
-     * {@code afterSetup}, the hook the framework's {@code onOpen} runs last) must play exactly the
-     * configured, non-default sound.
-     */
-    @Nested
-    @DisplayName("Open sound (UltiKits/UltiRemoteBag#29)")
-    class OpenSound {
+            assertThat(shown(1).getType()).as("cannot afford -> barrier").isEqualTo(Material.BARRIER);
+            click(1);
 
-        @Test
-        @DisplayName("Opening the window plays the configured open sound")
-        void opensWithConfiguredSound() {
-            configureNonDefaultOpenSound(true);
-            RemoteBagMainGUI gui = newWindowWithOnePage();
-
-            openThroughAfterSetup(gui);
-
-            verify(player).playSound(any(Location.class), eq(XSound.BLOCK_BARREL_OPEN.get()), eq(0.5f), eq(1.5f));
-        }
-
-        @Test
-        @DisplayName("With sound.enabled: false, opening the window plays no sound")
-        void opensSilentlyWhenSoundDisabled() {
-            configureNonDefaultOpenSound(false);
-            RemoteBagMainGUI gui = newWindowWithOnePage();
-
-            openThroughAfterSetup(gui);
-
-            verify(player, never()).playSound(any(Location.class), any(Sound.class), anyFloat(), anyFloat());
-        }
-
-        private RemoteBagMainGUI newWindowWithOnePage() {
-            lenient().when(bagService.getPlayerBagPages(playerUuid)).thenReturn(Collections.singletonList(1));
-            lenient().when(bagService.getPlayerMaxPages(player)).thenReturn(1);
-            return new RemoteBagMainGUI(player, mockPlugin, bagService, lockService, config);
-        }
-
-        /**
-         * Runs the page's {@code afterSetup}, the hook the framework's final
-         * {@code BaseInventoryPage#onOpen} calls after {@code setupBottomToolbar} and
-         * {@code setupContent} (measured on the shaded framework jar: {@code onOpen} invokes the
-         * three at offsets 8, 13 and 18). Those two need the inventory a real {@code open()} creates,
-         * which this test's mocked player cannot provide, so the open is driven from the hook that
-         * plays the sound.
-         */
-        private void openThroughAfterSetup(RemoteBagMainGUI gui) {
-            try {
-                java.lang.reflect.Method afterSetup = RemoteBagMainGUI.class.getDeclaredMethod(
-                        "afterSetup", InventoryOpenEvent.class);
-                afterSetup.setAccessible(true); // NOPMD - the framework calls this protected hook
-                afterSetup.invoke(gui, mock(InventoryOpenEvent.class));
-            } catch (ReflectiveOperationException e) {
-                throw new AssertionError(e);
-            }
-        }
-
-        private void configureNonDefaultOpenSound(boolean enabled) {
-            when(config.isSoundEnabled()).thenReturn(enabled);
-            lenient().when(config.getOpenSound()).thenReturn("BLOCK_BARREL_OPEN");
-            lenient().when(config.getSoundVolume()).thenReturn(0.5);
-            lenient().when(config.getSoundPitch()).thenReturn(1.5);
+            assertThat(servers.storedPages(owner.getUniqueId())).as("no page was created").doesNotContain(2);
+            assertThat(messages(owner)).contains("purchase_failed");
+        } finally {
+            unregisterVaultEconomy(vault);
         }
     }
 
-    // ==================== createBagIcon ====================
+    @Test
+    @DisplayName("A non-contiguous bag prices and creates the NEXT PAGE NUMBER, not the record count (UltiRemoteBag#46)")
+    void offerPricesTheNextPageNumber() throws Exception {
+        owner.addAttachment(MockBukkit.createMockPlugin("PermsNP" + NAME_SEQ.get()), "ultibag.pages.5", true);
+        Economy economy = mockEconomy(1_000_000d);
+        when(economy.has(any(OfflinePlayer.class), anyDouble())).thenReturn(true);
+        Plugin vault = registerVaultEconomy(economy);
+        try {
+            servers.seedPage(owner.getUniqueId(), 1, new ItemStack[54]);
+            servers.seedPage(owner.getUniqueId(), 3, new ItemStack[54]);
+            openMain();
 
-    @Nested
-    @DisplayName("createBagIcon")
-    class CreateBagIcon {
+            assertThat(shown(0).getType()).isEqualTo(Material.CHEST);
+            assertThat(shown(1).getType()).as("the stored pages are listed as stored").isEqualTo(Material.CHEST);
+            click(2); // the offer icon
 
-        @Test
-        @DisplayName("Should create bag icon with item stats lore")
-        void createsBagIconWithStats() throws Exception {
-            when(bagService.getPlayerBagPages(playerUuid))
-                    .thenReturn(Collections.singletonList(1));
-            when(bagService.getItemCount(playerUuid, 1)).thenReturn(10);
-            when(bagService.getStackCount(playerUuid, 1)).thenReturn(5);
-
-            ItemMeta mockMeta = mock(ItemMeta.class);
-
-            try (MockedConstruction<ItemStack> isMock = mockConstruction(ItemStack.class,
-                    (mock, context) -> when(mock.getItemMeta()).thenReturn(mockMeta))) {
-
-                RemoteBagMainGUI gui = new RemoteBagMainGUI(
-                        player, mockPlugin, bagService, lockService, config);
-
-                Method createBagIcon = RemoteBagMainGUI.class.getDeclaredMethod("createBagIcon", int.class);
-                createBagIcon.setAccessible(true);
-                Object icon = createBagIcon.invoke(gui, 1);
-
-                assertThat(icon).isNotNull();
-                verify(mockPlugin).i18n("bag_name");
-                verify(mockPlugin).i18n("lore_item_count");
-                verify(mockPlugin).i18n("lore_slot_usage");
-                verify(mockPlugin).i18n("lore_click_open");
-                verify(mockMeta).setLore(anyList());
-            }
+            assertThat(servers.storedPages(owner.getUniqueId())).as("page 4, not page 3, was created").contains(4);
+            assertThat(messages(owner)).anySatisfy(line -> assertThat(line)
+                    .as("the success message names page 4").contains("purchase_success"));
+        } finally {
+            unregisterVaultEconomy(vault);
         }
     }
 
-    // ==================== createPurchaseIcon ====================
+    @Test
+    @DisplayName("A free icon clicked after the economy came on charges nothing and redraws; a priced icon after it went off buys nothing")
+    void anOfferDrawnUnderTheOtherPricingModeNeverActsBlindly() throws Exception {
+        owner.addAttachment(MockBukkit.createMockPlugin("PermsPM" + NAME_SEQ.get()), "ultibag.pages.3", true);
+        servers.seedPage(owner.getUniqueId(), 1, new ItemStack[54]);
+        openMain();
+        assertThat(shown(1).getType()).as("precondition: drawn free").isEqualTo(Material.MINECART);
 
-    @Nested
-    @DisplayName("createPurchaseIcon")
-    class CreatePurchaseIcon {
+        // The economy comes on while the window is open.
+        Economy economy = mockEconomy(1_000_000d);
+        Plugin vault = registerVaultEconomy(economy);
+        try {
+            click(1);
 
-        @Test
-        @DisplayName("Should create purchase icon when player can afford")
-        void createsAffordablePurchaseIcon() throws Exception {
-            when(bagService.getPlayerBagPages(playerUuid))
-                    .thenReturn(Collections.singletonList(1));
-            when(bagService.calculatePrice(2)).thenReturn(10000);
-
-            ItemMeta mockMeta = mock(ItemMeta.class);
-
-            try (MockedConstruction<ItemStack> isMock = mockConstruction(ItemStack.class,
-                    (mock, context) -> when(mock.getItemMeta()).thenReturn(mockMeta));
-                 MockedStatic<EconomyUtils> econMock = mockStatic(EconomyUtils.class)) {
-
-                econMock.when(() -> EconomyUtils.getBalance(player)).thenReturn(50000.0);
-                econMock.when(() -> EconomyUtils.format(anyDouble())).thenReturn("$10,000");
-
-                RemoteBagMainGUI gui = new RemoteBagMainGUI(
-                        player, mockPlugin, bagService, lockService, config);
-
-                Method createPurchaseIcon = RemoteBagMainGUI.class.getDeclaredMethod("createPurchaseIcon");
-                createPurchaseIcon.setAccessible(true);
-                Object icon = createPurchaseIcon.invoke(gui);
-
-                assertThat(icon).isNotNull();
-                verify(mockPlugin).i18n("purchase_button");
-                verify(mockPlugin).i18n("lore_price");
-                verify(mockPlugin).i18n("lore_balance");
-                verify(mockPlugin).i18n("lore_click_purchase");
-            }
+            assertThat(messages(owner)).contains("bag_price_changed");
+            assertThat(servers.storedPages(owner.getUniqueId())).as("the free icon did not buy").doesNotContain(2);
+            verify(economy, never()).withdrawPlayer(any(OfflinePlayer.class), anyDouble());
+        } finally {
+            unregisterVaultEconomy(vault);
         }
 
-        @Test
-        @DisplayName("Should create purchase icon when player cannot afford")
-        void createsUnaffordablePurchaseIcon() throws Exception {
-            when(bagService.getPlayerBagPages(playerUuid))
-                    .thenReturn(Collections.singletonList(1));
-            when(bagService.calculatePrice(2)).thenReturn(10000);
+        // Redraw with the economy off again, then the reverse: click a priced icon after it went off.
+        owner.closeInventory();
+        servers.live().getScheduler().performTicks(2L);
+        Economy priced = mockEconomy(1_000_000d);
+        Plugin vault2 = registerVaultEconomy(priced);
+        try {
+            openMain();
+            assertThat(shown(1).getType()).as("precondition: drawn priced").isEqualTo(Material.MINECART);
+            unregisterVaultEconomy(vault2); // the provider goes away while the window is open
+            click(1);
 
-            ItemMeta mockMeta = mock(ItemMeta.class);
-
-            try (MockedConstruction<ItemStack> isMock = mockConstruction(ItemStack.class,
-                    (mock, context) -> when(mock.getItemMeta()).thenReturn(mockMeta));
-                 MockedStatic<EconomyUtils> econMock = mockStatic(EconomyUtils.class)) {
-
-                econMock.when(() -> EconomyUtils.getBalance(player)).thenReturn(100.0); // can't afford
-                econMock.when(() -> EconomyUtils.format(anyDouble())).thenReturn("$100");
-
-                RemoteBagMainGUI gui = new RemoteBagMainGUI(
-                        player, mockPlugin, bagService, lockService, config);
-
-                Method createPurchaseIcon = RemoteBagMainGUI.class.getDeclaredMethod("createPurchaseIcon");
-                createPurchaseIcon.setAccessible(true);
-                Object icon = createPurchaseIcon.invoke(gui);
-
-                assertThat(icon).isNotNull();
-                verify(mockPlugin).i18n("purchase_button");
-                verify(mockPlugin).i18n("lore_insufficient_balance");
-            }
+            assertThat(messages(owner)).contains("bag_price_changed");
+            assertThat(servers.storedPages(owner.getUniqueId())).as("the priced icon did not create").doesNotContain(2);
+        } finally {
+            // vault2 already unregistered inside the case; re-registering for the shared teardown is not needed.
         }
     }
 
-    // ==================== pages that are not contiguous (UltiKits/UltiRemoteBag#46) ====================
+    @Test
+    @DisplayName("The close button closes the list")
+    void closeButtonClosesTheList() {
+        servers.seedPage(owner.getUniqueId(), 1, new ItemStack[54]);
+        openMain();
+        assertThat(shown(0).getType()).as("precondition: the list is on screen").isEqualTo(Material.CHEST);
 
-    /**
-     * After an administrator deletes page 2 the player keeps pages 1 and 3, and the page a purchase
-     * creates is page 4 (one past the highest). The icon, its price, its limit and its message must all
-     * name that page.
-     */
-    @Nested
-    @DisplayName("next page when the owner's pages are not contiguous")
-    class NonContiguousPages {
+        click(CLOSE_SLOT);
+        servers.live().getScheduler().performTicks(2L);
 
-        private List<Icon> provide(RemoteBagConfig cfg, int maxPages) throws Exception {
-            when(bagService.getPlayerBagPages(playerUuid)).thenReturn(Arrays.asList(1, 3));
-            when(bagService.getPlayerMaxPages(player)).thenReturn(maxPages);
-            lenient().when(bagService.getItemCount(eq(playerUuid), anyInt())).thenReturn(0);
-            lenient().when(bagService.getStackCount(eq(playerUuid), anyInt())).thenReturn(0);
-            ItemMeta mockMeta = mock(ItemMeta.class);
-            try (MockedConstruction<ItemStack> isMock = mockConstruction(ItemStack.class,
-                    (mock, context) -> when(mock.getItemMeta()).thenReturn(mockMeta))) {
-                RemoteBagMainGUI gui = new RemoteBagMainGUI(player, mockPlugin, bagService, lockService, cfg);
-                Method provideItems = RemoteBagMainGUI.class.getDeclaredMethod("provideItems");
-                provideItems.setAccessible(true);
-                @SuppressWarnings("unchecked")
-                List<Icon> icons = (List<Icon>) provideItems.invoke(gui);
-                return icons;
-            }
-        }
-
-        private void click(Icon icon) {
-            try {
-                icon.getClickAction().accept(null);
-            } catch (RuntimeException e) {
-                // Re-opening the refreshed window needs the GUI library, which this test does not start.
-            }
-        }
-
-        @Test
-        @DisplayName("The purchase icon prices page 4, not page 3, and its success message names page 4")
-        void purchaseIconPricesAndNamesPageFour() throws Exception {
-            RemoteBagConfig cfg = UltiRemoteBagTestHelper.createDefaultConfig();
-            when(cfg.isEconomyEnabled()).thenReturn(true);
-            when(mockPlugin.i18n("purchase_success")).thenReturn("bought bag #{0}");
-            when(bagService.purchasePage(player)).thenReturn(RemoteBagService.PurchaseResult.CREATED);
-            try (MockedStatic<EconomyUtils> econMock = mockStatic(EconomyUtils.class)) {
-                econMock.when(EconomyUtils::isAvailable).thenReturn(true);
-                econMock.when(() -> EconomyUtils.getBalance(any(Player.class))).thenReturn(1000000.0);
-                econMock.when(() -> EconomyUtils.format(anyDouble())).thenReturn("$");
-
-                List<Icon> icons = provide(cfg, 10);
-
-                // pages 1 and 3, plus the purchase icon
-                assertThat(icons).hasSize(3);
-                verify(bagService).calculatePrice(4);
-                verify(bagService, never()).calculatePrice(3);
-
-                click(icons.get(2));
-
-                verify(player).sendMessage(contains("bought bag #4"));
-            }
-        }
-
-        @org.junit.jupiter.params.ParameterizedTest(name = "{0} -> {1}")
-        @org.junit.jupiter.params.provider.CsvSource({
-                "REFUNDED,      purchase_refunded",
-                "REFUND_FAILED, purchase_refund_failed",
-                "NOT_CREATED,   purchase_failed"
-        })
-        @DisplayName("A purchase that created no page names what happened to the money (UltiKits/UltiRemoteBag#81)")
-        void unsuccessfulPurchaseMessages(RemoteBagService.PurchaseResult result, String key) throws Exception {
-            RemoteBagConfig cfg = UltiRemoteBagTestHelper.createDefaultConfig();
-            when(cfg.isEconomyEnabled()).thenReturn(true);
-            when(bagService.calculatePrice(4)).thenReturn(500);
-            when(bagService.purchasePage(player)).thenReturn(result);
-            try (MockedStatic<EconomyUtils> econMock = mockStatic(EconomyUtils.class)) {
-                econMock.when(EconomyUtils::isAvailable).thenReturn(true);
-                econMock.when(() -> EconomyUtils.getBalance(any(Player.class))).thenReturn(1000000.0);
-                econMock.when(() -> EconomyUtils.format(anyDouble())).thenReturn("$500");
-
-                List<Icon> icons = provide(cfg, 10);
-                click(icons.get(2));
-
-                verify(player).sendMessage(contains(key));
-                for (String other : new String[] {"purchase_refunded", "purchase_refund_failed", "purchase_failed"}) {
-                    if (!other.equals(key)) {
-                        verify(player, never()).sendMessage(contains(other));
-                    }
-                }
-                verify(player, never()).sendMessage(contains("purchase_success"));
-            }
-        }
-
-        @Test
-        @DisplayName("At a limit of 3 no next-page icon is offered, because the page it would create is 4 (paid)")
-        void noPaidIconWhenTheNextPageNumberExceedsTheLimit() throws Exception {
-            RemoteBagConfig cfg = UltiRemoteBagTestHelper.createDefaultConfig();
-            when(cfg.isEconomyEnabled()).thenReturn(true);
-            try (MockedStatic<EconomyUtils> econMock = mockStatic(EconomyUtils.class)) {
-                econMock.when(EconomyUtils::isAvailable).thenReturn(true);
-                econMock.when(() -> EconomyUtils.getBalance(any(Player.class))).thenReturn(1000000.0);
-                econMock.when(() -> EconomyUtils.format(anyDouble())).thenReturn("$");
-
-                assertThat(provide(cfg, 3)).as("only the two page icons").hasSize(2);
-            }
-        }
-
-        @Test
-        @DisplayName("At a limit of 3 no next-page icon is offered, because the page it would create is 4 (free)")
-        void noFreeIconWhenTheNextPageNumberExceedsTheLimit() throws Exception {
-            RemoteBagConfig cfg = UltiRemoteBagTestHelper.createDefaultConfig();
-            when(cfg.isEconomyEnabled()).thenReturn(false);
-
-            assertThat(provide(cfg, 3)).as("only the two page icons").hasSize(2);
-        }
-
-        @Test
-        @DisplayName("Control: at a limit of 4 the next-page icon is offered (paid and free)")
-        void iconIsOfferedWhenPageFourFits() throws Exception {
-            RemoteBagConfig paid = UltiRemoteBagTestHelper.createDefaultConfig();
-            when(paid.isEconomyEnabled()).thenReturn(true);
-            try (MockedStatic<EconomyUtils> econMock = mockStatic(EconomyUtils.class)) {
-                econMock.when(EconomyUtils::isAvailable).thenReturn(true);
-                econMock.when(() -> EconomyUtils.getBalance(any(Player.class))).thenReturn(1000000.0);
-                econMock.when(() -> EconomyUtils.format(anyDouble())).thenReturn("$");
-                assertThat(provide(paid, 4)).hasSize(3);
-            }
-            RemoteBagConfig free = UltiRemoteBagTestHelper.createDefaultConfig();
-            when(free.isEconomyEnabled()).thenReturn(false);
-            assertThat(provide(free, 4)).hasSize(3);
-        }
+        assertThat(owner.getOpenInventory().getTopInventory())
+                .as("the framework ended the list session: no chest window is on screen any more").isNull();
     }
 
-    // ==================== afterSetup ====================
+    // ==================== Harness ====================
 
-    @Nested
-    @DisplayName("afterSetup")
-    class AfterSetupTests {
+    private void openMain() {
+        serverA.command().openMainPage(owner);
+        servers.live().getScheduler().performTicks(2L);
+    }
 
-        @Test
-        @DisplayName("Should not throw when afterSetup is called")
-        void afterSetupDoesNotThrow() throws Exception {
-            when(bagService.getPlayerBagPages(playerUuid))
-                    .thenReturn(Collections.singletonList(1));
+    private ItemStack shown(int slot) {
+        return owner.getOpenInventory().getItem(slot);
+    }
 
-            RemoteBagMainGUI gui = new RemoteBagMainGUI(
-                    player, mockPlugin, bagService, lockService, config);
+    private void click(int rawSlot) {
+        InventoryClickEvent event = new InventoryClickEvent(owner.getOpenInventory(),
+                rawSlot < 54 ? InventoryType.SlotType.CONTAINER : InventoryType.SlotType.QUICKBAR,
+                rawSlot, ClickType.LEFT, InventoryAction.PICKUP_ALL);
+        Bukkit.getPluginManager().callEvent(event);
+        servers.live().getScheduler().performTicks(2L);
+    }
 
-            org.bukkit.event.inventory.InventoryOpenEvent event =
-                    mock(org.bukkit.event.inventory.InventoryOpenEvent.class);
-
-            Method afterSetup = RemoteBagMainGUI.class.getDeclaredMethod(
-                    "afterSetup", org.bukkit.event.inventory.InventoryOpenEvent.class);
-            afterSetup.setAccessible(true);
-
-            assertThatCode(() -> afterSetup.invoke(gui, event)).doesNotThrowAnyException();
+    private static List<String> messages(PlayerMock player) {
+        List<String> all = new ArrayList<>();
+        String next;
+        while ((next = player.nextMessage()) != null) {
+            all.add(org.bukkit.ChatColor.stripColor(next));
         }
+        return all;
+    }
+
+    private static Economy mockEconomy(double balance) {
+        Economy economy = mock(Economy.class);
+        lenient().when(economy.has(any(OfflinePlayer.class), anyDouble()))
+                .thenAnswer(call -> balance >= number(call, 1));
+        lenient().when(economy.getBalance(any(OfflinePlayer.class))).thenReturn(balance);
+        lenient().when(economy.withdrawPlayer(any(OfflinePlayer.class), anyDouble())).thenAnswer(call ->
+                new EconomyResponse(balance - number(call, 1), 0,
+                        EconomyResponse.ResponseType.SUCCESS, ""));
+        lenient().when(economy.depositPlayer(any(OfflinePlayer.class), anyDouble())).thenAnswer(call ->
+                new EconomyResponse(balance + number(call, 1), 0,
+                        EconomyResponse.ResponseType.SUCCESS, ""));
+        lenient().when(economy.format(anyDouble())).thenAnswer(call -> String.valueOf(number(call, 0)));
+        return economy;
+    }
+
+    /** A mock plugin named Vault plus an Economy in the live services manager -- what the framework's bridge resolves. */
+    private static double number(org.mockito.invocation.InvocationOnMock call, int index) {
+        return ((Number) call.getArgument(index)).doubleValue();
+    }
+
+    private static Plugin registerVaultEconomy(Economy economy) {
+        Plugin vault = MockBukkit.createMockPlugin("Vault");
+        Bukkit.getServicesManager().register(Economy.class, economy, vault, ServicePriority.Normal);
+        return vault;
+    }
+
+    private static void unregisterVaultEconomy(Plugin vault) {
+        Bukkit.getServicesManager().unregisterAll(vault);
+        com.ultikits.ultitools.utils.EconomyUtils.reset();
     }
 }

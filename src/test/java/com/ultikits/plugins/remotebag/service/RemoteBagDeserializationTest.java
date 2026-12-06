@@ -70,12 +70,13 @@ class RemoteBagDeserializationTest {
         UltiToolsPlugin mockPlugin = mock(UltiToolsPlugin.class);
         pluginLogger = mock(PluginLogger.class);
         lenient().when(mockPlugin.getLogger()).thenReturn(pluginLogger);
-        // The console lines come from the language file; the assertions quote its English text.
-        lenient().when(mockPlugin.i18n(anyString())).thenAnswer(com.ultikits.plugins.remotebag.i18n.CatalogueText.answer("en"));
         this.mockPlugin = mockPlugin;
 
         service = new RemoteBagService(mockPlugin, config);
         UltiRemoteBagTestHelper.setField(service, "dataOperator", store);
+        // The console lines come from the module's message service; the assertions quote its English text.
+        UltiRemoteBagTestHelper.setField(service, "bagText",
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("en"));
 
         playerUuid = UUID.randomUUID();
     }
@@ -84,6 +85,35 @@ class RemoteBagDeserializationTest {
     void tearDown() throws Exception {
         UltiRemoteBagTestHelper.tearDown();
         MockBukkitSupport.safeUnmock();
+    }
+
+    @Test
+    void malformedPageCannotBeUsedAsASaveBaseline() {
+        String damaged = "items: [";
+        store.seed(playerUuid.toString(), PAGE, damaged);
+
+        RemoteBagService.PageRead baseline = service.readPage(playerUuid, PAGE);
+        assertThat(baseline.getStatus()).isEqualTo(RemoteBagService.PageStatus.UNREADABLE);
+        assertThat(service.savePage(playerUuid, PAGE, new ItemStack[54], baseline)).isNull();
+        assertThat(store.storedContents(playerUuid.toString(), PAGE)).isEqualTo(damaged);
+    }
+
+    @Test
+    void unreadableSlotDoesNotHideGoodTailOrAllowSaving() {
+        config.setContentRows(1);
+        ItemStack retained = new ItemStack(Material.EMERALD, 3);
+        YamlConfiguration yaml = new YamlConfiguration();
+        yaml.set("items.1", "not an item");
+        yaml.set("items.53", retained);
+        String damaged = yaml.saveToString();
+        store.seed(playerUuid.toString(), PAGE, damaged);
+
+        RemoteBagService.PageRead baseline = service.readPage(playerUuid, PAGE);
+        assertThat(baseline.getStatus()).isEqualTo(RemoteBagService.PageStatus.DAMAGED_SLOTS);
+        assertThat(baseline.getItems()).hasSize(54);
+        assertThat(baseline.getItems()[53]).isEqualTo(retained);
+        assertThat(service.savePage(playerUuid, PAGE, baseline.getItems(), baseline)).isNull();
+        assertThat(store.storedContents(playerUuid.toString(), PAGE)).isEqualTo(damaged);
     }
 
     @Test
@@ -148,58 +178,58 @@ class RemoteBagDeserializationTest {
 
     @Test
     @DisplayName("Under language: zh the skipped-slot line is the Chinese catalogue text")
-    void aSkippedSlotWarningFollowsTheLanguageSetting() {
-        when(mockPlugin.i18n(anyString())).thenAnswer(com.ultikits.plugins.remotebag.i18n.CatalogueText.answer("zh"));
+    void aSkippedSlotWarningFollowsTheLanguageSetting() throws Exception {
+        UltiRemoteBagTestHelper.setField(service, "bagText",
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("zh"));
         YamlConfiguration yaml = new YamlConfiguration();
         yaml.set("items.0", new ItemStack(Material.DIAMOND));
         yaml.set("items.not-a-slot", "garbage");
         store.seed(playerUuid.toString(), PAGE, yaml.saveToString());
-        String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_skipped_slot").replace("{PAGE}", String.valueOf(PAGE))
-                .replace("{REASON}", com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_skipped_slot_not_a_number"))
-                .replace("{KEY}", "not-a-slot");
+        String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_skipped_slot",
+                String.valueOf(PAGE), "not-a-slot",
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_skipped_slot_not_a_number"));
 
         service.loadBagIfNeeded(playerUuid);
 
         ArgumentCaptor<String> warned = ArgumentCaptor.forClass(String.class);
         verify(pluginLogger, atLeastOnce()).warn(warned.capture());
-        assertThat(warned.getAllValues()).contains(expected);
+        assertThat(warned.getAllValues()).contains(expected + pageLocation());
     }
 
     @Test
     @DisplayName("Under language: zh every skipped-slot reason, and an unreadable page, is the Chinese catalogue text")
-    void everyRoutedDeserializationLineIsTheCatalogueText() {
-        when(mockPlugin.i18n(anyString())).thenAnswer(com.ultikits.plugins.remotebag.i18n.CatalogueText.answer("zh"));
+    void everyRoutedDeserializationLineIsTheCatalogueText() throws Exception {
+        UltiRemoteBagTestHelper.setField(service, "bagText",
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("zh"));
         YamlConfiguration yaml = new YamlConfiguration();
         yaml.set("items.0", new ItemStack(Material.DIAMOND));
         yaml.set("items.-1", "garbage");
         yaml.set("items.07", "garbage");
         yaml.set("items.99999", "garbage");
         store.seed(playerUuid.toString(), PAGE, yaml.saveToString());
-        String line = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_skipped_slot").replace("{PAGE}", String.valueOf(PAGE));
-        String negative = line.replace("{REASON}", com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_skipped_slot_negative")).replace("{KEY}", "-1");
-        String padded = line.replace("{REASON}", com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_skipped_slot_not_canonical")).replace("{KEY}", "07");
-        String beyond = line.replace("{REASON}", com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_skipped_slot_beyond_max")
-                .replace("{MAX}", String.valueOf(com.ultikits.plugins.remotebag.config.RemoteBagConfig.MAX_ADDRESSABLE_SLOTS)))
-                .replace("{KEY}", "99999");
+        String negative = skippedSlot("log_skipped_slot_negative", "-1");
+        String padded = skippedSlot("log_skipped_slot_not_canonical", "07");
+        String beyond = skippedSlot("log_skipped_slot_beyond_max", "99999");
 
         service.loadBagIfNeeded(playerUuid);
 
         ArgumentCaptor<String> warned = ArgumentCaptor.forClass(String.class);
         verify(pluginLogger, atLeastOnce()).warn(warned.capture());
-        assertThat(warned.getAllValues()).contains(negative, padded, beyond);
+        assertThat(warned.getAllValues()).contains(negative + pageLocation(), padded + pageLocation(), beyond + pageLocation());
         assertThat(String.join("\n", warned.getAllValues())).doesNotContain("{MAX}");
     }
 
     @Test
     @DisplayName("Under language: zh a page whose stored data cannot be read is reported with the Chinese catalogue text")
-    void anUnreadablePageIsReportedInTheServerLanguage() {
-        when(mockPlugin.i18n(anyString())).thenAnswer(com.ultikits.plugins.remotebag.i18n.CatalogueText.answer("zh"));
+    void anUnreadablePageIsReportedInTheServerLanguage() throws Exception {
+        UltiRemoteBagTestHelper.setField(service, "bagText",
+                com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("zh"));
         store.seed(playerUuid.toString(), PAGE, "items: [unclosed\n  0: {");
         String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_bag_deserialize_failed");
 
         service.loadBagIfNeeded(playerUuid);
 
-        verify(pluginLogger).warn(org.mockito.ArgumentMatchers.any(Throwable.class), org.mockito.ArgumentMatchers.eq(expected));
+        verify(pluginLogger).warn(org.mockito.ArgumentMatchers.any(Throwable.class), org.mockito.ArgumentMatchers.eq(expected + pageLocation()));
     }
 
     @Test
@@ -367,17 +397,14 @@ class RemoteBagDeserializationTest {
     }
 
     @Test
-    @DisplayName("A page stored entirely inside the capacity loads at exactly the capacity")
-    void anInRangePageKeepsTheConfiguredSize() {
+    @DisplayName("A sparse page loads at the fixed persisted-slot capacity")
+    void anInRangePageUsesTheSameSizeAsAPageWithATail() {
         store.seed(playerUuid.toString(), PAGE, yamlWith(3, new ItemStack(Material.DIAMOND)));
 
         service.loadBagIfNeeded(playerUuid);
         ItemStack[] page = service.getBagPage(playerUuid, PAGE);
 
-        assertThat(page.length)
-                .as("control: with every index inside the capacity the array is exactly the "
-                        + "capacity, so the grow path above is a grow and not the default")
-                .isEqualTo(45);
+        assertThat(page).hasSize(54);
         assertThat(page[3]).isEqualTo(new ItemStack(Material.DIAMOND));
     }
 
@@ -396,9 +423,65 @@ class RemoteBagDeserializationTest {
                 .contains("minecraft:diamond");
     }
 
+    @Test
+    @DisplayName("Early-7.x pages containing serialized AIR entries decode cleanly as READY and rewrite without AIR")
+    void early7xPageWithSerializedAirEntriesReadsBackReadyAndCompactsOnSave() throws Exception {
+        YamlConfiguration seededYaml = new YamlConfiguration();
+        seededYaml.set("items.0", ItemStack.empty());
+        seededYaml.set("items.1", new ItemStack(Material.DIAMOND, 1));
+        seededYaml.set("items.2", new ItemStack(Material.AIR, 1));
+        seededYaml.set("items.45", new ItemStack(Material.EMERALD, 2));
+        for (int s = 3; s < 54; s++) {
+            if (s != 45) {
+                seededYaml.set("items." + s, ItemStack.empty());
+            }
+        }
+        store.seed(playerUuid.toString(), PAGE, seededYaml.saveToString());
+
+        RemoteBagService.PageRead read = service.readPage(playerUuid, PAGE);
+        assertThat(read.getStatus()).isEqualTo(RemoteBagService.PageStatus.READY);
+        assertThat(read.getDamagedSlots()).isEmpty();
+        assertThat(read.getItems()[0]).isNull();
+        assertThat(read.getItems()[2]).isNull();
+        assertThat(read.getItems()[1]).isEqualTo(new ItemStack(Material.DIAMOND, 1));
+        assertThat(read.getItems()[45]).isEqualTo(new ItemStack(Material.EMERALD, 2));
+
+        ItemStack[] edited = read.getItems().clone();
+        edited[10] = new ItemStack(Material.GOLD_INGOT, 3);
+        RemoteBagService.PageRead saved = service.savePage(playerUuid, PAGE, edited, read);
+        assertThat(saved).isNotNull();
+        assertThat(saved.isStored()).isTrue();
+
+        String compacted = store.storedContents(playerUuid.toString(), PAGE);
+        YamlConfiguration parsed = new YamlConfiguration();
+        parsed.loadFromString(compacted);
+        assertThat(parsed.getConfigurationSection("items").getKeys(false))
+                .containsExactlyInAnyOrder("1", "10", "45");
+        assertThat(compacted.toLowerCase(java.util.Locale.ROOT)).doesNotContain("air");
+
+        RemoteBagService.PageRead reread = service.readPage(playerUuid, PAGE);
+        assertThat(reread.getItems()[1]).isEqualTo(new ItemStack(Material.DIAMOND, 1));
+        assertThat(reread.getItems()[10]).isEqualTo(new ItemStack(Material.GOLD_INGOT, 3));
+        assertThat(reread.getItems()[45]).isEqualTo(new ItemStack(Material.EMERALD, 2));
+    }
+
     private String yamlWith(int slot, ItemStack item) {
         YamlConfiguration yaml = new YamlConfiguration();
         yaml.set("items." + slot, item);
         return yaml.saveToString();
+    }
+
+    /** The skipped-slot line for one reason, in the Chinese catalogue, as the service writes it. */
+    private String skippedSlot(String reasonKey, String slotKey) {
+        String reason = "log_skipped_slot_beyond_max".equals(reasonKey)
+                ? com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", reasonKey,
+                        String.valueOf(com.ultikits.plugins.remotebag.config.RemoteBagConfig.MAX_ADDRESSABLE_SLOTS))
+                : com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", reasonKey);
+        return com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "log_skipped_slot",
+                String.valueOf(PAGE), slotKey, reason);
+    }
+
+    private String pageLocation() {
+        return " (owner " + playerUuid + ", page " + PAGE + ")";
     }
 }

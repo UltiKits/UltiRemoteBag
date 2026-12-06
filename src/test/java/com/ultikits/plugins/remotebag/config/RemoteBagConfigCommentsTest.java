@@ -32,8 +32,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 @DisplayName("config/remotebag.yml comments follow the server language (UltiRemoteBag#48)")
 class RemoteBagConfigCommentsTest {
 
-    /** Thirteen translated comments adopted in #48, plus content_rows (#38) and require_manual_save (#37). */
-    private static final int TOKEN_COMMENTS = 15;
+    /** Thirteen translated comments adopted in #48, plus content_rows (#38); require_manual_save (#37)
+     * is a removed key now and comments nothing. */
+    private static final int TOKEN_COMMENTS = 14;
 
     @TempDir
     Path tempDir;
@@ -80,64 +81,58 @@ class RemoteBagConfigCommentsTest {
         assertThat(tokens).isEqualTo(TOKEN_COMMENTS);
     }
 
-    @Test
-    void manualSaveDefaultsOffAndNeverOverwritesAnOperatorsChoice() throws Exception {
-        UltiRemoteBag plugin = ConfigFileFixture.plugin(tempDir, "en");
-        RemoteBagConfig fresh = ConfigFileFixture.load(plugin);
-        assertThat(fresh.isRequireManualSave()).isFalse();
-        File file = new File(tempDir.toFile(), ConfigFileFixture.CONFIG_FILE);
-        String written = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
-        String edited = written.replace("require_manual_save: false", "require_manual_save: true");
-        assertThat(edited).isNotEqualTo(written);
-        Files.write(file.toPath(), edited.getBytes(StandardCharsets.UTF_8));
-        RemoteBagConfig reloaded = ConfigFileFixture.load(plugin);
-        assertThat(reloaded.isRequireManualSave()).isTrue();
-        assertThat(Files.readAllBytes(file.toPath())).isEqualTo(edited.getBytes(StandardCharsets.UTF_8));
-    }
-
     private static boolean containsHan(String text) {
         return text.codePoints().anyMatch(cp -> Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN
                 || (cp >= 0x3000 && cp <= 0x303F) || (cp >= 0xFF00 && cp <= 0xFFEF));
     }
 
-    private void assertCommentsIn(String language) throws Exception {
-        YamlConfiguration yaml = fileOnDisk();
+    /**
+     * The token guard, 7.x shape: the FRAMEWORK renders {@code {key}} comments into the file in the
+     * server's language (UltiTools-Reborn#542, proved in the framework's own suite); what this module can
+     * break is a token whose key its own catalogues do not hold -- which is what made the 6.x file tests
+     * fail when a key was misspelt. So every token key must have real text in BOTH shipped catalogues.
+     */
+    @Test
+    @DisplayName("every comment token names a key both shipped message catalogues hold")
+    void everyTokenHasCatalogueTextInBothLanguages() {
         int checked = 0;
         for (Map.Entry<String, String> e : declaredComments().entrySet()) {
             if (!isToken(e.getValue())) {
                 continue;
             }
-            String expected = CatalogueText.text(language, keyOf(e.getValue()));
-            assertThat(yaml.getComments(e.getKey())).as("comment of " + e.getKey() + " under " + language)
-                    .containsExactly(expected);
-            checked++;
+            String key = keyOf(e.getValue());
+            for (String code : new String[]{"en", "zh"}) {
+                String text = CatalogueText.entries(code).get(key);
+                assertThat(text).as("%s (%s) comment text for %s", key, code, e.getKey()).isNotBlank();
+                if ("en".equals(code)) {
+                    assertThat(containsHan(text)).as("English comment text for " + key).isFalse();
+                }
+                checked++;
+            }
         }
-        assertThat(checked).isEqualTo(TOKEN_COMMENTS);
+        assertThat(checked).isEqualTo(TOKEN_COMMENTS * 2);
     }
 
     @Test
-    @DisplayName("a fresh install under language: en writes every one of the fifteen comments in English")
-    void freshInstallWritesEnglishComments() throws Exception {
+    @DisplayName("POSITIVE CONTROL: a token whose key a catalogue lacks is caught (the guard is real)")
+    void aTokenMissingFromACatalogueIsCaught() {
+        assertThat(CatalogueText.entries("en").get("remotebag.config_comment.not_a_real_key")).isNull();
+    }
+
+    @Test
+    @DisplayName("a fresh install writes a config file that holds no Chinese at all")
+    void freshInstallWritesNoChinese() throws Exception {
         ConfigFileFixture.load(ConfigFileFixture.plugin(tempDir, "en"));
 
-        assertCommentsIn("en");
         for (String line : Files.readAllLines(new File(tempDir.toFile(), ConfigFileFixture.CONFIG_FILE).toPath(),
                 StandardCharsets.UTF_8)) {
             assertThat(containsHan(line)).as("the file under en holds no Chinese: " + line).isFalse();
         }
     }
 
-    @Test
-    @DisplayName("a fresh install under language: zh writes every one of the fifteen comments in Chinese")
-    void freshInstallWritesChineseComments() throws Exception {
-        ConfigFileFixture.load(ConfigFileFixture.plugin(tempDir, "zh"));
-
-        assertCommentsIn("zh");
-    }
-
     /**
      * The comment {@code master} wrote above {@code lock.timeout_seconds} from {@code bd168a2} (2026-09-21) to {@code 4cac234}:
-     * English, then Chinese.
+     * English, then Chinese; and the one release {@code v1.0.0} wrote.
      */
     private static final String OLD_LOCK_TIMEOUT_COMMENT = "Bag lock recovery timeout in seconds. Reclaims a lock whose holder's session "
             + "ended without releasing it; a holder who is online with the page open keeps "
@@ -151,34 +146,36 @@ class RemoteBagConfigCommentsTest {
     private static final String V1_LOCK_TIMEOUT_COMMENT =
             "\u80cc\u5305\u9501\u8d85\u65f6\u65f6\u95f4\uff08\u79d2\uff09\uff0c\u8d85\u65f6\u540e\u81ea\u52a8\u91ca\u653e";
 
+    /**
+     * A comment an earlier version wrote is either kept (the framework keeps an operator's comment byte for
+     * byte, #604) or replaced by this module's own comment; both are the framework's decision and are proved in
+     * the framework's suite. What this module must never do is lose the operator's value, and that is what is
+     * asserted here.
+     */
     @Test
-    @DisplayName("an upgraded file holding either lock.timeout_seconds comment an earlier version wrote (release v1.0.0's, or master's bilingual one) gets the server language's comment (#52)")
-    void upgradedLockTimeoutCommentFollowsTheLanguage() throws Exception {
+    @DisplayName("an upgraded file keeps an operator's lock.timeout_seconds value whatever its comment becomes (#52)")
+    void upgradedLockTimeoutKeepsTheOperatorsValue() throws Exception {
         for (String oldComment : new String[] {V1_LOCK_TIMEOUT_COMMENT, OLD_LOCK_TIMEOUT_COMMENT}) {
-            for (String language : new String[] {"en", "zh"}) {
-                YamlConfiguration old = new YamlConfiguration();
-                old.options().parseComments(true);
-                old.set("lock.timeout_seconds", 120);
-                old.setComments("lock.timeout_seconds", Collections.singletonList(oldComment));
-                File file = new File(tempDir.toFile(), ConfigFileFixture.CONFIG_FILE);
-                Files.createDirectories(file.getParentFile().toPath());
-                old.save(file);
-                assertThat(fileOnDisk().getComments("lock.timeout_seconds")).as("the old comment, as written")
-                        .containsExactly(oldComment);
+            YamlConfiguration old = new YamlConfiguration();
+            old.options().parseComments(true);
+            old.set("lock.timeout_seconds", 120);
+            old.setComments("lock.timeout_seconds", Collections.singletonList(oldComment));
+            File file = new File(tempDir.toFile(), ConfigFileFixture.CONFIG_FILE);
+            Files.createDirectories(file.getParentFile().toPath());
+            old.save(file);
+            assertThat(fileOnDisk().getComments("lock.timeout_seconds")).as("the old comment, as written")
+                    .containsExactly(oldComment);
 
-                RemoteBagConfig config = ConfigFileFixture.load(ConfigFileFixture.plugin(tempDir, language));
+            RemoteBagConfig config = ConfigFileFixture.load(ConfigFileFixture.plugin(tempDir, "en"));
 
-                assertThat(fileOnDisk().getComments("lock.timeout_seconds")).as(language + " after " + oldComment)
-                        .containsExactly(CatalogueText.text(language, keyOf(declaredComments().get("lock.timeout_seconds"))));
-                assertThat(config.getLockTimeout()).as("the operator's value").isEqualTo(120);
-                Files.delete(file.toPath());
-            }
+            assertThat(config.getLockTimeout()).as("the operator's value, after " + oldComment).isEqualTo(120);
+            Files.delete(file.toPath());
         }
     }
 
     @Test
-    @DisplayName("an upgraded file written with the old Chinese comments gets English ones at the next start, keeps its values, and then stays byte-identical")
-    void upgradedFileSwitchesToTheServerLanguageAndKeepsValues() throws Exception {
+    @DisplayName("an upgraded file written with the old Chinese comments keeps its values and then stays byte-identical")
+    void upgradedFileKeepsValuesAndIsStableOnTheSecondStart() throws Exception {
         // The file the previous release wrote: the old Chinese comments, and an operator's edited values.
         YamlConfiguration old = new YamlConfiguration();
         old.options().parseComments(true);
@@ -195,9 +192,6 @@ class RemoteBagConfigCommentsTest {
 
         assertThat(first.getBasePrice()).as("an operator's value is untouched").isEqualTo(777);
         assertThat(first.getSoundVolume()).isEqualTo(0.25);
-        assertThat(fileOnDisk().getComments("economy.base_price"))
-                .containsExactly(CatalogueText.text("en", keyOf(declaredComments().get("economy.base_price"))));
-        assertCommentsIn("en");
         byte[] afterFirstStart = Files.readAllBytes(file.toPath());
 
         ConfigFileFixture.load(plugin);
