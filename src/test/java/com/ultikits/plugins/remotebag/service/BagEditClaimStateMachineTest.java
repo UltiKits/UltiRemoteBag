@@ -1498,7 +1498,12 @@ class BagEditClaimStateMachineTest {
 
         // Write lands cleanly and settleCompletedWrite removes Kept BEFORE Bukkit ticks execute finishCommit/writeGateReleased.
         placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
-        awaitRenewerSettlement(serverA);
+        BagEditClaimService.WriteStatus writeStatus = activeStatusOf(editing);
+        assertThat(writeStatus).isNotNull();
+        awaitConditionThenFlushRenewer(serverA, "P3-1 write settles LANDED and keptWriteSettled is queued",
+                () -> writeStatus.getVerdict() == BagEditClaimService.WriteVerdict.LANDED
+                        && !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+        assertThat(mainThreadQueue(serverA)).isNotEmpty();
         assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE))
                 .as("P3-1 precondition: landed write already removed Kept").isFalse();
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD)).isEqualTo(1);
@@ -1820,7 +1825,10 @@ class BagEditClaimStateMachineTest {
         bagsA.set(StorageFaults.Mode.THROW);
 
         placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
-        awaitRenewerSettlement(serverA);
+        BagEditClaimService.WriteStatus p2aStatus = activeStatusOf(editing);
+        assertThat(p2aStatus).isNotNull();
+        awaitConditionOffMainThread("P2-1 order A kept write registered before commitTimeout",
+                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE));
         assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isTrue();
 
         // Timeout fires: container moves to FAILED, while writeGateReleased(UNKNOWN) pauses in heldWriteGateTasks.
@@ -1831,7 +1839,9 @@ class BagEditClaimStateMachineTest {
         // DB heals and LANDED settles off main thread BEFORE paused writeGateReleased executes; keptWriteSettled waits in mainThreadTasks.
         bagsA.heal();
         backgroundPassOffMainThreadUntil(serverA, "kept write lands after timeout",
-                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE)
+                        && p2aStatus.getVerdict() == BagEditClaimService.WriteVerdict.LANDED
+                        && !mainThreadQueue(serverA).isEmpty());
         drainPlayerMessages(owner);
 
         // Arrival order A: writeGateReleased(UNKNOWN) runs FIRST, then queued keptWriteSettled runs SECOND.
@@ -1878,14 +1888,19 @@ class BagEditClaimStateMachineTest {
         bagsA.set(StorageFaults.Mode.THROW);
 
         placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
-        awaitRenewerSettlement(serverA);
+        BagEditClaimService.WriteStatus p2bStatus = activeStatusOf(editing);
+        assertThat(p2bStatus).isNotNull();
+        awaitConditionOffMainThread("P2-1 order B kept write registered before commitTimeout",
+                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE));
         servers.live().getScheduler().performTicks(160L);
         assertThat(container.state()).isEqualTo(ContainerState.FAILED);
         assertThat(heldWriteGateTasks).hasSize(1);
 
         bagsA.heal();
         backgroundPassOffMainThreadUntil(serverA, "kept write lands after timeout",
-                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE)
+                        && p2bStatus.getVerdict() == BagEditClaimService.WriteVerdict.LANDED
+                        && !mainThreadQueue(serverA).isEmpty());
         drainPlayerMessages(owner);
 
         // Arrival order B: keptWriteSettled(LANDED) runs FIRST while writeGateReleased(UNKNOWN) still sits queued.
@@ -1924,7 +1939,8 @@ class BagEditClaimStateMachineTest {
         // Take-out fails on DB -> kept(uncertain=true), empty putIns, container stays COMMITTING (window still editable).
         editing.pickUp(SLOT);
         SharedDatabaseServers.returnCursorToInventory(owner);
-        awaitRenewerSettlement(serverA);
+        awaitConditionOffMainThread("P2-2 ABANDONED kept write registered",
+                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE));
         assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isTrue();
 
         // External server takes over after full timeout -> hold receipt read so claimLost executes on main thread first.
@@ -1985,7 +2001,8 @@ class BagEditClaimStateMachineTest {
         bagsA.set(StorageFaults.Mode.COMMIT_THEN_THROW);
 
         placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
-        awaitRenewerSettlement(serverA);
+        awaitConditionOffMainThread("P2-2 LANDED kept write registered",
+                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE));
         assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isTrue();
 
         Window look = serverB.openAsAdmin(admin, ownerId(), PAGE);
@@ -2051,7 +2068,10 @@ class BagEditClaimStateMachineTest {
 
         editing.pickUp(SLOT);
         SharedDatabaseServers.returnCursorToInventory(owner);
-        awaitRenewerSettlement(serverA);
+        BagEditClaimService.WriteStatus parityAStatus = activeStatusOf(editing);
+        assertThat(parityAStatus).isNotNull();
+        awaitConditionOffMainThread("REFUSED parity A kept write registered",
+                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE));
         servers.live().getScheduler().performTicks(160L);
         assertThat(container.state()).isEqualTo(ContainerState.FAILED);
         assertThat(heldWriteGateTasks).hasSize(1);
@@ -2059,7 +2079,9 @@ class BagEditClaimStateMachineTest {
         servers.writePageElsewhere(ownerId(), PAGE, pageWith(OTHER_SLOT, new ItemStack(Material.GOLD_INGOT)));
         bagsA.heal();
         backgroundPassOffMainThreadUntil(serverA, "refused write settles after timeout",
-                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE)
+                        && parityAStatus.getVerdict() == BagEditClaimService.WriteVerdict.REFUSED
+                        && !mainThreadQueue(serverA).isEmpty());
         drainPlayerMessages(owner);
 
         // settlementFirst BEFORE paused writeGateReleased(UNKNOWN): emits msg_save_failed once immediately, then writeGate ignores dup.
@@ -2104,7 +2126,10 @@ class BagEditClaimStateMachineTest {
 
         editing.pickUp(SLOT);
         SharedDatabaseServers.returnCursorToInventory(owner);
-        awaitRenewerSettlement(serverA);
+        BagEditClaimService.WriteStatus parityBStatus = activeStatusOf(editing);
+        assertThat(parityBStatus).isNotNull();
+        awaitConditionOffMainThread("REFUSED parity B kept write registered",
+                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE));
         servers.live().getScheduler().performTicks(160L);
         assertThat(container.state()).isEqualTo(ContainerState.FAILED);
         assertThat(heldWriteGateTasks).hasSize(1);
@@ -2112,7 +2137,9 @@ class BagEditClaimStateMachineTest {
         servers.writePageElsewhere(ownerId(), PAGE, pageWith(OTHER_SLOT, new ItemStack(Material.GOLD_INGOT)));
         bagsA.heal();
         backgroundPassOffMainThreadUntil(serverA, "refused write settles after timeout",
-                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE)
+                        && parityBStatus.getVerdict() == BagEditClaimService.WriteVerdict.REFUSED
+                        && !mainThreadQueue(serverA).isEmpty());
         drainPlayerMessages(owner);
 
         // writeGateFirst BEFORE queued keptWriteSettled: emits msg_save_failed once immediately, then keptWriteSettled ignores dup.
@@ -2174,7 +2201,8 @@ class BagEditClaimStateMachineTest {
 
         editing.pickUp(SLOT);
         SharedDatabaseServers.returnCursorToInventory(owner);
-        awaitRenewerSettlement(serverA);
+        awaitConditionOffMainThread("WriteStatus test kept write registered",
+                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE));
         BagEditClaimService.WriteStatus status = (BagEditClaimService.WriteStatus)
                 UltiRemoteBagTestHelper.getField(editing.gui, "activeWriteStatus");
         assertThat(status).isNotNull();
@@ -2185,7 +2213,8 @@ class BagEditClaimStateMachineTest {
         servers.writePageElsewhere(ownerId(), PAGE, pageWith(OTHER_SLOT, new ItemStack(Material.GOLD_INGOT)));
         bagsA.heal();
         backgroundPassOffMainThreadUntil(serverA, "refused write settles",
-                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE)
+                        && status.getVerdict() == BagEditClaimService.WriteVerdict.REFUSED);
         assertThat(status.getVerdict()).isEqualTo(BagEditClaimService.WriteVerdict.REFUSED);
         assertThat(status.isPutInsReturned()).isFalse();
 
@@ -2211,14 +2240,18 @@ class BagEditClaimStateMachineTest {
             // Opening also initializes realClaims.storage so the spy shares the tracked executor.
             Window editing = serverA.openAsOwner(owner, PAGE);
             assertThat(editing.isEdit()).as(consumer + ": owner edits").isTrue();
+            serverA.manualPassesOnly();
             BagEditClaimService spiedClaims = org.mockito.Mockito.spy(realClaims);
             UltiRemoteBagTestHelper.setField(serverA.lockService, "claimService", spiedClaims);
-            serverA.manualPassesOnly();
             UltiRemoteBagTestHelper.setFieldIfPresent(spiedClaims, "callDeadlineMillis", 10_000L);
             drainPlayerMessages(owner);
 
             bagsA.set(StorageFaults.Mode.HANG);
             placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+            BagEditClaimService.WriteStatus writeStatus = activeStatusOf(editing);
+            java.util.concurrent.CompletableFuture<?> inFlight = inFlightCommitOf(editing);
+            assertThat(writeStatus).isNotNull();
+            assertThat(inFlight).isNotNull();
             // Advance 6000ms (120 ticks) so commitTimeout (~7000ms) will fire BEFORE awaitStageWithin's 2000ms timer.
             servers.live().getScheduler().performTicks(120L);
 
@@ -2237,11 +2270,18 @@ class BagEditClaimStateMachineTest {
                 hasKeptCalls.incrementAndGet();
                 try {
                     bagsA.heal();
-                    awaitRenewerSettlement(serverA);
-                    if (realClaims.hasKeptWrite(ownerId(), PAGE)) {
-                        serverA.renewOffMainThread();
-                        awaitRenewerSettlement(serverA);
-                    }
+                    awaitConditionOffMainThread(consumer + ": settle inside hasKeptWrite hook", () -> {
+                        if (realClaims.isSaveAwaitingRetry(ownerId(), PAGE)) {
+                            try {
+                                serverA.renewOffMainThread();
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                                return false;
+                            }
+                        }
+                        return writeStatus.getVerdict() == BagEditClaimService.WriteVerdict.LANDED
+                                && !realClaims.hasKeptWrite(ownerId(), PAGE);
+                    });
                     Object keptNow = invocation.callRealMethod();
                     if (!Boolean.FALSE.equals(keptNow)) {
                         throw new AssertionError(consumer + ": expected Kept=false inside hasKeptWrite hook, got " + keptNow);
@@ -2259,11 +2299,19 @@ class BagEditClaimStateMachineTest {
                 throw new AssertionError("hasKeptWrite hook failed", hookError.get());
             }
             bagsA.heal();
-            awaitRenewerSettlement(serverA);
-            if (serverA.claimService.hasKeptWrite(ownerId(), PAGE)) {
-                backgroundPassOffMainThreadUntil(serverA, consumer + ": kept write settles after heal",
-                        () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
-            }
+            awaitConditionThenFlushRenewer(serverA, consumer + ": healed write settles LANDED with zero kept", () -> {
+                if (realClaims.isSaveAwaitingRetry(ownerId(), PAGE)) {
+                    try {
+                        serverA.advance(TIMEOUT_MS / 3 + 1);
+                        serverA.renewOffMainThread();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    }
+                }
+                return writeStatus.getVerdict() == BagEditClaimService.WriteVerdict.LANDED
+                        && !serverA.claimService.hasKeptWrite(ownerId(), PAGE);
+            });
             servers.live().getScheduler().performTicks(4L);
             serverA.runMainThread();
 
@@ -2308,13 +2356,18 @@ class BagEditClaimStateMachineTest {
         drainPlayerMessages(owner);
 
         StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
-                .onlyMethods("updateIf").whileHangArmed(serverA::hangArmed);
+                .onlyMethods("updateIf");
         faults.add(bagsA);
         try {
             bagsA.set(delayedPastTwoSeconds ? StorageFaults.Mode.THROW : StorageFaults.Mode.HANG);
             placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+            BagEditClaimService.WriteStatus p22Status = activeStatusOf(editing);
+            java.util.concurrent.CompletableFuture<?> p22InFlight = inFlightCommitOf(editing);
+            assertThat(p22Status).isNotNull();
+            assertThat(p22InFlight).isNotNull();
             if (delayedPastTwoSeconds) {
-                awaitRenewerSettlement(serverA);
+                awaitConditionOffMainThread("delayed >2s Save write kept and awaiting retry",
+                        () -> serverA.claimService.isSaveAwaitingRetry(ownerId(), PAGE));
             }
             clickWithoutTickWait(editing, SharedDatabaseServers.TOOLBAR_SAVE_SLOT);
             // Let the framework's UI pump deliver the toolbar Save click before closing the window.
@@ -2326,11 +2379,15 @@ class BagEditClaimStateMachineTest {
             bagsA.heal();
             if (delayedPastTwoSeconds) {
                 backgroundPassOffMainThreadUntil(serverA, "delayed kept retry lands after close",
-                        () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+                        () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE)
+                                && p22Status.getVerdict() == BagEditClaimService.WriteVerdict.LANDED
+                                && !mainThreadQueue(serverA).isEmpty());
                 serverA.runMainThread();
             } else {
-                awaitRenewerSettlement(serverA);
-                servers.live().getScheduler().performTicks(4L);
+                awaitConditionThenFlushRenewer(serverA, "fast <2s Save write resolves LANDED",
+                        () -> p22Status.getVerdict() == BagEditClaimService.WriteVerdict.LANDED);
+                awaitTicksUntil("fast <2s Save commit stage finishes after heal", p22InFlight::isDone);
+                servers.live().getScheduler().performTicks(2L);
                 serverA.runMainThread();
             }
 
@@ -2367,7 +2424,10 @@ class BagEditClaimStateMachineTest {
         try {
             bagsA.set(StorageFaults.Mode.THROW);
             placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
-            awaitRenewerSettlement(serverA);
+            BagEditClaimService.WriteStatus controlStatus = activeStatusOf(editing);
+            assertThat(controlStatus).isNotNull();
+            awaitConditionOffMainThread("unrequested close write kept and awaiting retry",
+                    () -> serverA.claimService.isSaveAwaitingRetry(ownerId(), PAGE));
             owner.closeInventory();
             servers.live().getScheduler().performTicks(45L);
             serverA.runMainThread();
@@ -2375,7 +2435,9 @@ class BagEditClaimStateMachineTest {
 
             bagsA.heal();
             backgroundPassOffMainThreadUntil(serverA, "unrequested close kept retry lands",
-                    () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+                    () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE)
+                            && controlStatus.getVerdict() == BagEditClaimService.WriteVerdict.LANDED
+                            && !mainThreadQueue(serverA).isEmpty());
             serverA.runMainThread();
 
             List<String> afterLanded = drainPlayerMessages(owner);
@@ -2409,18 +2471,22 @@ class BagEditClaimStateMachineTest {
         drainPlayerMessages(owner);
 
         StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
-                .onlyMethods("updateIf").whileHangArmed(serverA::hangArmed);
+                .onlyMethods("updateIf");
         faults.add(bagsA);
         try {
             bagsA.set(StorageFaults.Mode.HANG);
             placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+            BagEditClaimService.WriteStatus p3Status = activeStatusOf(editing);
+            assertThat(p3Status).isNotNull();
             clickWithoutTickWait(editing, SharedDatabaseServers.TOOLBAR_SAVE_SLOT);
 
             // Page 1 lands cleanly while inFlightCommit ticks haven't run yet; page 2 remains pending.
             bagsA.heal();
-            awaitRenewerSettlement(serverA);
+            awaitConditionThenFlushRenewer(serverA, "P3 page 1 resolves LANDED while page 2 stays pending",
+                    () -> p3Status.getVerdict() == BagEditClaimService.WriteVerdict.LANDED);
             serverA.command().saveBag(owner);
-            servers.live().getScheduler().performTicks(4L);
+            awaitTicksUntil("P3 page 1 write gate finishes", () -> editing.gui.isWriteSettled());
+            servers.live().getScheduler().performTicks(2L);
             serverA.runMainThread();
 
             List<String> msgs = drainPlayerMessages(owner);
@@ -2455,7 +2521,10 @@ class BagEditClaimStateMachineTest {
         try {
             bagsA.set(StorageFaults.Mode.THROW);
             placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
-            awaitRenewerSettlement(serverA);
+            BagEditClaimService.WriteStatus refusalCloseStatus = activeStatusOf(editing);
+            assertThat(refusalCloseStatus).isNotNull();
+            awaitConditionOffMainThread("P2-2 refusal write kept and awaiting retry",
+                    () -> serverA.claimService.isSaveAwaitingRetry(ownerId(), PAGE));
             clickWithoutTickWait(editing, SharedDatabaseServers.TOOLBAR_SAVE_SLOT);
             servers.live().getScheduler().performTicks(1L);
             owner.closeInventory();
@@ -2467,7 +2536,9 @@ class BagEditClaimStateMachineTest {
             servers.writePageElsewhere(ownerId(), PAGE, pageWith(SLOT, new ItemStack(Material.DIAMOND)));
             bagsA.heal();
             backgroundPassOffMainThreadUntil(serverA, "delayed kept retry refused after close",
-                    () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+                    () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE)
+                            && refusalCloseStatus.getVerdict() == BagEditClaimService.WriteVerdict.REFUSED
+                            && !mainThreadQueue(serverA).isEmpty());
             serverA.claimService.drainReturns();
             servers.live().getScheduler().performTicks(4L);
             serverA.runMainThread();
@@ -2501,19 +2572,22 @@ class BagEditClaimStateMachineTest {
         UltiRemoteBagTestHelper.setField(editing.gui, "scheduler", gateGlobalExecute(realScheduler, holdGuiGlobal, held));
 
         StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
-                .onlyMethods("updateIf").whileHangArmed(serverA::hangArmed);
+                .onlyMethods("updateIf");
         faults.add(bagsA);
         try {
             bagsA.set(StorageFaults.Mode.HANG);
             placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+            BagEditClaimService.WriteStatus symStatus = activeStatusOf(editing);
+            assertThat(symStatus).isNotNull();
             clickWithoutTickWait(editing, SharedDatabaseServers.TOOLBAR_SAVE_SLOT);
             servers.live().getScheduler().performTicks(1L);
 
             bagsA.heal();
-            awaitRenewerSettlement(serverA);
+            awaitConditionThenFlushRenewer(serverA, "P3 symmetric write settles LANDED",
+                    () -> symStatus.getVerdict() == BagEditClaimService.WriteVerdict.LANDED);
             // Pump finishCommit so saveButtonClicked's awaitStageWithin delivers msg_bag_saved synchronously while
             // writeGateReleased (clearing activeWriteStatus) stays paused in held.
-            servers.live().getScheduler().performTicks(4L);
+            awaitTicksUntil("P3 symmetric finishCommit queues writeGateReleased into held", () -> !held.isEmpty());
             assertThat(held).hasSize(1);
             List<String> toolbarMsgs = drainPlayerMessages(owner);
             assertThat(toolbarMsgs).containsExactly("msg_bag_saved");
@@ -2549,26 +2623,46 @@ class BagEditClaimStateMachineTest {
 
         Window editing = serverA.openAsOwner(owner, PAGE);
         assertThat(editing.isEdit()).isTrue();
+        serverA.runMainThread();
         drainPlayerMessages(owner);
 
         // Bump stored page with distinct contents concurrently so updateIf refuses with net put-in [EMERALD].
         servers.writePageElsewhere(ownerId(), PAGE, pageWith(SLOT, new ItemStack(Material.DIAMOND)));
 
         StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator")
-                .onlyMethods("updateIf").whileHangArmed(serverA::hangArmed);
+                .onlyMethods("updateIf");
         faults.add(bagsA);
         try {
             bagsA.set(StorageFaults.Mode.HANG);
             placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+            BagEditClaimService.WriteStatus writeStatus = activeStatusOf(editing);
+            java.util.concurrent.CompletableFuture<?> inFlight = inFlightCommitOf(editing);
+            assertThat(writeStatus).isNotNull();
+            assertThat(inFlight).isNotNull();
             serverA.command().saveBag(owner);
 
             bagsA.heal();
-            awaitRenewerSettlement(serverA);
+            // Do not advance either callback group until REFUSED settlement, refund submission,
+            // and keptWriteSettled main-thread queueing are all durably observable.
+            awaitConditionThenFlushRenewer(serverA,
+                    order + ": write resolves REFUSED, kept clears, and settlement finishes",
+                    () -> writeStatus.getVerdict() == BagEditClaimService.WriteVerdict.REFUSED
+                            && writeStatus.isPutInsReturned()
+                            && !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+            assertThat(mainThreadQueue(serverA))
+                    .as(order + ": keptWriteSettled is queued on server main thread after REFUSED").isNotEmpty();
+
             if ("windowFirst".equals(order)) {
                 serverA.runMainThread();
-                servers.live().getScheduler().performTicks(4L);
+                assertThat(inFlight.isDone())
+                        .as("windowFirst: /bag save callback still pending before scheduler ticks run").isFalse();
+                awaitTicksUntil("windowFirst: finishCommit completes /bag save callback", inFlight::isDone);
+                servers.live().getScheduler().performTicks(2L);
             } else {
-                servers.live().getScheduler().performTicks(4L);
+                awaitTicksUntil("commandFirst: finishCommit completes /bag save callback", inFlight::isDone);
+                servers.live().getScheduler().performTicks(2L);
+                assertThat(mainThreadQueue(serverA))
+                        .as("commandFirst: queued keptWriteSettled still pending before runMainThread").isNotEmpty();
                 serverA.runMainThread();
             }
             serverA.claimService.drainReturns();
@@ -2588,6 +2682,65 @@ class BagEditClaimStateMachineTest {
         } finally {
             bagsA.heal();
         }
+    }
+
+    private static BagEditClaimService.WriteStatus activeStatusOf(Window window) {
+        try {
+            return (BagEditClaimService.WriteStatus)
+                    UltiRemoteBagTestHelper.getField(window.gui, "activeWriteStatus");
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static java.util.concurrent.CompletableFuture<?> inFlightCommitOf(Window window) {
+        try {
+            return (java.util.concurrent.CompletableFuture<?>)
+                    UltiRemoteBagTestHelper.getField(window.gui, "inFlightCommit");
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static java.util.Queue<Runnable> mainThreadQueue(Server server) {
+        try {
+            return (java.util.Queue<Runnable>)
+                    UltiRemoteBagTestHelper.getField(server, "mainThreadTasks");
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static void awaitConditionThenFlushRenewer(Server server, String what,
+                                                       java.util.function.BooleanSupplier condition) {
+        awaitConditionOffMainThread(what, condition);
+        try {
+            java.util.concurrent.ScheduledExecutorService renewer =
+                    (java.util.concurrent.ScheduledExecutorService) UltiRemoteBagTestHelper.getField(
+                            server.claimService, "renewer");
+            if (renewer != null && !renewer.isShutdown()) {
+                renewer.submit(() -> {}).get(10L, java.util.concurrent.TimeUnit.SECONDS);
+            }
+        } catch (Exception e) {
+            throw new IllegalStateException("renewer barrier failed while awaiting: " + what, e);
+        }
+    }
+
+    private static void awaitConditionOffMainThread(String what, java.util.function.BooleanSupplier condition) {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10L);
+        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+            java.util.concurrent.locks.LockSupport.parkNanos(500_000L);
+        }
+        assertThat(condition.getAsBoolean()).as(what).isTrue();
+    }
+
+    private void awaitTicksUntil(String what, java.util.function.BooleanSupplier condition) {
+        for (int tick = 0; tick < 40 && !condition.getAsBoolean(); tick++) {
+            servers.live().getScheduler().performTicks(1L);
+        }
+        assertThat(condition.getAsBoolean()).as(what).isTrue();
     }
 
     private void awaitRenewerSettlement(Server server) throws Exception {
