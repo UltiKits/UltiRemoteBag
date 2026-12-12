@@ -2,6 +2,7 @@ package com.ultikits.plugins.remotebag.service;
 
 import com.ultikits.plugins.remotebag.commands.BagCommand;
 import com.ultikits.plugins.remotebag.entity.RemoteBagEditClaim;
+import com.ultikits.plugins.remotebag.entity.RemoteBagRefund;
 import com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI;
 import com.ultikits.plugins.remotebag.UltiRemoteBag;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers;
@@ -764,6 +765,59 @@ class BagStorageFailureTest {
         serverB.runMainThread();
         serverA.join(owner);
         serverA.runMainThread();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isOne();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "queued,false", "queued,true", "before,false", "before,true", "after,false", "after,true"
+    })
+    void refundHandoffCanBeCancelledBeforeDelivery(String timing, boolean stop) throws Exception {
+        queueOfflineRefund();
+        Thread main = Thread.currentThread();
+        AtomicBoolean onMain = new AtomicBoolean();
+        StorageFaults update = refundFault(serverA, "updateIf")
+                .onceBefore(() -> onMain.set(Thread.currentThread() == main));
+        StorageFaults blocked = null;
+        if ("before".equals(timing)) {
+            blocked = update.onlyFirstArgument(row -> Thread.currentThread() != main
+                    && ((RemoteBagRefund) row).getDelivery().startsWith("claim:")).set(StorageFaults.Mode.HANG);
+        } else if ("after".equals(timing)) {
+            update.set(StorageFaults.Mode.COMMIT_THEN_THROW);
+            blocked = refundFault(serverA, "getById").onlyFirstArgument(id -> Thread.currentThread() != main)
+                    .set(StorageFaults.Mode.HANG);
+        }
+        serverA.runMainThread();
+        serverA.join(owner);
+        servers.awaitStorageCallsSettled();
+        serverA.mainThreadTasks.remove().run(); // Start the claim, leaving its inventory callback queued.
+        assertThat(onMain.get()).as("payment update ran on the server thread").isFalse();
+        if (blocked == null) {
+            servers.awaitStorageCallsSettled();
+        } else {
+            assertThat(blocked.awaitHung(1)).isTrue();
+        }
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isZero();
+        if (stop) {
+            serverA.shutdown();
+        } else {
+            serverA.quit(owner);
+            owner.reconnect();
+        }
+        var store = serverB.plugin.getDataOperator(RemoteBagRefund.class);
+        assertThat(waitUntil(() -> store.getAll().getFirst().getDelivery().startsWith("due:")))
+                .as("another server can claim the unpaid refund").isTrue();
+        serverB.runStorageCallsInline();
+        serverB.join(owner);
+        serverB.runMainThread();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isOne();
+        if (blocked != null) {
+            blocked.heal();
+        }
+        servers.awaitStorageCallsSettled();
+        serverA.runMainThread();
+        serverB.join(owner);
+        serverB.runMainThread();
         assertThat(count(owner.getInventory(), Material.EMERALD)).isOne();
     }
 

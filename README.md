@@ -292,7 +292,7 @@ With MySQL shared by several servers (UltiKits/UltiRemoteBag#54):
     content. Kept saves survive the player quitting and reopening; when the module stops it keeps trying for five
     seconds and logs, with their items, the saves it could not write. With a database that does not answer at all,
     shutdown can spend about 13 seconds waiting for storage and background work. Allow up to two seconds to
-    stop renewals, five to flush saves, two to decide uncertain saves, two to store confirmed refunds and two
+    stop renewals, five to flush saves, two to decide uncertain saves, two to store or release refunds and two
     to release claims.
     Already-running background releases share that final release deadline; the module waits for them before stopping
     the storage pool, but a database call that still does not answer can leave a claim until its normal timeout.
@@ -310,8 +310,8 @@ With MySQL shared by several servers (UltiKits/UltiRemoteBag#54):
     missing from the bag. An offline player can collect them on any server sharing the database.
   - Set a socket or statement timeout on your MySQL connection (for example `socketTimeout` in the JDBC URL) if your
     server's network can leave a connection half-open: the framework does not set one, and a call on such a
-    connection otherwise waits for TCP keep-alive. The conditional refund update runs on the server thread, so a slow
-    database can delay play. A connection lost in the middle of a save also leaves the page's claim row locked on the
+    connection otherwise waits for TCP keep-alive. Refund claims run on the storage pool. Only the server
+    thread hands items to the player. A connection lost in the middle of a save also leaves the page's claim row locked on the
     database until the database drops that session, so no server can take the page over meanwhile. MySQL's
     `wait_timeout` (default 28800 s, eight hours) is what ends such a dead session and frees its locks: set it
     moderately. `innodb_lock_wait_timeout` only limits how long other servers wait for the lock on each attempt.
@@ -351,9 +351,11 @@ the bag tables by hand while servers are running.
   They survive a normal restart when storage is available. Players receive them on their next join to a
   server using that database. If the refund arrives after the join check, the server checks again about
   every ten seconds while the player is online. JSON storage belongs to one server.
-  Keep paid records so a delayed retry cannot issue the same refund again. A paid record shows that a
-  server claimed the refund. A lost database response or a crash before inventory delivery can still
-  prevent the player from receiving it.
+  After a lost response, the server checks its unique claim token before handing over items. If the
+  player disconnects or the server stops normally before delivery, the server releases the unpaid refund
+  for collection. Keep paid IDs so a delayed retry cannot issue the same refund again. If the database is
+  unavailable during release or the server crashes during delivery, check the inventory and return logs
+  before intervening. A claim token alone does not prove that inventory delivery finished.
 - **A protection plugin can cancel a refund drop.** If returned items do not fit in the player's inventory and a
   third-party plugin cancels their `ItemSpawnEvent`, they may be lost; UltiRemoteBag does not bypass that protection
   (see also [UltiTools-Reborn#1215](https://github.com/UltiKits/UltiTools-Reborn/issues/1215)).
@@ -395,7 +397,7 @@ the bag tables by hand while servers are running.
   not one transaction; with one server that changes nothing.
 - **Manual reimbursement after an outage or crash.** If shutdown cannot confirm a refund insert or a
   delivery logs an error, check the bag, refund record, return logs and player inventory before reimbursing
-  anyone. A refund marked `due` can still be delivered automatically.
+  anyone. Refunds marked `due` or `due:<version>` can still be delivered automatically.
 - **Moving an item between two slots on the same page performs two consecutive writes**: Picking an item up triggers an immediate save before placing it into another slot starts a second save, so clicking the second slot before the first write finishes temporarily blocks the move with a saving-in-progress notice while items stay conserved; pause briefly and click again, and note that if a single-click cursor or hotbar swap is refused by the database, only the added items are returned while items already taken out stay in the player's inventory.
 - **Player inventory saves and the bag database are not one transaction**: Updating a player's own inventory files and writing to the bag database occur in separate storage systems, so abruptly killing or crashing the server between an item move (or return) and either side flushing to disk can leave one side saved without the other while normal operation and clean shutdowns conserve every item; always stop the server cleanly and check both inventory and bag records after a crash.
 - **Third-party plugins cancelling inventory clicks leave a temporary copy on screen**: When another plugin cancels or intercepts clicks or drags in an open bag GUI, unapproved moves never write to storage and items stay conserved, though the client window can briefly display an out-of-sync copy until clicking **Refresh** or closing and reopening reloads the page; exempt bag GUIs from plugins that cancel or rewrite chest interactions.
@@ -418,8 +420,8 @@ the bag tables by hand while servers are running.
 本服务器的会话且计数器仍是其最后确认的值时推进计数器，再在页面仍是窗口读取时的内容时写入页面，并记录这次保存已写入；因此在 SQLite 和 MySQL 上，
 保存只会在本服务器持有该页占用时生效，无论它多晚执行——另一台服务器接手之后，被耽搁的保存不会写入任何内容；报告了数据库错误的保存是否实际已写入，
 从这条记录中读取而不是猜测：重试和占用丢失后的放弃都只在该保存的事务结束后读取（占用行的锁保证这一顺序）；模块停止时，在先锁定占用行的事务中读取，因此会等待仍在数据库上运行的保存（MySQL 的 `socketTimeout` 可能放弃一个随后被数据库提交的保存）。在停止期限内无法判定的保存不会被归还，而是连同物品作为未判定记录在日志中。如果服务器网络可能留下半开连接，请为 MySQL 连接设置套接字或语句超时（例如 JDBC URL 中的
-`socketTimeout`），框架本身不设置；保存进行中断开的连接还会让该页的占用行在数据库上保持锁定，直到数据库丢弃该会话，期间任何服务器都无法接手该页——结束这种失效会话并释放其锁的是 MySQL 的 `wait_timeout`（默认 28800 秒，即八小时），请将其设为适中的值；`innodb_lock_wait_timeout` 只限制其他服务器每次等待该锁的时长。升级无需迁移。已知限制（均为罕见情况，均会记录日志）。运维建议：让共享数据库保持响应迅速、与每台服务器之间低延迟；为 MySQL 设置 `socketTimeout` 和适中的 `wait_timeout`；共享数据库的所有服务器一起升级；服务器运行时不要手动编辑背包数据表。一、本模块以外的写入者（滚动升级期间仍运行旧版本模块的服务器、写 `remote_bags` 的其他插件、手动编辑数据表）在窗口打开时改动该页：保存被拒绝、放入的物品归还，但该会话中取出的物品可能出现两份。二、取得编辑占用时数据库非常慢：占用调用等待超过约两秒后，只有随后的页面内容读取成功才会只读打开（内容读取超时则拒绝打开）；如果这次缓慢的占用调用在玩家迅速重新打开同一页之后才完成，重新打开的窗口可能失去占用，在罕见情况下玩家从中取出的物品可能出现两份。三、某台服务器与其他服务器仍可访问的数据库断开整整一个 `lock.timeout_seconds`（或整个服务器进程冻结这么久）：另一台服务器接手该页；断开的服务器在第一次续期失败时窗口变为只读，数据库恢复后归还放入的物品，自上次保存到变为只读之间（断开后最多约半个超时）取出的物品可能出现两份。四、数据库故障期间停止服务器时，若无法确定保存结果，请核对日志和背包数据。崩溃可能导致未保存的存入物品丢失或取出物品重复。正常停服时，写入已确认退款最多额外等待两秒，总等待时间约 13 秒。
-五、已确认的离线退款单独存入 `remote_bag_refunds`。存储可用时，正常重启后仍可在使用同一数据库的任一服务器领取。若退款在登录检查后才写入，服务器约每十秒为在线玩家补查一次。请保留已领取记录，以免延迟重试重复退款。`paid` 表示服务器已认领，数据库响应丢失或发放前崩溃仍可能导致玩家未收到物品。若停服时无法确认写入或发放报错，手动补偿前请核对背包、退款记录、发放日志和玩家物品栏。`due` 状态的退款仍可能自动发放。
+`socketTimeout`），框架本身不设置；保存进行中断开的连接还会让该页的占用行在数据库上保持锁定，直到数据库丢弃该会话，期间任何服务器都无法接手该页——结束这种失效会话并释放其锁的是 MySQL 的 `wait_timeout`（默认 28800 秒，即八小时），请将其设为适中的值；`innodb_lock_wait_timeout` 只限制其他服务器每次等待该锁的时长。升级无需迁移。已知限制（均为罕见情况，均会记录日志）。运维建议：让共享数据库保持响应迅速、与每台服务器之间低延迟；为 MySQL 设置 `socketTimeout` 和适中的 `wait_timeout`；共享数据库的所有服务器一起升级；服务器运行时不要手动编辑背包数据表。一、本模块以外的写入者（滚动升级期间仍运行旧版本模块的服务器、写 `remote_bags` 的其他插件、手动编辑数据表）在窗口打开时改动该页：保存被拒绝、放入的物品归还，但该会话中取出的物品可能出现两份。二、取得编辑占用时数据库非常慢：占用调用等待超过约两秒后，只有随后的页面内容读取成功才会只读打开（内容读取超时则拒绝打开）；如果这次缓慢的占用调用在玩家迅速重新打开同一页之后才完成，重新打开的窗口可能失去占用，在罕见情况下玩家从中取出的物品可能出现两份。三、某台服务器与其他服务器仍可访问的数据库断开整整一个 `lock.timeout_seconds`（或整个服务器进程冻结这么久）：另一台服务器接手该页；断开的服务器在第一次续期失败时窗口变为只读，数据库恢复后归还放入的物品，自上次保存到变为只读之间（断开后最多约半个超时）取出的物品可能出现两份。四、数据库故障期间停止服务器时，若无法确定保存结果，请核对日志和背包数据。崩溃可能导致未保存的存入物品丢失或取出物品重复。正常停服时，写入或释放退款最多额外等待两秒，总等待时间约 13 秒。
+五、已确认的离线退款单独存入 `remote_bag_refunds`。存储可用时，正常重启后仍可在使用同一数据库的任一服务器领取。若退款在登录检查后才写入，服务器约每十秒为在线玩家补查一次。领取操作在后台完成，若数据库响应丢失，服务器会核对本次领取的唯一令牌后再发放。若发放前玩家离线或服务器正常停止，服务器会释放未发放的退款，供再次领取。请保留已领取记录，以免延迟重试重复退款。释放时数据库不可用或发放期间服务器崩溃时，仅凭领取令牌无法确认玩家是否已收到物品。若停服时无法确认写入或发放报错，手动补偿前请核对背包、退款记录、发放日志和玩家物品栏。`due` 或 `due:<version>` 状态的退款仍可能自动发放。
 六、两条技术说明：MySQL 上页面内容的比较遵循列的排序规则（不区分大小写）；JSON 存储只属于一台服务器，其占用检查与页面写入不在同一个事务中，单台服务器上没有影响。
 
 ## 🔧 开发者 API
