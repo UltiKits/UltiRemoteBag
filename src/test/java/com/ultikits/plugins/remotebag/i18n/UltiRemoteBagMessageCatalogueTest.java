@@ -167,6 +167,12 @@ class UltiRemoteBagMessageCatalogueTest {
     }
 
     @Test
+    void staleOfferWarningCoversPageAndPriceChanges() throws IOException {
+        assertThat(CatalogueText.entries("en").get("remotebag.bag_price_changed"))
+                .containsIgnoringCase("page number or price");
+    }
+
+    @Test
     @DisplayName("the two catalogues hold exactly the same keys, with the same placeholders in each")
     void theCataloguesMatchEachOther() throws Exception {
         scan();
