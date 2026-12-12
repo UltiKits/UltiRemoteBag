@@ -2426,23 +2426,25 @@ public class BagEditClaimService {
             tellWaitingContainer(write);
             return;
         }
-        List<ItemStack> returned = List.of();
         List<ItemStack> putIn = ItemReturns.putIn(write.base == null ? null : write.base.getItems(), write.items);
-        if (!putIn.isEmpty()) {
-            boolean neverAttempted = write.inFlight == null && !write.uncertain;
-            if (neverAttempted || (Boolean.FALSE.equals(landed) && Bukkit.getPlayer(write.holderUuid) != null)) {
-                returns.add(new Return(write.holderUuid, write.ownerUuid, write.page, putIn));
-                returned = putIn;
-            } else {
-                Held claim = heldFor(write.id, write.token);
-                if (claim != null) {
-                    claim.keepReceipt = true;
-                }
-                saveDeposit(write, putIn);
-            }
+        boolean neverAttempted = write.inFlight == null && !write.uncertain;
+        boolean refund = !putIn.isEmpty() && (neverAttempted
+                || (Boolean.FALSE.equals(landed) && Bukkit.getPlayer(write.holderUuid) != null));
+        if (refund) {
+            returns.add(new Return(write.holderUuid, write.ownerUuid, write.page, putIn));
         }
-        write.status.resolve(WriteVerdict.ABANDONED, !returned.isEmpty());
-        plugin.getLogger().error(bagText.log("log_bag_save_abandoned", nameOf(write.holderUuid), nameOf(write.ownerUuid), String.valueOf(write.page), ItemReturns.describe(ItemReturns.itemsOf(write.items)), ItemReturns.describe(returned)));
+        write.status.resolve(WriteVerdict.ABANDONED, refund);
+        if (!refund && !putIn.isEmpty()) {
+            Held claim = heldFor(write.id, write.token);
+            if (claim != null) {
+                claim.keepReceipt = true;
+            }
+            saveDeposit(write, putIn);
+        } else {
+            plugin.getLogger().error(bagText.log("log_bag_save_abandoned", nameOf(write.holderUuid),
+                    nameOf(write.ownerUuid), String.valueOf(write.page),
+                    ItemReturns.describe(ItemReturns.itemsOf(write.items)), ItemReturns.describe(putIn)));
+        }
         // Freeze the closing container. An undecided deposit is settled by recovery, never by the window.
         tellWaitingContainer(write);
     }
@@ -2502,8 +2504,12 @@ public class BagEditClaimService {
             Files.writeString(temporary, data.saveToString());
             Files.move(temporary, directory.resolve(write.token + ".yml"));
         } catch (IOException | RuntimeException e) {
-            log(e, "log_bag_claim_failed", write.ownerUuid, write.page);
+            plugin.getLogger().error(e, bagText.log("log_bag_deposit_file_failed", nameOf(write.holderUuid),
+                    nameOf(write.ownerUuid), String.valueOf(write.page), ItemReturns.describe(items)));
+            return;
         }
+        plugin.getLogger().warn(bagText.log("log_bag_deposit_pending", nameOf(write.holderUuid),
+                nameOf(write.ownerUuid), String.valueOf(write.page), ItemReturns.describe(items)));
     }
 
     private void loadDeposits(Path directory) {

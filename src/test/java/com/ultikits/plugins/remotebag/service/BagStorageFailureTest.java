@@ -1144,9 +1144,16 @@ class BagStorageFailureTest {
         assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(2);
     }
 
-    @Test
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
     @DisplayName("R2-4: disable with a save still running gives nothing back; the save landing afterwards leaves one emerald")
-    void disableWithASaveInFlightGivesNothingBack() throws Exception {
+    void disableWithASaveInFlightGivesNothingBack(boolean writable) throws Exception {
+        serverA.claimService.shutdown();
+        org.mockito.Mockito.when(serverA.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        serverA.startClaimService(100L);
+        if (!writable) {
+            Files.createFile(dir.resolve("pending-deposits")); // A regular file blocks directory creation.
+        }
         StorageFaults bagsA = bagsOf(serverA).onlyMethods("updateIf");
         Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.HANG));
         editing.close();
@@ -1158,7 +1165,14 @@ class BagStorageFailureTest {
         servers.awaitStorageCallsSettled();
 
         assertThat(servers.total(Material.EMERALD, ownerId(), owner, admin)).as("the two put-in emeralds, never three").isLessThanOrEqualTo(2);
-        verify(serverA.logger, atLeastOnce()).error(contains("log_bag_save_abandoned"));
+        if (writable) {
+            verify(serverA.logger).warn(contains("log_bag_deposit_pending"));
+        } else {
+            verify(serverA.logger).error(org.mockito.ArgumentMatchers.any(Throwable.class),
+                    contains("log_bag_deposit_file_failed"));
+            verify(serverA.logger, never()).warn(contains("log_bag_deposit_pending"));
+        }
+        verify(serverA.logger, never()).error(contains("log_bag_save_abandoned"));
     }
 
     @Test
