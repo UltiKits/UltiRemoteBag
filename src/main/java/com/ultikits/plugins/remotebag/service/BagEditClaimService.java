@@ -329,6 +329,11 @@ public class BagEditClaimService {
 
     private DataOperator<RemoteBagEditClaim> claims;
 
+    // Neither a page id nor a session token. One permanent random identity per claims store.
+    private static final String STORE_MARKER = "store:identity";
+    private String backend;
+    private volatile String storeId;
+
     /** This server's run: a restarted server, or a re-enabled module, is a different holder. */
     private final String run = UUID.randomUUID().toString();
 
@@ -591,7 +596,9 @@ public class BagEditClaimService {
         this.claims = plugin.getDataOperator(RemoteBagEditClaim.class);
         startRenewals();
         String folder = plugin.getResourceFolderPath();
+        storeId = null;
         if (folder != null) {
+            backend = com.ultikits.ultitools.UltiTools.getInstance().getDataStore().getStoreType();
             Path directory = Path.of(folder, "pending-deposits");
             storage().execute(() -> loadDeposits(directory));
         }
@@ -796,7 +803,29 @@ public class BagEditClaimService {
         return Outcome.FAILED;
     }
 
+    private String identifyStore() {
+        RemoteBagEditClaim marker = claims.getById(STORE_MARKER);
+        if (marker == null) {
+            RemoteBagEditClaim candidate = claimRow(new UUID(0, 0), 0, "", 0L);
+            candidate.setId(STORE_MARKER);
+            try {
+                claims.insert(candidate);
+            } catch (RuntimeException failure) {
+                // Concurrent first starts share the identity of the winning insert.
+                if (claims.getById(STORE_MARKER) == null) {
+                    throw failure;
+                }
+            }
+            marker = claims.getById(STORE_MARKER);
+        }
+        return UUID.fromString(marker.getHolderRun()).toString();
+    }
+
     private ClaimDecision decideClaim(String id, UUID ownerUuid, int page, String token, UUID holderUuid) {
+        // Establish the identity before accepting edits, while the original database is reachable.
+        if (backend != null && storeId == null) {
+            storeId = identifyStore();
+        }
         for (int attempt = 1; attempt <= 2; attempt++) {
             RemoteBagEditClaim row = claims.getById(id);
             if (row == null) {
@@ -2419,6 +2448,8 @@ public class BagEditClaimService {
 
     private static final class Deposit {
         final Path file;
+        final String backend;
+        final String storeId;
         final UUID holder;
         final UUID owner;
         final int page;
@@ -2431,6 +2462,8 @@ public class BagEditClaimService {
 
         Deposit(Path file, YamlConfiguration data) {
             this.file = file;
+            backend = data.getString("backend");
+            storeId = data.getString("store-id");
             holder = UUID.fromString(data.getString("holder"));
             owner = UUID.fromString(data.getString("owner"));
             page = data.getInt("page");
@@ -2448,6 +2481,8 @@ public class BagEditClaimService {
         try {
             Path directory = Path.of(plugin.getResourceFolderPath(), "pending-deposits");
             YamlConfiguration data = new YamlConfiguration();
+            data.set("backend", backend);
+            data.set("store-id", storeId);
             data.set("holder", write.holderUuid.toString());
             data.set("owner", write.ownerUuid.toString());
             data.set("page", write.page);
@@ -2499,6 +2534,13 @@ public class BagEditClaimService {
         }
         storage().execute(() -> {
             try {
+                // Check outside the fencing transaction so its first operation remains the claim write.
+                RemoteBagEditClaim marker = claims.getById(STORE_MARKER);
+                if (!backend.equals(deposit.backend) || marker == null || deposit.storeId == null
+                        || !deposit.storeId.equals(marker.getHolderRun())) {
+                    plugin.getLogger().warn("Deposit retained until the original database is restored: " + deposit.file);
+                    return;
+                }
                 if (decideDeposit(deposit.owner, deposit.page, deposit.token, deposit.holderRun, 0L, deposit.attempts)) {
                     // Delete in this order so a restart can never read a missing receipt as a rollback.
                     Files.delete(deposit.file);

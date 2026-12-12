@@ -1006,11 +1006,42 @@ class BagStorageFailureTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"before", "during", "after", "rollback"})
     void stopRecoversOneDeposit(String timing) throws Exception {
+        Path pending = stopWithDeposit(timing);
+        // A fresh service sees the same local recovery directory and SQLite rows.
+        serverB.claimService.shutdown();
+        org.mockito.Mockito.when(serverB.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        if ("rollback".equals(timing)) {
+            owner.disconnect();
+        }
+        serverB.startClaimService(100L);
+        if ("rollback".equals(timing)) {
+            AtomicBoolean checked = new AtomicBoolean();
+            StorageFaults unavailable = claimsOf(serverB).onlyMethods("transaction")
+                    .onceBefore(() -> checked.set(true)).set(StorageFaults.Mode.THROW);
+            owner.reconnect();
+            serverB.join(owner);
+            assertThat(count(owner.getInventory(), Material.EMERALD)).as("no refund on join before recovery").isZero();
+            assertThat(serverB.awaitUntil("the unavailable database delayed the decision",
+                    checked::get)).isTrue();
+            assertThat(count(owner.getInventory(), Material.EMERALD)).isZero();
+            unavailable.heal();
+        }
+        assertThat(serverB.awaitUntil("one emerald after recovery",
+                () -> receiptRows() == 0 && servers.total(Material.EMERALD, ownerId(), owner) == 1)).isTrue();
+        serverB.join(owner);
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isEqualTo("rollback".equals(timing) ? 1 : 0);
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isOne();
+        assertThat(pending).isEmptyDirectory();
+    }
+
+    private Path stopWithDeposit(String timing) throws Exception {
         assumeRelational();
         Path pending = java.nio.file.Files.createDirectory(dir.resolve("pending-deposits"));
-        serverA.manualPassesOnly();
         var service = serverA.claimService;
         org.mockito.Mockito.when(serverA.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        service.shutdown();
+        serverA.startClaimService(100L);
+        serverA.manualPassesOnly();
         assertThat(service.claim(ownerId(), PAGE, ownerId())).isEqualTo(BagEditClaimService.Outcome.CLAIMED);
         var base = serverA.bagService.readPage(ownerId(), PAGE);
         ItemStack[] items = base.getItems().clone();
@@ -1049,31 +1080,34 @@ class BagStorageFailureTest {
         assertThat(waitUntil(attempt::isDone)).isTrue();
         servers.awaitStorageCallsSettled();
 
-        // A fresh service sees the same local recovery directory and SQLite rows.
+        return pending;
+    }
+
+    @Test
+    void fallbackStoreCannotRefundACommittedDeposit() throws Exception {
+        Path pending = stopWithDeposit("before");
+        var fallback = new com.ultikits.ultitools.interfaces.impl.data.json.SimpleJsonDataOperator<>(
+                dir.resolve("fallback").toString(), RemoteBagEditClaim.class);
+        var other = servers.newServer("fallback");
+        other.claimService.shutdown();
+        org.mockito.Mockito.when(other.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        org.mockito.Mockito.when(other.plugin.getDataOperator(RemoteBagEditClaim.class)).thenReturn(fallback);
+        other.startClaimService(100L);
+        servers.awaitStorageCallsSettled();
+        other.runMainThread();
+        servers.awaitStorageCallsSettled();
+        other.runMainThread();
+        other.join(owner);
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).as("fallback cannot disprove a commit").isOne();
+        assertThat(pending).isNotEmptyDirectory();
+        other.claimService.shutdown();
+
         serverB.claimService.shutdown();
         org.mockito.Mockito.when(serverB.plugin.getResourceFolderPath()).thenReturn(dir.toString());
-        if ("rollback".equals(timing)) {
-            owner.disconnect();
-        }
         serverB.startClaimService(100L);
-        if ("rollback".equals(timing)) {
-            AtomicBoolean checked = new AtomicBoolean();
-            StorageFaults unavailable = claimsOf(serverB).onlyMethods("transaction")
-                    .onceBefore(() -> checked.set(true)).set(StorageFaults.Mode.THROW);
-            owner.reconnect();
-            serverB.join(owner);
-            assertThat(count(owner.getInventory(), Material.EMERALD)).as("no refund on join before recovery").isZero();
-            assertThat(serverB.awaitUntil("the unavailable database delayed the decision",
-                    checked::get)).isTrue();
-            assertThat(count(owner.getInventory(), Material.EMERALD)).isZero();
-            unavailable.heal();
-        }
-        assertThat(serverB.awaitUntil("one emerald after recovery",
-                () -> receiptRows() == 0 && servers.total(Material.EMERALD, ownerId(), owner) == 1)).isTrue();
-        serverB.join(owner);
-        assertThat(count(owner.getInventory(), Material.EMERALD)).isEqualTo("rollback".equals(timing) ? 1 : 0);
-        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isOne();
+        assertThat(serverB.awaitUntil("original receipt settled", () -> receiptRows() == 0)).isTrue();
         assertThat(pending).isEmptyDirectory();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isOne();
     }
 
     @Test
