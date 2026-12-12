@@ -101,6 +101,7 @@ remotebag.log.bag_save_abandoned: "模块在 <player> 编辑的 <owner> 的背�
 remotebag.log.bag_save_landed: "已保存 <owner> 的背包第 <page> 页保留的改动"
 remotebag.log.bag_save_pending: "无法保存 <player> 编辑的 <owner> 的背包第 <page> 页：数据库未响应。改动保留在内存中，数据库恢复响应后立即写入；在此之前该页在所有服务器上均为只读"
 remotebag.log.bag_update_failed: "更新背包数据失败"
+remotebag.log.page_exists: "背包页已存在"
 remotebag.log.purchase_refund_failed: "<player>（<uuid>）购买背包页 <page> 时，该页已由另一台服务器创建；本次购买已取消，但退还 <amount> 失败。请通过经济插件的管理命令手动退还"
 remotebag.log.purchase_refunded: "<player>（<uuid>）购买背包页 <page> 时，该页已由另一台服务器创建；本次购买已取消，已退还 <amount>"
 remotebag.log.skipped_slot: "跳过背包第 <page> 页中无法读取的槽位：键 '<key>'（<reason>）；该页其余内容保留"
