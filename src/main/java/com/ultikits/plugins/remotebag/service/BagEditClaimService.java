@@ -2400,7 +2400,10 @@ public class BagEditClaimService {
             row.setDelivery("paid");
             if (refunds.updateIf(row, WhereCondition.builder().column("delivery").value("due").build())) {
                 ItemReturns.giveBack(player, plugin.getLogger(), bagText, owner, row.getPageNumber(), items);
-                storage().execute(() -> refunds.delById(row.getId()));
+                // A remote insert can still be retried after a lost response. Keep its primary key.
+                row.setContents("");
+                storage().execute(() -> refunds.updateIf(row,
+                        WhereCondition.builder().column("delivery").value("paid").build()));
             }
         } catch (Exception e) {
             plugin.getLogger().warn(e, "Cannot deliver bag refund " + row.getId());

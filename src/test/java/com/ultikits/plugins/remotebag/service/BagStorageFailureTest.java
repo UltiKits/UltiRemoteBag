@@ -734,17 +734,22 @@ class BagStorageFailureTest {
     void shutdownDoesNotReissueARefundCollectedAfterALostInsertResponse() throws Exception {
         StorageFaults refunds = StorageFaults.install(serverA.claimService, "refunds").onlyMethods("insert");
         faults.add(refunds);
+        StorageFaults readback = StorageFaults.install(serverA.claimService, "refunds").onlyMethods("getById");
+        faults.add(readback);
+        serverB.runStorageCallsInline();
+        readback.set(StorageFaults.Mode.HANG);
         refunds.set(StorageFaults.Mode.COMMIT_THEN_THROW);
         serverA.quit(owner);
         serverA.claimService.oweUndelivered(ownerId(), ownerId(), PAGE, List.of(new ItemStack(Material.EMERALD)));
         serverA.runMainThread();
-        servers.awaitStorageCallsSettled();
+        assertThat(readback.awaitHung(1)).isTrue();
 
+        // Finish collection on B while A still lacks the insert response and its readback.
         owner.reconnect();
         serverB.join(owner);
-        servers.awaitStorageCallsSettled();
         serverB.runMainThread();
         assertThat(count(owner.getInventory(), Material.EMERALD)).isOne();
+        readback.heal();
         servers.awaitStorageCallsSettled();
         serverA.shutdown();
         serverB.join(owner);
