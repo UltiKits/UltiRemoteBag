@@ -730,6 +730,43 @@ class BagStorageFailureTest {
         assertClaimReleased();
     }
 
+    private void queueOfflineRefund() throws Exception {
+        serverA.manualPassesOnly();
+        serverB.manualPassesOnly();
+        serverA.quit(owner);
+        serverA.claimService.oweUndelivered(ownerId(), ownerId(), PAGE, List.of(new ItemStack(Material.EMERALD)));
+        serverA.runMainThread();
+        servers.awaitStorageCallsSettled();
+        owner.reconnect();
+    }
+
+    private StorageFaults refundFault(Server server, String method) throws Exception {
+        StorageFaults fault = StorageFaults.install(server.claimService, "refunds").onlyMethods(method);
+        faults.add(fault);
+        return fault;
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void refundClaimChecksItsOwnTokenAfterLostResponse(boolean otherWins) throws Exception {
+        queueOfflineRefund();
+        serverA.runStorageCallsInline();
+        serverB.runStorageCallsInline();
+        serverA.join(owner);
+        serverB.join(owner);
+        // Both lookups saw the same debt. A loses the response whether or not it won.
+        refundFault(serverA, "updateIf").set(StorageFaults.Mode.COMMIT_THEN_THROW);
+        if (otherWins) {
+            serverB.runMainThread();
+        }
+        serverA.runMainThread();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isOne();
+        serverB.runMainThread();
+        serverA.join(owner);
+        serverA.runMainThread();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isOne();
+    }
+
     @Test
     void lateRefundReachesPlayerStillOnlineOnAnotherServer() throws Exception {
         StorageFaults insert = StorageFaults.install(serverA.claimService, "refunds").onlyMethods("insert");

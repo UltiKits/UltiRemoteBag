@@ -2417,6 +2417,21 @@ public class BagEditClaimService {
         owed.clear();
     }
 
+    private static WhereCondition deliveryIs(String state) {
+        return WhereCondition.builder().column("delivery").value(state).build();
+    }
+
+    private boolean claimRefund(RemoteBagRefund row, String token) {
+        row.setDelivery(token);
+        try {
+            return refunds.updateIf(row, deliveryIs("due"));
+        } catch (RuntimeException uncertain) {
+            // A lost response does not tell us which server won the conditional update.
+            RemoteBagRefund current = refunds.getById(row.getId());
+            return current != null && token.equals(current.getDelivery());
+        }
+    }
+
     private void deliverRefund(Player player, RemoteBagRefund row) {
         if (stopping || !player.isOnline()) {
             return;
@@ -2430,13 +2445,13 @@ public class BagEditClaimService {
                 throw new IllegalArgumentException("Incomplete bag refund");
             }
             // Keep the online check, conditional claim and inventory change in one server tick.
-            row.setDelivery("paid");
-            if (refunds.updateIf(row, WhereCondition.builder().column("delivery").value("due").build())) {
+            String token = "claim:" + UUID.randomUUID();
+            if (claimRefund(row, token)) {
                 ItemReturns.giveBack(player, plugin.getLogger(), bagText, owner, row.getPageNumber(), items);
                 // A remote insert can still be retried after a lost response. Keep its primary key.
                 row.setContents("");
-                storage().execute(() -> refunds.updateIf(row,
-                        WhereCondition.builder().column("delivery").value("paid").build()));
+                row.setDelivery("paid");
+                storage().execute(() -> refunds.updateIf(row, deliveryIs(token)));
             }
         } catch (Exception e) {
             plugin.getLogger().warn(e, "Cannot deliver bag refund " + row.getId());
