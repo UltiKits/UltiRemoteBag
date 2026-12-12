@@ -17,6 +17,7 @@ import com.ultikits.ultitools.scheduling.Scheduler;
 import com.ultikits.ultitools.scheduling.TaskContext;
 import com.ultikits.ultitools.scheduling.TaskHandle;
 import com.ultikits.ultitools.testkit.UltiToolsTest;
+import com.ultikits.ultitools.ui.CommitOutcome;
 import com.ultikits.ultitools.ui.ContainerState;
 import com.ultikits.ultitools.ui.SlotContainer;
 import com.ultikits.ultitools.ui.UiService;
@@ -752,6 +753,85 @@ class BagEditClaimStateMachineTest {
         editing.close();
     }
 
+    private SlotContainer interceptCommits(Window editing) throws Exception {
+        Object live = UltiRemoteBagTestHelper.getField(editing.gui, "container");
+        SlotContainer proxy = org.mockito.Mockito.mock(SlotContainer.class,
+                org.mockito.AdditionalAnswers.delegatesTo(live));
+        UltiRemoteBagTestHelper.setField(editing.gui, "container", proxy);
+        return proxy;
+    }
+
+    @Test
+    void synchronousCommitThrowDuringClaimLossReturnsTheNewPutInOnce() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        String token = serverA.claimService.tokenOf(ownerId(), PAGE);
+        SlotContainer proxy = interceptCommits(editing);
+        org.mockito.Mockito.doAnswer(call -> {
+            com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI.claimLost(ownerId(), ownerId(), PAGE, token);
+            throw new IllegalStateException("commit did not start");
+        }).when(proxy).commit();
+        owner.getInventory().addItem(new ItemStack(Material.EMERALD));
+        placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isOne();
+        editing.close();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isOne();
+    }
+
+    @Test
+    void fallbackToolbarSuccessDoesNotHideTheNextCommandFailure() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        SlotContainer proxy = interceptCommits(editing);
+        var first = new java.util.concurrent.CompletableFuture<CommitOutcome>();
+        var second = new java.util.concurrent.CompletableFuture<CommitOutcome>();
+        org.mockito.Mockito.doReturn(first, second).when(proxy).commit();
+        UltiRemoteBagTestHelper.setField(serverA.lockService, "claimService", null);
+        try {
+            drainPlayerMessages(owner);
+            placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
+            clickWithoutTickWait(editing, SharedDatabaseServers.TOOLBAR_SAVE_SLOT);
+            first.complete(CommitOutcome.WRITTEN);
+            servers.live().getScheduler().performTicks(4L);
+            assertThat(drainPlayerMessages(owner)).containsExactly("msg_bag_saved");
+
+            placeWithoutTickWait(editing, OTHER_SLOT + 1, Material.GOLD_INGOT);
+            serverA.command().saveBag(owner);
+            second.completeExceptionally(new IllegalStateException("store failed"));
+            servers.live().getScheduler().performTicks(4L);
+            assertThat(drainPlayerMessages(owner)).containsExactly("msg_save_failed");
+        } finally {
+            UltiRemoteBagTestHelper.setField(serverA.lockService, "claimService", serverA.claimService);
+            editing.close();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"container", "saveWindow"})
+    void rejectedSubmissionWaitsForRetry(String caller) throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        serverA.manualPassesOnly();
+        BagEditClaimService claims = serverA.claimService;
+        var base = serverA.bagService.readPage(ownerId(), PAGE);
+        Object original = UltiRemoteBagTestHelper.getField(claims, "storage");
+        var stopped = java.util.concurrent.Executors.newSingleThreadExecutor();
+        stopped.shutdown();
+        try {
+            UltiRemoteBagTestHelper.setField(claims, "storage", stopped);
+            if ("saveWindow".equals(caller)) {
+                assertThat(claims.saveWindow(ownerId(), ownerId(), PAGE, diamondAndEmerald(), base).getOutcome())
+                        .isEqualTo(SaveOutcome.KEPT);
+            } else {
+                editing.pickUp(SLOT);
+            }
+            assertThat(claims.hasKeptWrite(ownerId(), PAGE)).isTrue();
+            assertThat(claims.isSaveAwaitingRetry(ownerId(), PAGE)).isTrue();
+        } finally {
+            UltiRemoteBagTestHelper.setField(claims, "storage", original);
+            SharedDatabaseServers.returnCursorToInventory(owner);
+            serverA.renewOffMainThread();
+            editing.close();
+        }
+    }
+
     @Test
     @DisplayName("Concurrent pass(): two threads running renewDue on the same abandoned kept write settle once and conserve items")
     void twoThreadsRunningRenewDueSettleSameKeptWriteOnceAndConserveItems() throws Exception {
@@ -843,39 +923,46 @@ class BagEditClaimStateMachineTest {
         SharedDatabaseServers.returnCursorToInventory(owner);
         assertThat(serverA.awaitUntil("take-out write settled",
                 () -> editing.gui.isWriteSettled() && !serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
+        serverA.manualPassesOnly();
         bagsA.set(StorageFaults.Mode.THROW);
         putIn(editing, OTHER_SLOT, Material.EMERALD);
         assertThat(count(owner.getInventory(), Material.EMERALD)).as("emerald left inventory for bag").isZero();
         assertThat(serverA.awaitUntil("the write is kept",
-                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
+                () -> serverA.claimService.isSaveAwaitingRetry(ownerId(), PAGE))).isTrue();
         editing.close();
-        serverA.manualPassesOnly();
 
         // Another server moved the stored page; our DB heals so the next pass sees REFUSED.
         servers.writePageElsewhere(ownerId(), PAGE, pageWith(OTHER_SLOT + 1, new ItemStack(Material.GOLD_INGOT)));
         bagsA.heal();
 
+        var passLock = (java.util.concurrent.locks.ReentrantLock)
+                UltiRemoteBagTestHelper.getField(serverA.claimService, "passLock");
+        Thread disablingThread = Thread.currentThread();
+        var returner = (BagEditClaimService.ItemReturner) UltiRemoteBagTestHelper.getField(serverA.claimService, "returner");
+        UltiRemoteBagTestHelper.setField(serverA.claimService, "returner",
+                (BagEditClaimService.ItemReturner) (holder, bagOwner, page, items) -> {
+                    assertThat(Thread.currentThread()).as("refund runs on the server thread").isSameAs(disablingThread);
+                    return returner.giveBack(holder, bagOwner, page, items);
+                });
         java.util.concurrent.CountDownLatch enteredRefusal = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.atomic.AtomicInteger refusalLogCount = new java.util.concurrent.atomic.AtomicInteger();
         org.mockito.Mockito.doAnswer(inv -> {
             if (refusalLogCount.incrementAndGet() == 1) {
+                assertThat(passLock.isHeldByCurrentThread()).isTrue();
                 enteredRefusal.countDown();
-                // Hold the renewer inside pass longer than shutdown's 2s awaitTermination window, ignoring interrupt.
-                long holdUntil = System.currentTimeMillis() + 2_400L;
-                while (System.currentTimeMillis() < holdUntil) {
-                    try {
-                        Thread.sleep(Math.max(1L, holdUntil - System.currentTimeMillis()));
-                    } catch (InterruptedException ignored) {
-                        // Simulate a worker pass taking >2s before returning to renewer shutdown.
-                    }
-                }
+                // Keep the pass alive until shutdown actually queues behind it, even after shutdownNow.
+                awaitConditionOffMainThread("shutdown waits for the running pass",
+                        () -> {
+                            Thread.interrupted(); // Clear shutdownNow's interrupt so the wait can park.
+                            return passLock.hasQueuedThread(disablingThread);
+                        });
             }
             return null;
         }).when(serverA.logger).error(contains("log_bag_update_failed"));
 
         serverA.advance(TIMEOUT_MS / 3 + 1);
         java.util.concurrent.Future<?> lingeringPass = serverA.submitManualPass();
-        assertThat(enteredRefusal.await(5L, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        assertThat(enteredRefusal.await(15L, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
 
         // Shutdown waits 2s for renewer, times out, and enters flushKept -> must wait on passLock cleanly.
         serverA.claimService.shutdown();
@@ -1662,6 +1749,8 @@ class BagEditClaimStateMachineTest {
         serverA.runMainThread();
         serverA.claimService.drainReturns();
 
+        assertThat((java.util.Set<?>) UltiRemoteBagTestHelper.getField(serverA.claimService, "refundedTokens"))
+                .as("no refund marker outlives the lost claim").isEmpty();
         List<String> afterAbandoned = drainPlayerMessages(owner);
         assertThat(afterAbandoned)
                 .as("Row 6 Col 2: still-open frozen window is notified msg_save_failed once when abandoned without landing")
@@ -1939,9 +2028,8 @@ class BagEditClaimStateMachineTest {
         // Take-out fails on DB -> kept(uncertain=true), empty putIns, container stays COMMITTING (window still editable).
         editing.pickUp(SLOT);
         SharedDatabaseServers.returnCursorToInventory(owner);
-        awaitConditionOffMainThread("P2-2 ABANDONED kept write registered",
-                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE));
-        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isTrue();
+        awaitConditionOffMainThread("P2-2 ABANDONED: first attempt finished before observing the claim counter",
+                () -> serverA.claimService.isSaveAwaitingRetry(ownerId(), PAGE));
 
         // External server takes over after full timeout -> hold receipt read so claimLost executes on main thread first.
         Window look = serverB.openAsAdmin(admin, ownerId(), PAGE);
@@ -2001,9 +2089,8 @@ class BagEditClaimStateMachineTest {
         bagsA.set(StorageFaults.Mode.COMMIT_THEN_THROW);
 
         placeWithoutTickWait(editing, OTHER_SLOT, Material.EMERALD);
-        awaitConditionOffMainThread("P2-2 LANDED kept write registered",
-                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE));
-        assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isTrue();
+        awaitConditionOffMainThread("P2-2 LANDED: first attempt finished before observing the claim counter",
+                () -> serverA.claimService.isSaveAwaitingRetry(ownerId(), PAGE));
 
         Window look = serverB.openAsAdmin(admin, ownerId(), PAGE);
         if (look.gui != null) {
@@ -2297,6 +2384,11 @@ class BagEditClaimStateMachineTest {
             servers.live().getScheduler().performTicks(30L);
             if (hookError.get() != null) {
                 throw new AssertionError("hasKeptWrite hook failed", hookError.get());
+            }
+            if ("bagSave".equals(consumer)) {
+                assertThat(drainPlayerMessages(owner))
+                        .filteredOn(message -> !message.equals("bag_storage_trouble_read_only"))
+                        .containsExactly("msg_save_pending");
             }
             bagsA.heal();
             awaitConditionThenFlushRenewer(serverA, consumer + ": healed write settles LANDED with zero kept", () -> {

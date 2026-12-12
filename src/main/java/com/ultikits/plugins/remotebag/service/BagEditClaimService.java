@@ -450,7 +450,7 @@ public class BagEditClaimService {
         private final Set<String> attempts = new java.util.concurrent.CopyOnWriteArraySet<>();
         /** An attempt threw or did not answer: it may have landed. */
         private volatile boolean uncertain;
-        /** An attempt already failed or the claim was deferred, so this write is waiting for retry. */
+        /** This write has waited for a retry at least once, including while a retry is in flight. */
         private volatile boolean awaitingRetry;
         /** Whether this write actually became kept/deferred rather than landing cleanly on its first UI write. */
         private volatile boolean deferred;
@@ -622,14 +622,13 @@ public class BagEditClaimService {
                 Thread.currentThread().interrupt();
             }
         }
-        // Only now: the background task has ended, so from here every piece of main-thread work runs on this, the
-        // disabling (main) thread, and none on the task's thread (gate 1 round 2, R2-5).
-        stopping = true;
-        flushKept(FINAL_FLUSH_MILLIS);
-        // One deadline for every record read below, however many writes are left.
-        long recordsUntil = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(mainThreadDeadlineMillis());
+        // A pass can outlive awaitTermination. Only the disabling thread may run refunds inline.
         passLock.lock();
         try {
+            stopping = true;
+            flushKept(FINAL_FLUSH_MILLIS);
+            // One deadline for every record read below, however many writes are left.
+            long recordsUntil = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(mainThreadDeadlineMillis());
             // Every decision is started before any is waited for (R4-3): one held up behind a save still running on the
             // database does not use up the deadline of the others.
             List<Kept> left = new ArrayList<>(kept.values());
@@ -993,8 +992,11 @@ public class BagEditClaimService {
             return new SaveResult(SaveOutcome.KEPT, null);
         }
         String attempt = UUID.randomUUID().toString();
-        Future<WriteOutcome> write = submit(() -> fencedWrite(claim, ownerUuid, page, items, contents, base, attempt,
-                java.util.Collections.<String>emptySet()));
+        FutureTask<WriteOutcome> write = new FutureTask<>(firstAttempt(claim, items, contents, base, attempt));
+        if (!submitPreparedWrite(null, write)) {
+            keep(id, claim.token, holderUuid, ownerUuid, page, items, contents, base, null, null);
+            return new SaveResult(SaveOutcome.KEPT, null);
+        }
         try {
             switch (write.get(mainThreadDeadlineMillis(), TimeUnit.MILLISECONDS)) {
                 case LANDED:
@@ -1095,8 +1097,7 @@ public class BagEditClaimService {
         AtomicReference<Kept> targetRef = new AtomicReference<>();
         String attempt = UUID.randomUUID().toString();
         refundedTokens.remove(claim.token);
-        FutureTask<WriteOutcome> write = newWriteTask(targetRef, () -> fencedWrite(
-                claim, ownerUuid, page, items, contents, base, attempt, java.util.Collections.emptySet()));
+        FutureTask<WriteOutcome> write = newWriteTask(targetRef, firstAttempt(claim, items, contents, base, attempt));
         Kept record = keep(id, claim.token, holderUuid, ownerUuid, page, items, contents, base, attempt, write);
         if (record == null || !record.token.equals(claim.token)) {
             WriteStatus unattachedStatus = new WriteStatus(NEXT_WRITE_ID.incrementAndGet());
@@ -1296,8 +1297,7 @@ public class BagEditClaimService {
     }
 
     /**
-     * Whether this page's kept write has already failed an attempt or has no attempt currently running, so it is
-     * waiting for the background retry pass rather than an active first write.
+     * Whether this page's kept write has waited for a retry at least once. Stays true during retries.
      */
     public boolean isSaveAwaitingRetry(UUID ownerUuid, int page) {
         Kept write = kept.get(RemoteBagEditClaim.idOf(ownerUuid, page));
@@ -1407,6 +1407,12 @@ public class BagEditClaimService {
         }
     }
 
+    /** Both save APIs fence the same first attempt but differ in who waits and handles a refusal. */
+    private Callable<WriteOutcome> firstAttempt(Held claim, ItemStack[] items, String contents,
+                                                RemoteBagService.PageRead base, String attempt) {
+        return () -> fencedWrite(claim, claim.ownerUuid, claim.page, items, contents, base, attempt, Set.of());
+    }
+
     private FutureTask<WriteOutcome> newWriteTask(AtomicReference<Kept> targetRef, Callable<WriteOutcome> call) {
         return new FutureTask<>(call) {
             @Override
@@ -1419,14 +1425,18 @@ public class BagEditClaimService {
         };
     }
 
-    private void submitPreparedWrite(Kept write, FutureTask<WriteOutcome> task) {
+    /** A synchronous caller has no kept record yet and creates one on rejection. */
+    private boolean submitPreparedWrite(Kept write, FutureTask<WriteOutcome> task) {
         try {
             storage().execute(task);
+            return true;
         } catch (RejectedExecutionException e) {
-            write.deferred = true;
-            if (write.inFlight == task) {
+            if (write != null && write.inFlight == task) {
+                write.deferred = true;
+                write.awaitingRetry = true;
                 write.inFlight = null;
             }
+            return false;
         }
     }
 
@@ -1977,8 +1987,9 @@ public class BagEditClaimService {
             FutureTask<WriteOutcome> next = newWriteTask(targetRef, () -> fencedWrite(claim, write.ownerUuid,
                     write.page, write.items, write.contents, write.base, attempt, earlier));
             write.inFlight = next;
-            started.put(write, next);
-            submitPreparedWrite(write, next);
+            if (submitPreparedWrite(write, next)) {
+                started.put(write, next);
+            }
         }
         // Every receipt read is started before any is waited for, then each waits only for what is left.
         for (Kept write : abandonedNow) {
@@ -2220,12 +2231,15 @@ public class BagEditClaimService {
                     releaseWithoutWaiting(claim);
                 }
             }
-        } else if (claims != null && storage != null) {
-            // The claim is gone: nothing releases it, so its record row is deleted here (best effort).
-            submit(() -> {
-                forgetRecord(write.token);
-                return null;
-            });
+        } else {
+            refundedTokens.remove(write.token);
+            if (claims != null && storage != null) {
+                // The claim is gone: nothing releases it, so its record row is deleted here (best effort).
+                submit(() -> {
+                    forgetRecord(write.token);
+                    return null;
+                });
+            }
         }
         onMainThread(() -> RemoteBagContentGUI.keptWriteSettled(
                 write.holderUuid, write.ownerUuid, write.page, write.token, write.status));

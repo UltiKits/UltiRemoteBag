@@ -7,6 +7,7 @@ import com.ultikits.plugins.remotebag.config.RemoteBagConfig;
 import com.ultikits.plugins.remotebag.entity.BagLockInfo;
 import com.ultikits.plugins.remotebag.entity.BagOpenResult;
 import com.ultikits.plugins.remotebag.enums.LockType;
+import com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI;
 import com.ultikits.plugins.remotebag.service.BagLockService;
 import com.ultikits.plugins.remotebag.service.RemoteBagService;
 import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
@@ -295,6 +296,23 @@ class BagCommandTest {
     @Nested
     @DisplayName("saveBag")
     class SaveBag {
+
+        @org.junit.jupiter.params.ParameterizedTest
+        @org.junit.jupiter.params.provider.EnumSource(value = RemoteBagContentGUI.FlushOutcome.class,
+                names = {"FAILED", "FAILED_REPORTED_BY_WINDOW"})
+        void reportsFlushFailureOnlyIfWindowDidNot(RemoteBagContentGUI.FlushOutcome outcome) {
+            try (var windows = mockStatic(RemoteBagContentGUI.class)) {
+                windows.when(() -> RemoteBagContentGUI.flushOpenEditPage(eq(player), any())).thenAnswer(call -> {
+                    call.<java.util.function.Consumer<RemoteBagContentGUI.FlushOutcome>>getArgument(1).accept(outcome);
+                    return null;
+                });
+                command.saveBag(player);
+                verify(player, times(outcome == RemoteBagContentGUI.FlushOutcome.FAILED ? 1 : 0))
+                        .sendMessage(contains("msg_save_failed"));
+                verify(player, never()).sendMessage(contains("bag_saved_manually"));
+                verify(lockService, never()).hasSavePending(any());
+            }
+        }
 
         @Test
         @DisplayName("With the sender's pages held and no page open, confirms without writing anything (UltiRemoteBag#54)")

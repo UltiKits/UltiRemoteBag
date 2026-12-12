@@ -372,6 +372,10 @@ class BagSaveOpenPageTest {
             long closeMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - tClose);
             assertThat(closeMillis).as("close under hung DB does not freeze main thread").isLessThan(500L);
 
+            servers.live().getScheduler().performTicks(40L);
+            serverA.runMainThread();
+            assertThat(messages(owner)).as("close has its own pending notice").containsExactly("msg_save_pending");
+
             bagsA.heal();
             servers.awaitStorageCallsSettled();
             assertThat(serverA.awaitUntil("hung write settles after DB heals",
@@ -383,6 +387,33 @@ class BagSaveOpenPageTest {
         } finally {
             bagsA.heal();
         }
+    }
+
+    @Test
+    void pendingTimerWinsBeforeTheRealSaveResult() throws Exception {
+        servers.seedPage(owner.getUniqueId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        var fault = com.ultikits.plugins.remotebag.testsupport.StorageFaults.install(serverA.bagService, "dataOperator")
+                .onlyMethods("updateIf").whileHangArmed(serverA::hangArmed);
+        owner.getInventory().addItem(new ItemStack(Material.DIAMOND));
+        messages(owner);
+        try {
+            fault.set(com.ultikits.plugins.remotebag.testsupport.StorageFaults.Mode.HANG);
+            placeWithoutTickWait(editing, CONTENT_SLOT, Material.DIAMOND);
+            assertThat(fault.awaitHung(1)).isTrue();
+            serverA.command().saveBag(owner);
+            servers.live().getScheduler().performTicks(39L);
+            assertThat(messages(owner)).isEmpty();
+            servers.live().getScheduler().performTicks(2L);
+            assertThat(messages(owner)).containsExactly("msg_save_pending");
+        } finally {
+            fault.heal();
+        }
+        assertThat(serverA.awaitUntil("late save lands", editing.gui::isWriteSettled)).isTrue();
+        servers.live().getScheduler().performTicks(4L);
+        assertThat(messages(owner)).doesNotContain("bag_saved_manually", "msg_save_failed", "msg_save_pending");
+        assertThat(count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND)).isOne();
+        editing.close();
     }
 
     // ==================== Harness helpers ====================

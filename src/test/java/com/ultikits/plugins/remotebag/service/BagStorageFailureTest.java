@@ -1205,6 +1205,7 @@ class BagStorageFailureTest {
     @Test
     @DisplayName("R4-1: the stop-time decision writes the claim row before it reads anything (on MySQL a read first would miss a save still running)")
     void theStopDecisionWritesTheClaimRowBeforeItReads() throws Exception {
+        serverA.manualPassesOnly();
         StorageFaults receiptInsert = claimsOf(serverA).onlyMethods("insert");
         Window editing = serverA.openAsOwner(owner, PAGE);
         // 7.x: every write stays a write of doubt (its receipt insert throws, rolling its transaction back),
@@ -1213,7 +1214,7 @@ class BagStorageFailureTest {
         editing.pickUp(SLOT);
         SharedDatabaseServers.returnCursorToInventory(owner);
         assertThat(serverA.awaitUntil("the write of doubt is kept",
-                () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
+                () -> serverA.claimService.isSaveAwaitingRetry(ownerId(), PAGE))).isTrue();
         editing.close();
 
         // Records, in order, the claims calls made inside a transaction of the claims store: the stop-time decision.
@@ -1222,6 +1223,10 @@ class BagStorageFailureTest {
         Object real = com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper.getField(serverA.claimService, "claims");
         Object recorder = java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
                 new Class<?>[] {com.ultikits.ultitools.interfaces.DataOperator.class}, (self, method, args) -> {
+                    // Leave the claim unconfirmed so no retry can still be running at the decision deadline.
+                    if (!deciding.get() && method.getName().equals("updateIf")) {
+                        throw new IllegalStateException("renewal unavailable");
+                    }
                     boolean outer = method.getName().equals("transaction") && !deciding.get();
                     if (deciding.get()) {
                         insideDecision.add(method.getName());
@@ -1241,6 +1246,7 @@ class BagStorageFailureTest {
                 });
         com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper.setField(serverA.claimService, "claims", recorder);
 
+        serverA.advance(PAST_THE_RENEWAL_SCHEDULE_MS);
         serverA.shutdown();
         receiptInsert.heal();
         servers.awaitStorageCallsSettled();
