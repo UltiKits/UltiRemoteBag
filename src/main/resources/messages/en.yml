@@ -52,6 +52,7 @@ remotebag.config.removed.reason.require_manual_save: "This old switch is still i
 remotebag.config.removed.warning: "UltiRemoteBag: '<key>' in <file> no longer has any effect and can be deleted from the file -- <reason>."
 remotebag.create_button: "<green>Create New Bag"
 remotebag.create_failed: "<red>Could not create a new bag."
+remotebag.create_page_changed: "<yellow>The next bag page has changed. Check the menu again."
 remotebag.create_success: "<green>Created bag #<page>!"
 remotebag.framework_compatibility_refused: "UltiRemoteBag needs UltiTools 6.4.0 or later on Minecraft versions below 1.21 (server: <server>, UltiTools: <framework>). Please update UltiTools."
 remotebag.framework_compatibility_unknown: "UltiRemoteBag could not parse the server or UltiTools version (server: <server>, UltiTools: <framework>); continuing without the compatibility check."

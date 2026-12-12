@@ -110,6 +110,11 @@ back at once under the page's edit claim, and closing a window only settles what
 The former `require_manual_save` switch is a removed key (see `ultiremotebag.config.remotebag` notes);
 close and release descriptions below assume this write-on-change model.
 
+For free creation in `ultiremotebag.bag.main-gui`, `RemoteBagService#createFreePage` checks the
+offered page against the next page after refreshing storage. If they differ, the menu shows the
+updated pages and asks the player to check again (`create_page_changed`). Creating a page requires
+a fresh click while under the limit (UltiKits/UltiRemoteBag#100).
+
 | ID | Feature | Kind | How to reach | Permission | Target | Tier | Manual | Source |
 |---|---|---|---|---|---|---|---|---|
 | ultiremotebag.bag.open | Open the sender's own remote bag main page (paginated list of owned bag pages, with a priced purchase icon or free `Create New Bag` icon when under the page limit) | command | `/bag` | ultibag.use | player | player | brief | BagCommand#openMainPage |

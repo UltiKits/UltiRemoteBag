@@ -146,6 +146,24 @@ class RemoteBagMainGUITest {
     }
 
     @Test
+    void staleFreeOfferRequiresAnotherClick() {
+        owner.addAttachment(MockBukkit.createMockPlugin("PermsFree" + NAME_SEQ.get()), "ultibag.pages.3", true);
+        servers.seedPage(owner.getUniqueId(), 1, new ItemStack[54]);
+        openMain();
+
+        servers.seedPage(owner.getUniqueId(), 2, new ItemStack[54]);
+        click(1);
+
+        assertThat(servers.storedPages(owner.getUniqueId())).containsExactlyInAnyOrder(1, 2);
+        assertThat(messages(owner)).contains("create_page_changed").doesNotContain("create_success");
+        assertThat(shown(2).getType()).isEqualTo(Material.MINECART);
+
+        click(2);
+        assertThat(servers.storedPages(owner.getUniqueId())).contains(3);
+        assertThat(messages(owner)).contains("create_success");
+    }
+
+    @Test
     @DisplayName("At the page limit no further-page offer is drawn; one page below it, it is (control)")
     void offerFollowsThePageLimit() {
         owner.addAttachment(MockBukkit.createMockPlugin("Perms1" + NAME_SEQ.get()), "ultibag.pages.2", true);
