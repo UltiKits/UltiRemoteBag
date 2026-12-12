@@ -52,6 +52,7 @@ remotebag.config.removed.reason.require_manual_save: "这个旧开关仍被忽�
 remotebag.config.removed.warning: "UltiRemoteBag：<file> 中的 '<key>' 已不再有任何作用，可以从文件中删除——<reason>。"
 remotebag.create_button: "<green>创建新背包"
 remotebag.create_failed: "<red>无法创建新背包。"
+remotebag.create_page_changed: "<yellow>下一个背包页码已变化，请重新查看菜单。"
 remotebag.create_success: "<green>已创建背包 #<page>！"
 remotebag.framework_compatibility_refused: "UltiRemoteBag 在低于 Minecraft 1.21 的服务器上需要 UltiTools 6.4.0 或更高版本（服务器：<server>，UltiTools：<framework>）。请更新 UltiTools。"
 remotebag.framework_compatibility_unknown: "UltiRemoteBag 无法解析服务器或 UltiTools 版本（服务器：<server>，UltiTools：<framework>）；跳过兼容性检查并继续启动。"

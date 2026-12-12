@@ -797,29 +797,30 @@ public class RemoteBagService {
         return PurchaseResult.REFUND_FAILED;
     }
     
-    /**
-     * 为玩家创建新的背包页
-     * <p>
-     * Writes only the new page's row, and only if no row is stored for that page number yet; no other page
-     * is written (UltiKits/UltiRemoteBag#54). The cache is updated after the row is stored.
-     *
-     * @param player 玩家
-     * @return 是否成功
-     */
-    private boolean createNewBagPage(Player player) {
-        UUID playerUuid = player.getUniqueId();
-        loadBagIfNeeded(playerUuid);
-        
-        List<Integer> existingPages = pagesOfferedToOwner(getPlayerBagPages(playerUuid));
-        int nextPage = nextPageNumber(existingPages);
-        
-        // 检查是否超过上限
-        int maxPages = getPlayerMaxPages(player);
-        if (nextPage > maxPages) {
-            return false;
+    public enum FreePageResult { CREATED, PRICE_CHANGED, PAGE_CHANGED, NOT_CREATED }
+
+    /** Refresh once and create only the page offered by the free icon. */
+    public FreePageResult createFreePage(Player player, int offeredPage) {
+        if (config.isEconomyEnabled() && EconomyUtils.isAvailable()) {
+            return FreePageResult.PRICE_CHANGED;
         }
-        
-        return addEmptyPage(playerUuid, nextPage);
+        refreshBag(player.getUniqueId());
+        if (offeredPage != nextOwnerPage(player)) {
+            return FreePageResult.PAGE_CHANGED;
+        }
+        return createNewBagPage(player, offeredPage) ? FreePageResult.CREATED : FreePageResult.NOT_CREATED;
+    }
+
+    private int nextOwnerPage(Player player) {
+        return nextPageNumber(pagesOfferedToOwner(getPlayerBagPages(player.getUniqueId())));
+    }
+
+    private boolean createNewBagPage(Player player) {
+        return createNewBagPage(player, nextOwnerPage(player));
+    }
+
+    private boolean createNewBagPage(Player player, int nextPage) {
+        return nextPage <= getPlayerMaxPages(player) && addEmptyPage(player.getUniqueId(), nextPage);
     }
 
     /**
