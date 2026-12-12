@@ -731,6 +731,32 @@ class BagStorageFailureTest {
     }
 
     @Test
+    void lateRefundReachesPlayerStillOnlineOnAnotherServer() throws Exception {
+        StorageFaults insert = StorageFaults.install(serverA.claimService, "refunds").onlyMethods("insert");
+        faults.add(insert);
+        insert.set(StorageFaults.Mode.HANG);
+        serverA.quit(owner);
+        serverA.claimService.oweUndelivered(ownerId(), ownerId(), PAGE, List.of(new ItemStack(Material.EMERALD)));
+        serverA.runMainThread();
+        assertThat(insert.awaitHung(1)).isTrue();
+
+        // Finish B's join query before the refund is visible.
+        serverB.runStorageCallsInline();
+        owner.reconnect();
+        serverB.join(owner);
+        serverB.runMainThread();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isZero();
+        insert.heal();
+        serverA.shutdown();
+
+        assertThat(serverB.awaitUntil("refund without another join",
+                () -> count(owner.getInventory(), Material.EMERALD) == 1)).isTrue();
+        serverB.join(owner);
+        serverB.runMainThread();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isOne();
+    }
+
+    @Test
     void shutdownDoesNotReissueARefundCollectedAfterALostInsertResponse() throws Exception {
         StorageFaults refunds = StorageFaults.install(serverA.claimService, "refunds").onlyMethods("insert");
         faults.add(refunds);

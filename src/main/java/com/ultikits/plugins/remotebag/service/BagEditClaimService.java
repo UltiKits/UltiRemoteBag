@@ -393,6 +393,7 @@ public class BagEditClaimService {
     private final ReentrantLock passLock = new ReentrantLock();
 
     private DataOperator<RemoteBagRefund> refunds;
+    private Future<?> refundScan;
     // Only inserts still in progress or failed. The shared table alone authorizes delivery.
     private final Map<UUID, List<Owed>> owed = new LinkedHashMap<>();
 
@@ -594,6 +595,8 @@ public class BagEditClaimService {
             return thread;
         });
         task.scheduleWithFixedDelay(this::renewDueSafely, renewTickMillis, renewTickMillis, TimeUnit.MILLISECONDS);
+        long refundInterval = 10 * renewTickMillis;
+        task.scheduleWithFixedDelay(this::checkOnlineRefunds, refundInterval, refundInterval, TimeUnit.MILLISECONDS);
         renewer = task;
     }
 
@@ -2315,6 +2318,36 @@ public class BagEditClaimService {
             mainThread.execute(() -> rows.forEach(row -> deliverRefund(player, row)));
         }, storage()).exceptionally(error -> {
             plugin.getLogger().warn(error, "Cannot load bag refunds for " + holder);
+            return null;
+        });
+    }
+
+    /** A different server can commit the refund after this server has finished the join lookup. */
+    private void checkOnlineRefunds() {
+        if (stopping || (refundScan != null && !refundScan.isDone())) {
+            return;
+        }
+        refundScan = submit(() -> {
+            try {
+                List<RemoteBagRefund> rows = refunds.getAll(
+                        WhereCondition.builder().column("delivery").value("due").build());
+                if (!stopping && !rows.isEmpty()) {
+                    mainThread.execute(() -> {
+                        Map<String, Player> online = new LinkedHashMap<>();
+                        for (Player player : Bukkit.getOnlinePlayers()) {
+                            online.put(player.getUniqueId().toString(), player);
+                        }
+                        for (RemoteBagRefund row : rows) {
+                            Player player = online.get(row.getHolderUuid());
+                            if (player != null) {
+                                deliverRefund(player, row);
+                            }
+                        }
+                    });
+                }
+            } catch (RuntimeException error) {
+                plugin.getLogger().warn(error, "Cannot check for late bag refunds");
+            }
             return null;
         });
     }
