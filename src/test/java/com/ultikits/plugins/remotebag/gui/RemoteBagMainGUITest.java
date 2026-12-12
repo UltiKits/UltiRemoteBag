@@ -1,6 +1,8 @@
 package com.ultikits.plugins.remotebag.gui;
 
 import com.ultikits.plugins.remotebag.UltiRemoteBag;
+import com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper;
+import com.ultikits.plugins.remotebag.testsupport.BagTexts;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.FrameworkLive;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Server;
@@ -146,21 +148,26 @@ class RemoteBagMainGUITest {
     }
 
     @Test
-    void staleFreeOfferRequiresAnotherClick() {
+    void staleFreeOfferRequiresAnotherClick() throws Exception {
         owner.addAttachment(MockBukkit.createMockPlugin("PermsFree" + NAME_SEQ.get()), "ultibag.pages.3", true);
         servers.seedPage(owner.getUniqueId(), 1, new ItemStack[54]);
-        openMain();
+        var command = serverA.command();
+        UltiRemoteBagTestHelper.setField(command, "bagText", BagTexts.plain("en"));
+        command.openMainPage(owner);
+        servers.live().getScheduler().performTicks(2L);
 
         servers.seedPage(owner.getUniqueId(), 2, new ItemStack[54]);
         click(1);
 
         assertThat(servers.storedPages(owner.getUniqueId())).containsExactlyInAnyOrder(1, 2);
-        assertThat(messages(owner)).contains("create_page_changed").doesNotContain("create_success");
+        assertThat(messages(owner))
+                .contains("The next bag page has changed. Check the menu again.")
+                .noneMatch(line -> line.startsWith("Created bag #"));
         assertThat(shown(2).getType()).isEqualTo(Material.MINECART);
 
         click(2);
         assertThat(servers.storedPages(owner.getUniqueId())).contains(3);
-        assertThat(messages(owner)).contains("create_success");
+        assertThat(messages(owner)).contains("Created bag #3!");
     }
 
     @Test
