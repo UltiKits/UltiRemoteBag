@@ -731,6 +731,67 @@ class BagStorageFailureTest {
     }
 
     @Test
+    void shutdownDoesNotReissueARefundCollectedAfterALostInsertResponse() throws Exception {
+        StorageFaults refunds = StorageFaults.install(serverA.claimService, "refunds").onlyMethods("insert");
+        faults.add(refunds);
+        refunds.set(StorageFaults.Mode.COMMIT_THEN_THROW);
+        serverA.quit(owner);
+        serverA.claimService.oweUndelivered(ownerId(), ownerId(), PAGE, List.of(new ItemStack(Material.EMERALD)));
+        serverA.runMainThread();
+        servers.awaitStorageCallsSettled();
+
+        owner.reconnect();
+        serverB.join(owner);
+        servers.awaitStorageCallsSettled();
+        serverB.runMainThread();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isOne();
+        servers.awaitStorageCallsSettled();
+        serverA.shutdown();
+        serverB.join(owner);
+        servers.awaitStorageCallsSettled();
+        serverB.runMainThread();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isOne();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void offlineRefundSurvivesStop(boolean duringStop) throws Exception {
+        serverA.manualPassesOnly();
+        StorageFaults bags = bagsOf(serverA);
+        ownerEditsPage(serverA, () -> bags.set(StorageFaults.Mode.THROW));
+        serverA.quit(owner);
+        RemoteBagEditClaim takeover = claim();
+        takeover.setHolderRun("other-run");
+        takeover.setHolderToken("other-session");
+        servers.claimStore().updateCounted(takeover);
+        bags.heal();
+        if (!duringStop) {
+            backgroundPassUntil(serverA, "refusal before stop", () -> loggedNow(serverA, "log_bag_items_owed"));
+        }
+        serverA.shutdown();
+        verify(serverA.logger, atLeastOnce()).error(contains("log_bag_items_owed"));
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isZero();
+
+        serverA = servers.newServer("restarted");
+        owner.reconnect();
+        Server first = duringStop ? serverB : serverA;
+        first.join(owner);
+        // Both reads can see the same unpaid row before either server runs its delivery.
+        Server other = duringStop ? serverA : serverB;
+        other.join(owner);
+        servers.awaitStorageCallsSettled();
+        assertThat(first.awaitUntil("one confirmed refund after stop",
+                () -> count(owner.getInventory(), Material.EMERALD) == 1)).isTrue();
+        other.runMainThread();
+        serverA.join(owner);
+        serverB.join(owner);
+        servers.awaitStorageCallsSettled();
+        serverA.runMainThread();
+        serverB.runMainThread();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isOne();
+    }
+
+    @Test
     @DisplayName("F2: a kept write refused after the player left gives the put-in back at their next join")
     void aRefusedKeptWriteOfAPlayerWhoLeftIsGivenBackAtTheirNextJoin() throws Exception {
         StorageFaults bagsA = bagsOf(serverA);

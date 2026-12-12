@@ -3,6 +3,7 @@ import com.ultikits.plugins.remotebag.text.BagText;
 
 import com.ultikits.plugins.remotebag.config.RemoteBagConfig;
 import com.ultikits.plugins.remotebag.entity.RemoteBagEditClaim;
+import com.ultikits.plugins.remotebag.entity.RemoteBagRefund;
 import com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI;
 import com.ultikits.plugins.remotebag.util.ItemReturns;
 import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
@@ -13,6 +14,7 @@ import com.ultikits.ultitools.interfaces.DataOperator;
 
 import org.bukkit.Bukkit;
 import org.bukkit.OfflinePlayer;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
@@ -115,7 +117,8 @@ import java.util.function.LongSupplier;
  * deadline, is not given back and is logged; a server crash loses a kept write, as it loses an
  * unsaved window, and items owed to a player who left (logged when owed). On the JSON storage backend, which
  * belongs to one server, the claims change nothing and the fence is not atomic with the page write (JSON has no
- * transaction across two tables).
+ * transaction across two tables). A confirmed refund survives a crash once its insert completes, up to
+ * the point where a joining server claims it for delivery.
  */
 @Service
 public class BagEditClaimService {
@@ -389,8 +392,11 @@ public class BagEditClaimService {
     /** Serializes every background pass ({@link #pass(long)} and shutdown's abandon phase). */
     private final ReentrantLock passLock = new ReentrantLock();
 
-    /** Items a refused kept write owes a player who was not on this server, by player. */
-    private final Map<UUID, List<Owed>> owed = new ConcurrentHashMap<>();
+    private DataOperator<RemoteBagRefund> refunds;
+    // Only inserts still in progress or failed. The shared table alone authorizes delivery.
+    private final Map<UUID, List<Owed>> owed = new LinkedHashMap<>();
+
+    private record Owed(Return item, CompletableFuture<Void> save) {}
 
     /**
      * Give-backs not made yet: made by the main thread, and at disable by the disabling thread, so one the scheduler
@@ -528,22 +534,10 @@ public class BagEditClaimService {
         private final UUID ownerUuid;
         private final int page;
         private final List<ItemStack> items;
+        private final String refundId = UUID.randomUUID().toString();
 
         private Return(UUID holderUuid, UUID ownerUuid, int page, List<ItemStack> items) {
             this.holderUuid = holderUuid;
-            this.ownerUuid = ownerUuid;
-            this.page = page;
-            this.items = items;
-        }
-    }
-
-    /** Items owed to a player who was away when their kept write was refused. */
-    private static final class Owed {
-        private final UUID ownerUuid;
-        private final int page;
-        private final List<ItemStack> items;
-
-        private Owed(UUID ownerUuid, int page, List<ItemStack> items) {
             this.ownerUuid = ownerUuid;
             this.page = page;
             this.items = items;
@@ -583,6 +577,7 @@ public class BagEditClaimService {
      * background task.
      */
     public void init() {
+        refunds = plugin.getDataOperator(RemoteBagRefund.class);
         this.claims = plugin.getDataOperator(RemoteBagEditClaim.class);
         startRenewals();
     }
@@ -648,12 +643,7 @@ public class BagEditClaimService {
         // Every give-back still queued -- including one the scheduler dropped because the framework was already
         // disabled -- is made here, synchronously (R2-3); a player who is not online is logged as owed.
         drainReturns();
-        for (Map.Entry<UUID, List<Owed>> entry : owed.entrySet()) {
-            for (Owed items : entry.getValue()) {
-                plugin.getLogger().error(bagText.log("log_bag_items_owed_dropped", nameOf(entry.getKey()), nameOf(items.ownerUuid), String.valueOf(items.page), ItemReturns.describe(items.items)));
-            }
-        }
-        owed.clear();
+        flushRefunds();
         releaseAllHeld();
         pendingReleases.clear();
         ExecutorService pool;
@@ -2264,15 +2254,14 @@ public class BagEditClaimService {
 
     /**
      * Makes every queued give-back (main thread; at disable, the disabling thread): into the inventory of a player on
-     * this server, and otherwise kept as owed for their next join here and logged with the player, the page and the
+     * this server, and otherwise stored for their next join and logged with the player, the page and the
      * items.
      */
     public void drainReturns() {
         Return item;
         while ((item = returns.poll()) != null) {
             if (!returner.giveBack(item.holderUuid, item.ownerUuid, item.page, item.items)) {
-                owed.computeIfAbsent(item.holderUuid, player -> new java.util.concurrent.CopyOnWriteArrayList<>())
-                        .add(new Owed(item.ownerUuid, item.page, item.items));
+                trackRefund(item);
                 plugin.getLogger().error(bagText.log("log_bag_items_owed", nameOf(item.holderUuid), nameOf(item.ownerUuid), String.valueOf(item.page), ItemReturns.describe(item.items)));
             }
         }
@@ -2315,11 +2304,106 @@ public class BagEditClaimService {
     public void deliverOwed(Player player) {
         drainReturns();
         List<Owed> due = owed.remove(player.getUniqueId());
-        if (due == null) {
+        if (due != null) {
+            resumeRefunds(due);
+        }
+        String holder = player.getUniqueId().toString();
+        pendingRefunds(owed.getOrDefault(player.getUniqueId(), List.of())).thenRunAsync(() -> {
+            List<RemoteBagRefund> rows = refunds.getAll(
+                    WhereCondition.builder().column("holder_uuid").value(holder).build(),
+                    WhereCondition.builder().column("delivery").value("due").build());
+            mainThread.execute(() -> rows.forEach(row -> deliverRefund(player, row)));
+        }, storage()).exceptionally(error -> {
+            plugin.getLogger().warn(error, "Cannot load bag refunds for " + holder);
+            return null;
+        });
+    }
+
+    /** Retry failed inserts and keep any still running in the shutdown drain. */
+    private void resumeRefunds(List<Owed> entries) {
+        for (Owed entry : entries) {
+            if (entry.save.isCompletedExceptionally()) {
+                trackRefund(entry.item);
+            } else if (!entry.save.isDone()) {
+                owed.computeIfAbsent(entry.item.holderUuid, key -> new ArrayList<>()).add(entry);
+            }
+        }
+    }
+
+    private void trackRefund(Return item) {
+        YamlConfiguration data = new YamlConfiguration();
+        data.set("items", item.items);
+        RemoteBagRefund row = new RemoteBagRefund();
+        row.setId(item.refundId);
+        row.setHolderUuid(item.holderUuid.toString());
+        row.setOwnerUuid(item.ownerUuid.toString());
+        row.setPageNumber(item.page);
+        row.setContents(data.saveToString());
+        row.setDelivery("due");
+        CompletableFuture<Void> save = CompletableFuture.runAsync(() -> {
+            try {
+                refunds.insert(row);
+            } catch (RuntimeException failure) {
+                // A lost insert response can still leave a collectible refund on another server.
+                if (refunds.getById(row.getId()) == null) {
+                    throw failure;
+                }
+            }
+        }, storage());
+        Owed entry = new Owed(item, save);
+        owed.computeIfAbsent(item.holderUuid, key -> new ArrayList<>()).add(entry);
+        save.thenRun(() -> mainThread.execute(() -> owed.computeIfPresent(item.holderUuid, (key, entries) -> {
+            entries.remove(entry);
+            return entries.isEmpty() ? null : entries;
+        })));
+    }
+
+    private CompletableFuture<Void> pendingRefunds(List<Owed> entries) {
+        return CompletableFuture.allOf(entries.stream().map(Owed::save).toArray(CompletableFuture[]::new));
+    }
+
+    private void flushRefunds() {
+        for (UUID holder : List.copyOf(owed.keySet())) {
+            resumeRefunds(owed.remove(holder));
+        }
+        List<Owed> entries = owed.values().stream().flatMap(List::stream).toList();
+        try {
+            pendingRefunds(entries).get(mainThreadDeadlineMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException e) {
+            plugin.getLogger().warn(e, "Could not confirm all bag refunds before shutdown");
+        }
+        for (Owed entry : entries) {
+            if (!entry.save.isDone() || entry.save.isCompletedExceptionally()) {
+                Return item = entry.item;
+                plugin.getLogger().error(bagText.log("log_bag_items_owed_dropped", nameOf(item.holderUuid),
+                        nameOf(item.ownerUuid), String.valueOf(item.page), ItemReturns.describe(item.items)));
+            }
+        }
+        owed.clear();
+    }
+
+    private void deliverRefund(Player player, RemoteBagRefund row) {
+        if (stopping || !player.isOnline()) {
             return;
         }
-        for (Owed items : due) {
-            ItemReturns.giveBack(player, plugin.getLogger(), bagText, items.ownerUuid, items.page, items.items);
+        try {
+            UUID owner = UUID.fromString(row.getOwnerUuid());
+            YamlConfiguration data = new YamlConfiguration();
+            data.loadFromString(row.getContents());
+            List<ItemStack> items = data.getList("items", List.of()).stream().map(ItemStack.class::cast).toList();
+            if (items.isEmpty() || items.contains(null)) {
+                throw new IllegalArgumentException("Incomplete bag refund");
+            }
+            // Keep the online check, conditional claim and inventory change in one server tick.
+            row.setDelivery("paid");
+            if (refunds.updateIf(row, WhereCondition.builder().column("delivery").value("due").build())) {
+                ItemReturns.giveBack(player, plugin.getLogger(), bagText, owner, row.getPageNumber(), items);
+                storage().execute(() -> refunds.delById(row.getId()));
+            }
+        } catch (Exception e) {
+            plugin.getLogger().warn(e, "Cannot deliver bag refund " + row.getId());
         }
     }
 

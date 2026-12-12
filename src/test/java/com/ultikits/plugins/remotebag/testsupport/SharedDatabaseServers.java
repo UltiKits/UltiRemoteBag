@@ -5,6 +5,7 @@ import com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper;
 import com.ultikits.plugins.remotebag.config.RemoteBagConfig;
 import com.ultikits.plugins.remotebag.entity.BagOpenResult;
 import com.ultikits.plugins.remotebag.entity.RemoteBagEditClaim;
+import com.ultikits.plugins.remotebag.entity.RemoteBagRefund;
 import com.ultikits.plugins.remotebag.entity.RemoteBagData;
 import com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI;
 import com.ultikits.plugins.remotebag.listener.BagListener;
@@ -132,6 +133,7 @@ public final class SharedDatabaseServers {
     /** The test's own view of the shared tables (JSON: the shared instances). */
     private final DataOperator<RemoteBagData> bags;
     private final DataOperator<RemoteBagEditClaim> claims;
+    private final DataOperator<RemoteBagRefund> jsonRefunds;
     /** Every server started, so their storage pools can be waited for together. */
     private final List<Server> started = new java.util.concurrent.CopyOnWriteArrayList<>();
 
@@ -142,6 +144,8 @@ public final class SharedDatabaseServers {
         config = UltiRemoteBagTestHelper.createDefaultConfig();
         this.backend = backend;
         this.sqliteFile = storeDir.resolve("shared.db");
+        jsonRefunds = backend == Backend.SQLITE ? null
+                : new SimpleJsonDataOperator<>(storeDir.resolve("remote_bag_refunds").toString(), RemoteBagRefund.class);
         if (backend == Backend.SQLITE) {
             bags = openSqlite(RemoteBagData.class);
             claims = openSqlite(RemoteBagEditClaim.class);
@@ -367,6 +371,8 @@ public final class SharedDatabaseServers {
                     : new PrimaryKeyStore<>(claims, backend == Backend.JSON, hooks);
             UltiRemoteBagTestHelper.setField(claimService, "claims", serverClaims);
             // What the container's plugin hands out, so the claim service's own start (init) works here.
+            lenient().when(plugin.getDataOperator(RemoteBagRefund.class)).thenReturn(
+                    backend == Backend.SQLITE ? openSqlite(RemoteBagRefund.class) : jsonRefunds);
             lenient().when(plugin.getDataOperator(RemoteBagEditClaim.class)).thenReturn(serverClaims);
             UltiRemoteBagTestHelper.setField(claimService, "clock", (java.util.function.LongSupplier) wallClock::get);
             UltiRemoteBagTestHelper.setFieldIfPresent(claimService, "nanoTime", (java.util.function.LongSupplier) nanos::get);
