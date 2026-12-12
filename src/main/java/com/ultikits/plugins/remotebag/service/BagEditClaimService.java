@@ -13,10 +13,14 @@ import com.ultikits.ultitools.interfaces.DataOperator;
 
 import org.bukkit.Bukkit;
 import org.bukkit.OfflinePlayer;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -112,7 +116,7 @@ import java.util.function.LongSupplier;
  * off for a full timeout from a database another server still reaches loses its claim, and the items its window
  * had taken out since its last save and before it turned read-only (up to about half the timeout after the cut) stay
  * in the stored page as well; a save the database still runs when the module stops, undecided within the stop's
- * deadline, is not given back and is logged; a server crash loses a kept write, as it loses an
+ * deadline, is logged and its deposit checked on restart; a server crash loses a kept write, as it loses an
  * unsaved window, and items owed to a player who left (logged when owed). On the JSON storage backend, which
  * belongs to one server, the claims change nothing and the fence is not atomic with the page write (JSON has no
  * transaction across two tables).
@@ -414,6 +418,7 @@ public class BagEditClaimService {
         /** The editing session ended while a kept write was pending: released once it settles. */
         private volatile boolean sessionEnded;
         private volatile boolean released;
+        private boolean keepReceipt;
         private volatile Future<Renewal> inFlight;
         /** When the running renewal was started, in real time ({@code System.nanoTime}). */
         private volatile long inFlightSinceRealNanos;
@@ -585,6 +590,11 @@ public class BagEditClaimService {
     public void init() {
         this.claims = plugin.getDataOperator(RemoteBagEditClaim.class);
         startRenewals();
+        String folder = plugin.getResourceFolderPath();
+        if (folder != null) {
+            Path directory = Path.of(folder, "pending-deposits");
+            storage().execute(() -> loadDeposits(directory));
+        }
     }
 
     /** Starts the background task, once. */
@@ -1703,10 +1713,11 @@ public class BagEditClaimService {
                             WhereCondition.builder().column("holder_token").value(claim.token).build(),
                             WhereCondition.builder().column("holder_run").value(run).build());
                 } finally {
-                    // No save of the session is pending any more, so its receipt has nothing left to tell -- deleted
-                    // even when the release itself failed (R3-2).
+                    // An unresolved deposit still needs its receipt at the next start.
                     try {
-                        forgetRecord(claim.token);
+                        if (!claim.keepReceipt) {
+                            forgetRecord(claim.token);
+                        }
                     } catch (RuntimeException ignored) {
                         // Best effort: a receipt nobody reads takes up one row.
                     }
@@ -1735,6 +1746,9 @@ public class BagEditClaimService {
     private void renewDueSafely() {
         try {
             renewDue();
+            if (!stopping) {
+                recoveries.values().forEach(this::checkDeposit);
+            }
         } catch (RuntimeException e) {
             // Never let one failure end the scheduled task; each step logs its own failures.
             if (plugin != null) {
@@ -2131,7 +2145,7 @@ public class BagEditClaimService {
      * Starts deciding a write in doubt at module disable (R3-1; maintainer decision 2026-10-06): one transaction that
      * first releases the session's claim -- an {@code updateIf} on the session's token and this run, a write to the
      * claim row, so it waits behind any transaction of the session still running on the database, which holds that row
-     * from its fence to its commit -- then reads the session's receipt and deletes it. A save the database is still
+     * from its fence to its commit -- then reads the session's receipt. A save the database is still
      * running when the client gave up on it (MySQL's {@code socketTimeout}) is therefore decided only after it
      * committed or rolled back, and none of the session's saves can land after this transaction, because the claim
      * no longer carries its token.
@@ -2142,18 +2156,22 @@ public class BagEditClaimService {
         Held claim = held.get(write.id);
         // Any counter: a released row carries no token, so another server may take it at once.
         long counter = claim != null && claim.token.equals(write.token) ? claim.renewals + 2 : 0L;
-        return submit(() -> claims.transaction(() -> {
+        return submit(() -> decideDeposit(write.ownerUuid, write.page, write.token, run, counter, write.attempts));
+    }
+
+    private boolean decideDeposit(UUID owner, int page, String token, String holderRun, long counter,
+                                  Set<String> attempts) throws Exception {
+        return claims.transaction(() -> {
             // ESSENTIAL ORDER (R4-1): the claim-row write comes first, before any read in this transaction. On MySQL a
             // consistent read made before it would not see the receipt of a save still running on the database --
             // the write is what waits for that save. SQLite would hide a wrong order (it refuses a read-then-write
             // with SQLITE_BUSY), so BagStorageFailureTest#theStopDecisionWritesTheClaimRowBeforeItReads asserts it.
-            claims.updateIf(claimRow(write.ownerUuid, write.page, "", counter),
-                    WhereCondition.builder().column("holder_token").value(write.token).build(),
-                    WhereCondition.builder().column("holder_run").value(run).build());
-            boolean wasLanded = landedEarlier(write.token, write.attempts);
-            forgetRecord(write.token);
-            return wasLanded;
-        }));
+            claims.updateIf(claimRow(owner, page, "", counter),
+                    WhereCondition.builder().column("holder_token").value(token).build(),
+                    WhereCondition.builder().column("holder_run").value(holderRun).build());
+            // A timed-out decision can still finish. Only its consumer may discard the receipt.
+            return landedEarlier(token, attempts);
+        });
     }
 
     /**
@@ -2171,6 +2189,7 @@ public class BagEditClaimService {
                 refundedTokens.remove(claim.token);
                 claim.released = true;
             }
+            storage().execute(() -> forgetRecord(write.token));
             return landed;
         } catch (ExecutionException e) {
             log(e.getCause(), "log_bag_claim_failed", write.ownerUuid, write.page);
@@ -2314,6 +2333,11 @@ public class BagEditClaimService {
      */
     public void deliverOwed(Player player) {
         drainReturns();
+        for (Deposit deposit : new ArrayList<>(recoveries.values())) {
+            if (deposit.holder.equals(player.getUniqueId()) && deposit.refundDue) {
+                refundDeposit(deposit);
+            }
+        }
         List<Owed> due = owed.remove(player.getUniqueId());
         if (due == null) {
             return;
@@ -2358,32 +2382,155 @@ public class BagEditClaimService {
         if (!claimSettled(write)) {
             return;
         }
-        Future<WriteOutcome> running = write.inFlight;
-        List<ItemStack> returned = new ArrayList<>();
-        if (running == null || running.isDone()) {
-            long left = TimeUnit.NANOSECONDS.toMillis(recordsUntilNanos - System.nanoTime());
-            Boolean landed = decision == null ? Boolean.FALSE
-                    : left > 0 ? awaitDecision(write, decision, left) : null;
-            if (Boolean.TRUE.equals(landed)) {
-                write.landed = true;
-                write.status.resolve(WriteVerdict.LANDED, false);
-                logLanded(write);
-                tellWaitingContainer(write);
-                return;
-            }
-            if (Boolean.FALSE.equals(landed)) {
-                List<ItemStack> putIn = ItemReturns.putIn(write.base == null ? null : write.base.getItems(), write.items);
-                if (!putIn.isEmpty()) {
-                    returns.add(new Return(write.holderUuid, write.ownerUuid, write.page, putIn));
-                    returned = putIn;
+        // Completion can change after needsDecision. Only a write never attempted is known absent.
+        long left = TimeUnit.NANOSECONDS.toMillis(recordsUntilNanos - System.nanoTime());
+        Boolean landed = decision != null && left > 0 ? awaitDecision(write, decision, left) : null;
+        if (Boolean.TRUE.equals(landed)) {
+            write.landed = true;
+            write.status.resolve(WriteVerdict.LANDED, false);
+            logLanded(write);
+            tellWaitingContainer(write);
+            return;
+        }
+        List<ItemStack> returned = List.of();
+        List<ItemStack> putIn = ItemReturns.putIn(write.base == null ? null : write.base.getItems(), write.items);
+        if (!putIn.isEmpty()) {
+            boolean neverAttempted = write.inFlight == null && !write.uncertain;
+            if (neverAttempted || (Boolean.FALSE.equals(landed) && Bukkit.getPlayer(write.holderUuid) != null)) {
+                returns.add(new Return(write.holderUuid, write.ownerUuid, write.page, putIn));
+                returned = putIn;
+            } else {
+                Held claim = heldFor(write.id, write.token);
+                if (claim != null) {
+                    claim.keepReceipt = true;
                 }
+                saveDeposit(write, putIn);
             }
         }
         write.status.resolve(WriteVerdict.ABANDONED, !returned.isEmpty());
         plugin.getLogger().error(bagText.log("log_bag_save_abandoned", nameOf(write.holderUuid), nameOf(write.ownerUuid), String.valueOf(write.page), ItemReturns.describe(ItemReturns.itemsOf(write.items)), ItemReturns.describe(returned)));
-        // The module is stopping: the window's answer is that its page was not stored, which is what its
-        // container freezes on. Anything the write does after this point is reported by the log line above.
+        // Freeze the closing container. An undecided deposit is settled by recovery, never by the window.
         tellWaitingContainer(write);
+    }
+
+    // Local to the server that took the items. Keep the file until the receipt proves a commit
+    // or the holder is here to collect a proven rollback, even across another normal stop.
+    private final Map<Path, Deposit> recoveries = new ConcurrentHashMap<>();
+
+    private static final class Deposit {
+        final Path file;
+        final UUID holder;
+        final UUID owner;
+        final int page;
+        final String token;
+        final String holderRun;
+        final Set<String> attempts;
+        final List<ItemStack> items;
+        final AtomicBoolean checking = new AtomicBoolean();
+        boolean refundDue;
+
+        Deposit(Path file, YamlConfiguration data) {
+            this.file = file;
+            holder = UUID.fromString(data.getString("holder"));
+            owner = UUID.fromString(data.getString("owner"));
+            page = data.getInt("page");
+            token = data.getString("token");
+            holderRun = data.getString("run");
+            attempts = Set.copyOf(data.getStringList("attempts"));
+            items = data.getList("items", List.of()).stream().map(ItemStack.class::cast).toList();
+            if (token == null || holderRun == null || attempts.isEmpty() || items.isEmpty()) {
+                throw new IllegalArgumentException("Incomplete deposit " + file);
+            }
+        }
+    }
+
+    private void saveDeposit(Kept write, List<ItemStack> items) {
+        try {
+            Path directory = Path.of(plugin.getResourceFolderPath(), "pending-deposits");
+            YamlConfiguration data = new YamlConfiguration();
+            data.set("holder", write.holderUuid.toString());
+            data.set("owner", write.ownerUuid.toString());
+            data.set("page", write.page);
+            data.set("token", write.token);
+            data.set("run", run);
+            data.set("attempts", List.copyOf(write.attempts));
+            data.set("items", items);
+            // Must finish before disable tears down the pool, even if the database is unavailable.
+            Files.createDirectories(directory);
+            Path temporary = Files.createTempFile(directory, write.token, ".tmp");
+            Files.writeString(temporary, data.saveToString());
+            Files.move(temporary, directory.resolve(write.token + ".yml"));
+        } catch (IOException | RuntimeException e) {
+            log(e, "log_bag_claim_failed", write.ownerUuid, write.page);
+        }
+    }
+
+    private void loadDeposits(Path directory) {
+        if (Files.notExists(directory)) {
+            return;
+        }
+        try (var files = Files.newDirectoryStream(directory, "*.yml")) {
+            for (Path file : files) {
+                String contents = Files.readString(file);
+                mainThread.execute(() -> {
+                    if (stopping) {
+                        return;
+                    }
+                    try {
+                        YamlConfiguration data = new YamlConfiguration();
+                        data.loadFromString(contents);
+                        Deposit deposit = new Deposit(file, data);
+                        if (recoveries.putIfAbsent(file, deposit) == null) {
+                            checkDeposit(deposit);
+                        }
+                    } catch (Exception e) {
+                        plugin.getLogger().warn(e, "Cannot recover deposit " + file);
+                    }
+                });
+            }
+        } catch (IOException e) {
+            plugin.getLogger().warn(e, "Cannot read deposits in " + directory);
+        }
+    }
+
+    private void checkDeposit(Deposit deposit) {
+        if (!deposit.checking.compareAndSet(false, true)) {
+            return;
+        }
+        storage().execute(() -> {
+            try {
+                if (decideDeposit(deposit.owner, deposit.page, deposit.token, deposit.holderRun, 0L, deposit.attempts)) {
+                    // Delete in this order so a restart can never read a missing receipt as a rollback.
+                    Files.delete(deposit.file);
+                    recoveries.remove(deposit.file);
+                    forgetRecord(deposit.token);
+                } else {
+                    mainThread.execute(() -> {
+                        deposit.refundDue = true;
+                        refundDeposit(deposit);
+                    });
+                }
+            } catch (Exception e) {
+                deposit.checking.set(false);
+                plugin.getLogger().warn(e, "Cannot decide deposit " + deposit.file);
+            }
+        });
+    }
+
+    private void refundDeposit(Deposit deposit) {
+        Player player = Bukkit.getPlayer(deposit.holder);
+        if (stopping || player == null || !player.isOnline()) {
+            return;
+        }
+        try {
+            if (Files.deleteIfExists(deposit.file)) {
+                ItemReturns.giveBack(player, plugin.getLogger(), bagText, deposit.owner, deposit.page, deposit.items);
+                storage().execute(() -> forgetRecord(deposit.token));
+            }
+            recoveries.remove(deposit.file);
+        } catch (IOException e) {
+            log(e, "log_bag_claim_failed", deposit.owner, deposit.page);
+        }
     }
 
     /** The default {@link ItemReturner}: into the inventory of the player if they are on this server. */

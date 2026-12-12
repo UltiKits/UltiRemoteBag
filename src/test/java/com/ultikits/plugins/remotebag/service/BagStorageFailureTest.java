@@ -1,5 +1,6 @@
 package com.ultikits.plugins.remotebag.service;
 
+import com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper;
 import com.ultikits.plugins.remotebag.commands.BagCommand;
 import com.ultikits.plugins.remotebag.entity.RemoteBagEditClaim;
 import com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI;
@@ -1000,6 +1001,75 @@ class BagStorageFailureTest {
                 .as("the late save wrote nothing").isZero();
         assertThat(count(owner.getInventory(), Material.EMERALD)).as("given back once it settled").isEqualTo(1);
         assertThat(servers.total(Material.EMERALD, ownerId(), owner, admin)).as("one emerald").isEqualTo(1);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"before", "during", "after", "rollback"})
+    void stopRecoversOneDeposit(String timing) throws Exception {
+        assumeRelational();
+        serverA.manualPassesOnly();
+        var service = serverA.claimService;
+        org.mockito.Mockito.when(serverA.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        assertThat(service.claim(ownerId(), PAGE, ownerId())).isEqualTo(BagEditClaimService.Outcome.CLAIMED);
+        var base = serverA.bagService.readPage(ownerId(), PAGE);
+        ItemStack[] items = base.getItems().clone();
+        items[OTHER_SLOT] = new ItemStack(Material.EMERALD);
+        StorageFaults update = bagsOf(serverA).onlyMethods("updateIf");
+        update.set(StorageFaults.Mode.HANG);
+        service.submitUiWrite(ownerId(), ownerId(), PAGE, items, serverA.bagService.serializePage(items),
+                base, service.tokenOf(ownerId(), PAGE));
+        assertThat(update.awaitHung(1)).isTrue();
+        Map<?, ?> kept = (Map<?, ?>) UltiRemoteBagTestHelper.getField(service, "kept");
+        Object write = kept.values().iterator().next();
+        var attempt = (java.util.concurrent.Future<?>) UltiRemoteBagTestHelper.getField(write, "inFlight");
+        // Hold the response through the first check. Commit as shutdown takes the write for settlement.
+        var response = new java.util.concurrent.CompletableFuture<>();
+        UltiRemoteBagTestHelper.setField(write, "inFlight", response);
+        if ("during".equals(timing)) {
+            Map<?, ?> observed = org.mockito.Mockito.mock(Map.class, org.mockito.AdditionalAnswers.delegatesTo(kept));
+            org.mockito.Mockito.doAnswer(call -> {
+                update.heal();
+                response.complete(attempt.get(5, java.util.concurrent.TimeUnit.SECONDS));
+                return kept.remove(call.getArgument(0), call.getArgument(1));
+            }).when(observed).remove(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+            UltiRemoteBagTestHelper.setField(service, "kept", observed);
+        }
+        if ("before".equals(timing)) {
+            update.heal();
+            attempt.get(5, java.util.concurrent.TimeUnit.SECONDS);
+        }
+        if ("rollback".equals(timing)) {
+            claimsOf(serverA).onlyMethods("insert").set(StorageFaults.Mode.THROW);
+        }
+        UltiRemoteBagTestHelper.setField(service, "callDeadlineMillis", 150L);
+        serverA.shutdown();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("no speculative refund").isZero();
+        update.heal();
+        assertThat(waitUntil(attempt::isDone)).isTrue();
+        servers.awaitStorageCallsSettled();
+
+        // A fresh service sees the same local recovery directory and SQLite rows.
+        serverB.claimService.shutdown();
+        org.mockito.Mockito.when(serverB.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        if ("rollback".equals(timing)) {
+            owner.disconnect();
+        }
+        serverB.startClaimService(100L);
+        if ("rollback".equals(timing)) {
+            servers.awaitStorageCallsSettled();
+            serverB.runMainThread();
+            servers.awaitStorageCallsSettled();
+            serverB.runMainThread();
+            assertThat(count(owner.getInventory(), Material.EMERALD)).isZero();
+            owner.reconnect();
+            serverB.join(owner);
+        }
+        assertThat(serverB.awaitUntil("one emerald after recovery",
+                () -> receiptRows() == 0 && servers.total(Material.EMERALD, ownerId(), owner) == 1)).isTrue();
+        serverB.join(owner);
+        assertThat(dir.resolve("pending-deposits")).isEmptyDirectory();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isEqualTo("rollback".equals(timing) ? 1 : 0);
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isOne();
     }
 
     @Test
