@@ -1007,6 +1007,7 @@ class BagStorageFailureTest {
     @org.junit.jupiter.params.provider.ValueSource(strings = {"before", "during", "after", "rollback"})
     void stopRecoversOneDeposit(String timing) throws Exception {
         assumeRelational();
+        Path pending = java.nio.file.Files.createDirectory(dir.resolve("pending-deposits"));
         serverA.manualPassesOnly();
         var service = serverA.claimService;
         org.mockito.Mockito.when(serverA.plugin.getResourceFolderPath()).thenReturn(dir.toString());
@@ -1056,20 +1057,23 @@ class BagStorageFailureTest {
         }
         serverB.startClaimService(100L);
         if ("rollback".equals(timing)) {
-            servers.awaitStorageCallsSettled();
-            serverB.runMainThread();
-            servers.awaitStorageCallsSettled();
-            serverB.runMainThread();
-            assertThat(count(owner.getInventory(), Material.EMERALD)).isZero();
+            AtomicBoolean checked = new AtomicBoolean();
+            StorageFaults unavailable = claimsOf(serverB).onlyMethods("transaction")
+                    .onceBefore(() -> checked.set(true)).set(StorageFaults.Mode.THROW);
             owner.reconnect();
             serverB.join(owner);
+            assertThat(count(owner.getInventory(), Material.EMERALD)).as("no refund on join before recovery").isZero();
+            assertThat(serverB.awaitUntil("the unavailable database delayed the decision",
+                    checked::get)).isTrue();
+            assertThat(count(owner.getInventory(), Material.EMERALD)).isZero();
+            unavailable.heal();
         }
         assertThat(serverB.awaitUntil("one emerald after recovery",
                 () -> receiptRows() == 0 && servers.total(Material.EMERALD, ownerId(), owner) == 1)).isTrue();
         serverB.join(owner);
-        assertThat(dir.resolve("pending-deposits")).isEmptyDirectory();
         assertThat(count(owner.getInventory(), Material.EMERALD)).isEqualTo("rollback".equals(timing) ? 1 : 0);
         assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isOne();
+        assertThat(pending).isEmptyDirectory();
     }
 
     @Test
