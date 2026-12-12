@@ -173,7 +173,8 @@ public final class RemoteBagMainGUI {
         boolean canAfford = balance >= price;
         ItemSpec icon = ItemSpec.builder(canAfford ? Material.MINECART : Material.BARRIER)
                 .name(bagText.text(canAfford ? "gui.button.purchase_yes" : "gui.button.purchase_no"))
-                .lore(List.of(bagText.text("lore_price", EconomyUtils.format(price)),
+                .lore(List.of(bagText.text("bag_name", String.valueOf(nextBagNum)),
+                        bagText.text("lore_price", EconomyUtils.format(price)),
                         bagText.text("lore_balance", EconomyUtils.format(balance)),
                         Text.plain(" "),
                         bagText.text(canAfford ? "lore_click_purchase" : "lore_insufficient_balance"))).build();
