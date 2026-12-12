@@ -383,7 +383,7 @@ public class RemoteBagService {
         }
         // The lookup also finds legacy random IDs. The primary key arbitrates concurrent new inserts.
         RemoteBagData row = RemoteBagData.create(playerUuid, page, contents);
-        row.setId(playerUuid + ":" + page);
+        row.setId(playerUuid + "_" + page);
         try {
             dataOperator.insert(row);
             return true;

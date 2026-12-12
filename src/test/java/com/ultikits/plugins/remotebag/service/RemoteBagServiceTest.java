@@ -9,6 +9,7 @@ import com.ultikits.ultitools.entities.WhereCondition;
 import com.ultikits.ultitools.exceptions.DataAccessException;
 import com.ultikits.ultitools.interfaces.DataOperator;
 import com.ultikits.ultitools.interfaces.Query;
+import com.ultikits.ultitools.interfaces.impl.data.json.SimpleJsonDataOperator;
 import com.ultikits.ultitools.interfaces.impl.data.sqlite.SQLiteDataOperator;
 import com.ultikits.ultitools.interfaces.impl.logger.PluginLogger;
 import com.ultikits.ultitools.utils.EconomyUtils;
@@ -1082,6 +1083,15 @@ class RemoteBagServiceTest {
     @Nested
     @DisplayName("purchaseBag")
     class PurchaseBag {
+
+        @Test
+        void jsonPageIdIsPortable(@TempDir Path dir) throws Exception {
+            DataOperator<RemoteBagData> store = new SimpleJsonDataOperator<>(dir.toString(), RemoteBagData.class);
+            UltiRemoteBagTestHelper.setField(service, "dataOperator", store);
+
+            assertThat(service.createBagPage(playerUuid)).isEqualTo(1);
+            assertThat(store.getAll()).extracting(RemoteBagData::getId).containsExactly(playerUuid + "_1");
+        }
 
         @ParameterizedTest
         @ValueSource(strings = {"free", "paid", "admin"})
