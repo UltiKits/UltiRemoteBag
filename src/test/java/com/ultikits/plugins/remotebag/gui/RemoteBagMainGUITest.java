@@ -261,7 +261,8 @@ class RemoteBagMainGUITest {
             int nextPage = pageAdded ? 3 : 2;
             assertThat(servers.storedPages(owner.getUniqueId())).doesNotContain(nextPage);
 
-            click(nextPage - 1);
+            // A second immediate left click on the same slot can be filtered as a double click.
+            click(nextPage - 1, ClickType.RIGHT, InventoryAction.PICKUP_HALF);
             verify(economy).withdrawPlayer(owner, pageAdded ? 100d : 500d);
             assertThat(servers.storedPages(owner.getUniqueId())).contains(nextPage);
         } finally {
@@ -334,9 +335,13 @@ class RemoteBagMainGUITest {
     }
 
     private void click(int rawSlot) {
+        click(rawSlot, ClickType.LEFT, InventoryAction.PICKUP_ALL);
+    }
+
+    private void click(int rawSlot, ClickType type, InventoryAction action) {
         InventoryClickEvent event = new InventoryClickEvent(owner.getOpenInventory(),
                 rawSlot < 54 ? InventoryType.SlotType.CONTAINER : InventoryType.SlotType.QUICKBAR,
-                rawSlot, ClickType.LEFT, InventoryAction.PICKUP_ALL);
+                rawSlot, type, action);
         Bukkit.getPluginManager().callEvent(event);
         servers.live().getScheduler().performTicks(2L);
     }
