@@ -827,9 +827,20 @@ class BagEditClaimStateMachineTest {
         } finally {
             UltiRemoteBagTestHelper.setField(claims, "storage", original);
             SharedDatabaseServers.returnCursorToInventory(owner);
-            serverA.renewOffMainThread();
-            editing.close();
         }
+
+        serverA.renewOffMainThread();
+        assertThat(serverA.awaitUntil("retry cleared the pending write",
+                () -> !claims.hasKeptWrite(ownerId(), PAGE))).isTrue();
+        boolean deposit = "saveWindow".equals(caller);
+        assertThat(servers.storedRowCount(ownerId(), PAGE)).isOne();
+        ItemStack[] stored = servers.storedPage(ownerId(), PAGE);
+        ItemStack[] expected = deposit ? java.util.Arrays.copyOf(diamondAndEmerald(), stored.length)
+                : new ItemStack[stored.length];
+        assertThat(stored).containsExactly(expected);
+        editing.close();
+        assertThat(servers.total(Material.DIAMOND, ownerId(), owner)).isOne();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(deposit ? 1 : 0);
     }
 
     @Test
