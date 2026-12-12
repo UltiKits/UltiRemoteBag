@@ -69,7 +69,7 @@ every other removed key. `/bag save` still works on your own open page and answe
 
 ```yaml
 # 基础配置
-default_pages: 1                # 新玩家默认背包页数 (1-100)
+default_pages: 1                # Fallback page limit when no page permission matches (1-100)
 max_pages: 10                   # 最大背包页数 (1-100)
 content_rows: 5                 # 每页储物行数 (1-6，每行9格，默认45格)
 
@@ -163,11 +163,17 @@ back, empty the sixth row of every page on this version.
 
 | 权限 | 描述 | 默认 |
 |------|------|------|
-| `ultibag.use` | 使用远程背包 | true |
-| `ultibag.pages.1` | 拥有 1 页背包 | true |
-| `ultibag.pages.2` | 拥有 2 页背包 | false |
-| `ultibag.pages.3` | 拥有 3 页背包 | false |
-| `ultibag.pages.N` | 拥有 N 页背包 | false |
+| `ultibag.use` | 使用远程背包 | op |
+| `ultibag.pages.1` | 页数上限为 1 页 | op |
+| `ultibag.pages.2` | 页数上限为 2 页 | op |
+| `ultibag.pages.3` | 页数上限为 3 页 | op |
+| `ultibag.pages.N` | 页数上限为 N 页 | op |
+
+非 OP 玩家必须显式获得 `ultibag.use` 才能使用 `/bag`。单独授予页数权限无法打开背包。
+
+默认开启 `permission_based_pages`。插件从 `max_pages` 向下查找玩家拥有的最高页数权限。
+没有匹配的权限时，页数上限取 `default_pages`（默认 1）。这不会授予 `ultibag.pages.1` 或 `ultibag.use`。
+因此，默认配置下只需授予 `ultibag.use`，玩家即可使用第 1 页。
 
 ### 管理员权限
 
@@ -547,9 +553,8 @@ CREATE TABLE ulti_remote_bag (
 ## ❓ FAQ
 
 **Q: 如何增加玩家可用的背包页数？**
-> 有两种方式：
-> 1. 修改 `max_pages` 配置增加全局上限
-> 2. 启用 `permission_based_pages` 并给玩家相应权限
+> 开启 `permission_based_pages` 时，给已有 `ultibag.use` 的玩家授予相应页数权限（如 `ultibag.pages.3`），并确保 `max_pages` 不低于该页数。
+> 关闭时，所有有权使用背包的玩家都以 `max_pages` 为上限。
 
 **Q: Why does a player's own bag window still offer page 1 after an administrator deletes only page 1? / 管理员只删除了第 1 页后，玩家自己的背包窗口为什么仍然显示第 1 页？**
 > By design (UltiKits/UltiRemoteBag#47). A player's own window always offers page 1, whether or not anything is stored on it, because page 1 is every player's default page; deleting a page removes its stored row and items, not the player's right to open page 1. The next page a player adds is always numbered one past their highest page, so after pages 1 and 3 the next one is page 4 (UltiKits/UltiRemoteBag#46).
