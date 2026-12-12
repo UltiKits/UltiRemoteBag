@@ -27,6 +27,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockbukkit.mockbukkit.ServerMock;
 import org.mockbukkit.mockbukkit.entity.PlayerMock;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -1036,7 +1037,7 @@ class BagStorageFailureTest {
 
     private Path stopWithDeposit(String timing) throws Exception {
         assumeRelational();
-        Path pending = java.nio.file.Files.createDirectory(dir.resolve("pending-deposits"));
+        Path pending = Files.createDirectories(dir.resolve("pending-deposits"));
         var service = serverA.claimService;
         org.mockito.Mockito.when(serverA.plugin.getResourceFolderPath()).thenReturn(dir.toString());
         service.shutdown();
@@ -1108,6 +1109,39 @@ class BagStorageFailureTest {
         assertThat(serverB.awaitUntil("original receipt settled", () -> receiptRows() == 0)).isTrue();
         assertThat(pending).isEmptyDirectory();
         assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isOne();
+    }
+
+    @Test
+    void unreadableDepositDoesNotBlockOthersAndRetries() throws Exception {
+        Path pending = stopWithDeposit("rollback");
+        Path rolledBack;
+        try (var files = Files.list(pending)) {
+            rolledBack = files.findFirst().orElseThrow();
+        }
+        Path backup = Files.move(rolledBack, dir.resolve("rollback.bak"));
+        stopWithDeposit("before");
+        Files.move(backup, rolledBack);
+        Path unreadable;
+        try (var files = Files.newDirectoryStream(pending, "*.yml")) {
+            unreadable = files.iterator().next();
+        }
+        byte[] original = Files.readAllBytes(unreadable);
+        Files.write(unreadable, new byte[]{(byte) 0xff}); // Invalid UTF-8 fails the file read.
+        serverB.claimService.shutdown();
+        org.mockito.Mockito.when(serverB.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        serverB.startClaimService(100L);
+        servers.awaitStorageCallsSettled();
+        serverB.runMainThread();
+        servers.awaitStorageCallsSettled();
+        serverB.runMainThread();
+        try (var files = Files.list(pending)) {
+            assertThat(files.toList()).as("only the unreadable file should remain").containsExactly(unreadable);
+        }
+        Files.write(unreadable, original);
+        assertThat(serverB.awaitUntil("repaired file retried without restarting",
+                () -> !Files.exists(unreadable))).isTrue();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isOne();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(2);
     }
 
     @Test

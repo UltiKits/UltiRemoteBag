@@ -1777,6 +1777,11 @@ public class BagEditClaimService {
             renewDue();
             if (!stopping) {
                 recoveries.values().forEach(this::checkDeposit);
+                for (Path file : Set.copyOf(unreadableDeposits)) {
+                    if (unreadableDeposits.remove(file)) {
+                        storage().execute(() -> readDeposit(file, true));
+                    }
+                }
             }
         } catch (RuntimeException e) {
             // Never let one failure end the scheduled task; each step logs its own failures.
@@ -2444,6 +2449,7 @@ public class BagEditClaimService {
 
     // Local to the server that took the items. Keep the file until the receipt proves a commit
     // or the holder is here to collect a proven rollback, even across another normal stop.
+    private final Set<Path> unreadableDeposits = ConcurrentHashMap.newKeySet();
     private final Map<Path, Deposit> recoveries = new ConcurrentHashMap<>();
 
     private static final class Deposit {
@@ -2506,25 +2512,36 @@ public class BagEditClaimService {
         }
         try (var files = Files.newDirectoryStream(directory, "*.yml")) {
             for (Path file : files) {
-                String contents = Files.readString(file);
-                mainThread.execute(() -> {
-                    if (stopping) {
-                        return;
-                    }
-                    try {
-                        YamlConfiguration data = new YamlConfiguration();
-                        data.loadFromString(contents);
-                        Deposit deposit = new Deposit(file, data);
-                        if (recoveries.putIfAbsent(file, deposit) == null) {
-                            checkDeposit(deposit);
-                        }
-                    } catch (Exception e) {
-                        plugin.getLogger().warn(e, "Cannot recover deposit " + file);
-                    }
-                });
+                readDeposit(file, false);
             }
         } catch (IOException e) {
             plugin.getLogger().warn(e, "Cannot read deposits in " + directory);
+        }
+    }
+
+    private void readDeposit(Path file, boolean retry) {
+        try {
+            String contents = Files.readString(file);
+            mainThread.execute(() -> {
+                if (stopping) {
+                    return;
+                }
+                try {
+                    YamlConfiguration data = new YamlConfiguration();
+                    data.loadFromString(contents);
+                    Deposit deposit = new Deposit(file, data);
+                    if (recoveries.putIfAbsent(file, deposit) == null) {
+                        checkDeposit(deposit);
+                    }
+                } catch (Exception e) {
+                    plugin.getLogger().warn(e, "Cannot recover deposit " + file);
+                }
+            });
+        } catch (IOException e) {
+            unreadableDeposits.add(file);
+            if (!retry) {
+                plugin.getLogger().warn(e, "Cannot read deposit, will retry " + file);
+            }
         }
     }
 
