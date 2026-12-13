@@ -353,7 +353,10 @@ the bag tables by hand while servers are running.
   every ten seconds while the player is online. JSON storage belongs to one server.
   After a lost response, the server checks its unique claim token before handing over items. If the
   player disconnects or the server stops normally before delivery, the server releases the unpaid refund
-  for collection. Keep paid IDs so a delayed retry cannot issue the same refund again. If the database is
+  for collection. A `closed:<token>` row prevents further collection. After delivery, the server clears
+  the item data and marks the row `paid`. If cleanup fails, it retries once and logs the outcome.
+  A closed row can retain item data if both attempts fail. Do not reimburse again because of a cleanup
+  warning. Keep both closed and paid IDs so a delayed retry cannot issue the same refund again. If the database is
   unavailable during release or the server crashes during delivery, check the inventory and return logs
   before intervening. A claim token alone does not prove that inventory delivery finished.
 - **A protection plugin can cancel a refund drop.** If returned items do not fit in the player's inventory and a
@@ -421,7 +424,7 @@ the bag tables by hand while servers are running.
 保存只会在本服务器持有该页占用时生效，无论它多晚执行——另一台服务器接手之后，被耽搁的保存不会写入任何内容；报告了数据库错误的保存是否实际已写入，
 从这条记录中读取而不是猜测：重试和占用丢失后的放弃都只在该保存的事务结束后读取（占用行的锁保证这一顺序）；模块停止时，在先锁定占用行的事务中读取，因此会等待仍在数据库上运行的保存（MySQL 的 `socketTimeout` 可能放弃一个随后被数据库提交的保存）。在停止期限内无法判定的保存不会被归还，而是连同物品作为未判定记录在日志中。如果服务器网络可能留下半开连接，请为 MySQL 连接设置套接字或语句超时（例如 JDBC URL 中的
 `socketTimeout`），框架本身不设置；保存进行中断开的连接还会让该页的占用行在数据库上保持锁定，直到数据库丢弃该会话，期间任何服务器都无法接手该页——结束这种失效会话并释放其锁的是 MySQL 的 `wait_timeout`（默认 28800 秒，即八小时），请将其设为适中的值；`innodb_lock_wait_timeout` 只限制其他服务器每次等待该锁的时长。升级无需迁移。已知限制（均为罕见情况，均会记录日志）。运维建议：让共享数据库保持响应迅速、与每台服务器之间低延迟；为 MySQL 设置 `socketTimeout` 和适中的 `wait_timeout`；共享数据库的所有服务器一起升级；服务器运行时不要手动编辑背包数据表。一、本模块以外的写入者（滚动升级期间仍运行旧版本模块的服务器、写 `remote_bags` 的其他插件、手动编辑数据表）在窗口打开时改动该页：保存被拒绝、放入的物品归还，但该会话中取出的物品可能出现两份。二、取得编辑占用时数据库非常慢：占用调用等待超过约两秒后，只有随后的页面内容读取成功才会只读打开（内容读取超时则拒绝打开）；如果这次缓慢的占用调用在玩家迅速重新打开同一页之后才完成，重新打开的窗口可能失去占用，在罕见情况下玩家从中取出的物品可能出现两份。三、某台服务器与其他服务器仍可访问的数据库断开整整一个 `lock.timeout_seconds`（或整个服务器进程冻结这么久）：另一台服务器接手该页；断开的服务器在第一次续期失败时窗口变为只读，数据库恢复后归还放入的物品，自上次保存到变为只读之间（断开后最多约半个超时）取出的物品可能出现两份。四、数据库故障期间停止服务器时，若无法确定保存结果，请核对日志和背包数据。崩溃可能导致未保存的存入物品丢失或取出物品重复。正常停服时，写入或释放退款最多额外等待两秒，总等待时间约 13 秒。
-五、已确认的离线退款单独存入 `remote_bag_refunds`。存储可用时，正常重启后仍可在使用同一数据库的任一服务器领取。若退款在登录检查后才写入，服务器约每十秒为在线玩家补查一次。领取操作在后台完成，若数据库响应丢失，服务器会核对本次领取的唯一令牌后再发放。若发放前玩家离线或服务器正常停止，服务器会释放未发放的退款，供再次领取。请保留已领取记录，以免延迟重试重复退款。释放时数据库不可用或发放期间服务器崩溃时，仅凭领取令牌无法确认玩家是否已收到物品。若停服时无法确认写入或发放报错，手动补偿前请核对背包、退款记录、发放日志和玩家物品栏。`due` 或 `due:<version>` 状态的退款仍可能自动发放。
+五、已确认的离线退款单独存入 `remote_bag_refunds`。存储可用时，正常重启后仍可在使用同一数据库的任一服务器领取。若退款在登录检查后才写入，服务器约每十秒为在线玩家补查一次。领取操作在后台完成，若数据库响应丢失，服务器会核对本次领取的唯一令牌后再发放。若发放前玩家离线或服务器正常停止，服务器会释放未发放的退款，供再次领取。`closed:<token>` 状态禁止再次领取。发放后，服务器清除物品数据并将记录标记为 `paid`。清理失败时会重试一次并记录结果。若两次清理均失败，已关闭的记录可能保留物品数据。请勿因清理警告再次补偿，请保留已关闭和已领取的记录，以免延迟重试重复退款。释放时数据库不可用或发放期间服务器崩溃时，仅凭领取令牌无法确认玩家是否已收到物品。若停服时无法确认写入或发放报错，手动补偿前请核对背包、退款记录、发放日志和玩家物品栏。`due` 或 `due:<version>` 状态的退款仍可能自动发放。
 六、两条技术说明：MySQL 上页面内容的比较遵循列的排序规则（不区分大小写）；JSON 存储只属于一台服务器，其占用检查与页面写入不在同一个事务中，单台服务器上没有影响。
 
 ## 🔧 开发者 API

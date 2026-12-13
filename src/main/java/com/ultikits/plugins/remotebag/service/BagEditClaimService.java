@@ -2499,7 +2499,9 @@ public class BagEditClaimService {
             if (items.isEmpty() || items.contains(null)) {
                 throw new IllegalArgumentException("Incomplete bag refund");
             }
-            RefundClaim claim = new RefundClaim(row, row.getDelivery(), "claim:" + UUID.randomUUID());
+            // Close collection before touching the inventory. Only a cancelled handoff can reopen
+            // this token. After delivery it is a terminal receipt even if compacting it fails.
+            RefundClaim claim = new RefundClaim(row, row.getDelivery(), "closed:" + UUID.randomUUID());
             row.setDelivery(claim.token);
             handoffs.put(row.getId(), claim);
             CompletableFuture.supplyAsync(() -> claimRefund(claim), storage()).whenComplete((won, error) ->
@@ -2522,10 +2524,27 @@ public class BagEditClaimService {
             // Keep the paid ID so a delayed insert retry cannot recreate this refund.
             row.setContents("");
             row.setDelivery("paid");
-            storage().execute(() -> refunds.updateIf(row, deliveryIs(claim.token)));
+            storage().execute(() -> compactRefundReceipt(claim));
         } catch (RuntimeException error) {
             // The inventory may already have changed. Never requeue a partial handoff.
             plugin.getLogger().warn(error, "Check inventory for bag refund " + row.getId());
+        }
+    }
+
+    /** A retry can only clear the payload of our own delivered refund, never issue another payment. */
+    private void compactRefundReceipt(RefundClaim claim) {
+        try {
+            refunds.updateIf(claim.row, deliveryIs(claim.token));
+        } catch (RuntimeException failure) {
+            String outcome;
+            try {
+                outcome = refunds.updateIf(claim.row, deliveryIs(claim.token))
+                        ? "retry succeeded" : "receipt already closed";
+            } catch (RuntimeException retryFailure) {
+                outcome = "retry unconfirmed, refund remains closed";
+            }
+            plugin.getLogger().warn("Delivered bag refund " + claim.row.getId()
+                    + " once. Receipt cleanup failed (" + failure.getClass().getSimpleName() + "), " + outcome + ".");
         }
     }
 

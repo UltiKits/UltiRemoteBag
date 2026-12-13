@@ -748,6 +748,48 @@ class BagStorageFailureTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = StorageFaults.Mode.class,
+            names = {"COMMIT_THEN_THROW", "THROW_ONCE", "THROW"})
+    void refundFinalizationNeverReplaysAfterDelivery(StorageFaults.Mode failure) throws Exception {
+        queueOfflineRefund();
+        var escaped = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        var store = serverB.plugin.getDataOperator(RemoteBagRefund.class);
+        String id = store.getAll().getFirst().getId();
+        StorageFaults finish = refundFault(serverA, "updateIf")
+                .onlyFirstArgument(row -> "paid".equals(((RemoteBagRefund) row).getDelivery()))
+                .onceBefore(() -> Thread.currentThread().setUncaughtExceptionHandler(
+                        (thread, error) -> escaped.set(error)))
+                .set(failure);
+
+        serverA.join(owner);
+        assertThat(serverA.awaitUntil("one emerald before finalization",
+                () -> count(owner.getInventory(), Material.EMERALD) == 1)).isTrue();
+        servers.awaitStorageCallsSettled();
+        Server original = serverA;
+        serverA.shutdown();
+        finish.heal();
+
+        serverA = servers.newServer("restarted");
+        for (Server server : List.of(serverB, serverA)) {
+            server.join(owner);
+            servers.awaitStorageCallsSettled();
+            server.runMainThread();
+            servers.awaitStorageCallsSettled();
+            server.runMainThread();
+            assertThat(count(owner.getInventory(), Material.EMERALD)).as("no replay on either server").isOne();
+        }
+        RemoteBagRefund receipt = store.getById(id);
+        assertThat(escaped.get()).as("uncaught refund worker exception").isNull();
+        if (failure == StorageFaults.Mode.THROW) {
+            assertThat(receipt.getDelivery()).startsWith("closed:");
+        } else {
+            assertThat(receipt.getDelivery()).isEqualTo("paid");
+            assertThat(receipt.getContents()).isEmpty();
+        }
+        verify(original.logger).warn(contains("Delivered bag refund " + id));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
     void refundClaimChecksItsOwnTokenAfterLostResponse(boolean otherWins) throws Exception {
         queueOfflineRefund();
@@ -781,7 +823,7 @@ class BagStorageFailureTest {
         StorageFaults blocked = null;
         if ("before".equals(timing)) {
             blocked = update.onlyFirstArgument(row -> Thread.currentThread() != main
-                    && ((RemoteBagRefund) row).getDelivery().startsWith("claim:")).set(StorageFaults.Mode.HANG);
+                    && ((RemoteBagRefund) row).getDelivery().startsWith("closed:")).set(StorageFaults.Mode.HANG);
         } else if ("after".equals(timing)) {
             update.set(StorageFaults.Mode.COMMIT_THEN_THROW);
             blocked = refundFault(serverA, "getById").onlyFirstArgument(id -> Thread.currentThread() != main)

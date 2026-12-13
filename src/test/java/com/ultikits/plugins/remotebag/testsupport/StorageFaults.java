@@ -50,6 +50,8 @@ public final class StorageFaults {
         NONE,
         /** Throw without reaching the database. */
         THROW,
+        /** Fail one call before it reaches the store, then allow retries. */
+        THROW_ONCE,
         /** Block until released, then run for real. */
         HANG,
         /** Run for real, then throw; once. */
@@ -180,6 +182,9 @@ public final class StorageFaults {
         Mode now = mode;
         if (now != Mode.NONE && applies(method, args)) {
             switch (now) {
+                case THROW_ONCE:
+                    mode = Mode.NONE;
+                    throw outage();
                 case THROW:
                     throw outage();
                 case HANG:
