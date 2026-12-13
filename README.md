@@ -304,7 +304,7 @@ With MySQL shared by several servers (UltiKits/UltiRemoteBag#54):
     transaction has ended (the claim row's lock orders them), and when the module stops it is read in a transaction
     that first locks the claim row, so it waits for a save still running on the database (MySQL's `socketTimeout`
     can give up on a save the database then commits). A save that cannot be decided before the stop's deadline is
-    not given back; it is logged with its items as undecided.
+    held for automatic recovery when the module can save the deposit file.
   - Only a save the database refuses (the stored page is not what the window read) gives back the items put in. If
     the player has left, they get them at their next join on this server.
   - Set a socket or statement timeout on your MySQL connection (for example `socketTimeout` in the JDBC URL) if your
@@ -343,13 +343,14 @@ the bag tables by hand while servers are running.
   turns read-only when its first renewal fails, and the items put in are given back once the database answers.
   Items taken out between its last save and the moment it turned read-only can exist twice; that is at most
   about half `lock.timeout_seconds` after the cut.
-- **The server stops or crashes during a database outage while a save is still waiting to be written** (accepted by
-  the maintainer). A save not written by the end of the stop's five-second flush, or pending at a crash: its put-in
-  items are lost and its taken-out items can exist twice, all logged with the items. The one exception is a stop
-  that can still tell the save was not written while the player is online: then the put-in items go back. In
-  practice this is at most one page per player, because a player has one page open at a time and no page opens
-  while the database does not answer. With a database that does not answer at all, a stop can take up to about 11
-  seconds.
+- **Normal stop during a deposit.** If the console says “Automatic recovery pending”, keep the module's
+  `pending-deposits/` folder, the `store:identity` row and the save receipts in `remote_bag_claims`.
+  Restart with the original SQLite or MySQL database. A fallback or different database leaves recovery pending.
+  A committed deposit stays in the bag. A confirmed rollback returns the items once the player is online here.
+  **Do not reimburse a pending deposit manually**, even if a player joins before the database responds.
+- **Crash or recovery file write failure.** A crash can lose an unsaved deposit or leave a withdrawal in both
+  inventories. “Could not save the recovery file” means the module could not queue automatic recovery for that
+  deposit. The database write may still have committed. Check the original database before taking action.
 - **Items owed to a player who left** (their save was refused after they quit) are held in memory until they join
   this server again. A restart loses them; each is logged with the player, the page and the items when it becomes
   owed and again at module stop.
@@ -392,7 +393,7 @@ the bag tables by hand while servers are running.
 - **Two small technical notes.** On MySQL, comparing a page's stored contents follows the column's collation, which
   ignores letter case. On the JSON backend, which belongs to one server, the claim check and the page write are
   not one transaction; with one server that changes nothing.
-- **Manual item reimbursement after an outage or crash**: If an interrupted save during a database outage logs unsettled items at shutdown, a queued return for an offline player is lost across a restart, or a page read fails, only that uncommitted change is at risk while settled stored pages stay intact, so operators must check both the stored bag table and the server's item-return logs to confirm items were neither saved nor already returned before reimbursing anyone by hand.
+- **Manual item reimbursement after an outage or crash.** Wait until automatic recovery has finished. Check the original bag page, player inventory, pending files and return logs. Only replace items confirmed missing with no automatic return outstanding.
 - **Moving an item between two slots on the same page performs two consecutive writes**: Picking an item up triggers an immediate save before placing it into another slot starts a second save, so clicking the second slot before the first write finishes temporarily blocks the move with a saving-in-progress notice while items stay conserved; pause briefly and click again, and note that if a single-click cursor or hotbar swap is refused by the database, only the added items are returned while items already taken out stay in the player's inventory.
 - **Player inventory saves and the bag database are not one transaction**: Updating a player's own inventory files and writing to the bag database occur in separate storage systems, so abruptly killing or crashing the server between an item move (or return) and either side flushing to disk can leave one side saved without the other while normal operation and clean shutdowns conserve every item; always stop the server cleanly and check both inventory and bag records after a crash.
 - **Third-party plugins cancelling inventory clicks leave a temporary copy on screen**: When another plugin cancels or intercepts clicks or drags in an open bag GUI, unapproved moves never write to storage and items stay conserved, though the client window can briefly display an out-of-sync copy until clicking **Refresh** or closing and reopening reloads the page; exempt bag GUIs from plugins that cancel or rewrite chest interactions.
@@ -414,8 +415,8 @@ the bag tables by hand while servers are running.
 再尝试五秒，无法写入的连同物品记录在日志中；数据库完全不响应时，模块停用最多可能耗时约 11 秒。每次保存都以占用为栅栏：同一个数据库事务先在占用仍属于
 本服务器的会话且计数器仍是其最后确认的值时推进计数器，再在页面仍是窗口读取时的内容时写入页面，并记录这次保存已写入；因此在 SQLite 和 MySQL 上，
 保存只会在本服务器持有该页占用时生效，无论它多晚执行——另一台服务器接手之后，被耽搁的保存不会写入任何内容；报告了数据库错误的保存是否实际已写入，
-从这条记录中读取而不是猜测：重试和占用丢失后的放弃都只在该保存的事务结束后读取（占用行的锁保证这一顺序）；模块停止时，在先锁定占用行的事务中读取，因此会等待仍在数据库上运行的保存（MySQL 的 `socketTimeout` 可能放弃一个随后被数据库提交的保存）。在停止期限内无法判定的保存不会被归还，而是连同物品作为未判定记录在日志中。如果服务器网络可能留下半开连接，请为 MySQL 连接设置套接字或语句超时（例如 JDBC URL 中的
-`socketTimeout`），框架本身不设置；保存进行中断开的连接还会让该页的占用行在数据库上保持锁定，直到数据库丢弃该会话，期间任何服务器都无法接手该页——结束这种失效会话并释放其锁的是 MySQL 的 `wait_timeout`（默认 28800 秒，即八小时），请将其设为适中的值；`innodb_lock_wait_timeout` 只限制其他服务器每次等待该锁的时长。升级无需迁移。已知限制（均为罕见情况，均会记录日志）。运维建议：让共享数据库保持响应迅速、与每台服务器之间低延迟；为 MySQL 设置 `socketTimeout` 和适中的 `wait_timeout`；共享数据库的所有服务器一起升级；服务器运行时不要手动编辑背包数据表。一、本模块以外的写入者（滚动升级期间仍运行旧版本模块的服务器、写 `remote_bags` 的其他插件、手动编辑数据表）在窗口打开时改动该页：保存被拒绝、放入的物品归还，但该会话中取出的物品可能出现两份。二、取得编辑占用时数据库非常慢：占用调用等待超过约两秒后，只有随后的页面内容读取成功才会只读打开（内容读取超时则拒绝打开）；如果这次缓慢的占用调用在玩家迅速重新打开同一页之后才完成，重新打开的窗口可能失去占用，在罕见情况下玩家从中取出的物品可能出现两份。三、某台服务器与其他服务器仍可访问的数据库断开整整一个 `lock.timeout_seconds`（或整个服务器进程冻结这么久）：另一台服务器接手该页；断开的服务器在第一次续期失败时窗口变为只读，数据库恢复后归还放入的物品，自上次保存到变为只读之间（断开后最多约半个超时）取出的物品可能出现两份。四、在数据库故障期间停止或崩溃，而某个保存仍在等待写入（维护者已接受）：到停止时五秒冲刷结束仍未写入的保存、或崩溃时待写入的保存，放入的物品丢失、取出的物品可能出现两份，均连同物品记录在日志中；例外：停止时仍能判定其未写入且玩家在线，则归还放入的物品；实际上每名玩家最多一页；数据库完全不响应时，停止最多约 11 秒。五、欠离线玩家的物品保存在内存中直到其再次加入本服务器，重启会丢失，欠下时和模块停止时都会连同玩家、页码与物品记录在日志中。六、两条技术说明：MySQL 上页面内容的比较遵循列的排序规则（不区分大小写）；JSON 存储只属于一台服务器，其占用检查与页面写入不在同一个事务中，单台服务器上没有影响。
+从这条记录中读取而不是猜测：重试和占用丢失后的放弃都只在该保存的事务结束后读取（占用行的锁保证这一顺序）；模块停止时，在先锁定占用行的事务中读取，因此会等待仍在数据库上运行的保存（MySQL 的 `socketTimeout` 可能放弃一个随后被数据库提交的保存）。在停止期限内无法判定的存入暂不归还，模块会尝试写入恢复文件。如果服务器网络可能留下半开连接，请为 MySQL 连接设置套接字或语句超时（例如 JDBC URL 中的
+`socketTimeout`），框架本身不设置；保存进行中断开的连接还会让该页的占用行在数据库上保持锁定，直到数据库丢弃该会话，期间任何服务器都无法接手该页——结束这种失效会话并释放其锁的是 MySQL 的 `wait_timeout`（默认 28800 秒，即八小时），请将其设为适中的值；`innodb_lock_wait_timeout` 只限制其他服务器每次等待该锁的时长。升级无需迁移。已知限制（均为罕见情况，均会记录日志）。运维建议：让共享数据库保持响应迅速、与每台服务器之间低延迟；为 MySQL 设置 `socketTimeout` 和适中的 `wait_timeout`；共享数据库的所有服务器一起升级；服务器运行时不要手动编辑背包数据表。一、本模块以外的写入者（滚动升级期间仍运行旧版本模块的服务器、写 `remote_bags` 的其他插件、手动编辑数据表）在窗口打开时改动该页：保存被拒绝、放入的物品归还，但该会话中取出的物品可能出现两份。二、取得编辑占用时数据库非常慢：占用调用等待超过约两秒后，只有随后的页面内容读取成功才会只读打开（内容读取超时则拒绝打开）；如果这次缓慢的占用调用在玩家迅速重新打开同一页之后才完成，重新打开的窗口可能失去占用，在罕见情况下玩家从中取出的物品可能出现两份。三、某台服务器与其他服务器仍可访问的数据库断开整整一个 `lock.timeout_seconds`（或整个服务器进程冻结这么久）：另一台服务器接手该页；断开的服务器在第一次续期失败时窗口变为只读，数据库恢复后归还放入的物品，自上次保存到变为只读之间（断开后最多约半个超时）取出的物品可能出现两份。四、正常停服时如日志提示“等待自动恢复”，请保留模块的 `pending-deposits/` 目录、`remote_bag_claims` 中的 `store:identity` 和保存回执，使用原 SQLite 或 MySQL 数据库重启。切换到其他数据库或回退到 JSON 时恢复会暂停。已提交的物品留在背包中，确认未提交的物品在玩家于本服在线时归还。自动恢复完成前请勿手动补发。崩溃可能导致未保存的存入丢失或取出物品重复。若提示“无法写入恢复文件”，此次存入无法自动恢复，但仍可能已提交。补发前须核对原数据库、物品栏、待恢复文件和归还日志，确认物品丢失且没有待处理的自动归还。五、欠离线玩家的物品保存在内存中直到其再次加入本服务器，重启会丢失，欠下时和模块停止时都会连同玩家、页码与物品记录在日志中。六、两条技术说明：MySQL 上页面内容的比较遵循列的排序规则（不区分大小写）；JSON 存储只属于一台服务器，其占用检查与页面写入不在同一个事务中，单台服务器上没有影响。
 
 ## 🔧 开发者 API
 
