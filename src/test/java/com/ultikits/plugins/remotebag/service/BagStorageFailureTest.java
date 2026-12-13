@@ -1,5 +1,6 @@
 package com.ultikits.plugins.remotebag.service;
 
+import com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper;
 import com.ultikits.plugins.remotebag.commands.BagCommand;
 import com.ultikits.plugins.remotebag.entity.RemoteBagEditClaim;
 import com.ultikits.plugins.remotebag.entity.RemoteBagRefund;
@@ -27,6 +28,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockbukkit.mockbukkit.ServerMock;
 import org.mockbukkit.mockbukkit.entity.PlayerMock;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -731,6 +733,85 @@ class BagStorageFailureTest {
         assertClaimReleased();
     }
 
+    @Test
+    void confirmedRollbackAtStopIsShared() throws Exception {
+        Path pending = Files.createDirectories(dir.resolve("pending-deposits"));
+        org.mockito.Mockito.when(serverA.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        serverA.useProductionRenewalTick();
+        StorageFaults bags = bagsOf(serverA);
+        ownerEditsPage(serverA, () -> bags.set(StorageFaults.Mode.THROW));
+        serverA.quit(owner);
+
+        // Page writes fail, but the claim store can still prove that the deposit never landed.
+        serverA.shutdown();
+        assertThat(pending).as("only undecided deposits need local recovery").isEmptyDirectory();
+        assertThat(serverB.plugin.getDataOperator(RemoteBagRefund.class).getAll())
+                .extracting(RemoteBagRefund::getDelivery).containsExactly("due");
+        owner.reconnect();
+        serverB.join(owner);
+        assertThat(serverB.awaitUntil("refund on a server without the recovery folder",
+                () -> count(owner.getInventory(), Material.EMERALD) == 1)).isTrue();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isOne();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = StorageFaults.Mode.class, names = {"THROW_ONCE", "THROW"})
+    void failedRefundInsertAtStop(StorageFaults.Mode failure) throws Exception {
+        refundFault(serverA, "insert").set(failure);
+        queueOfflineRefund();
+        owner.disconnect();
+        var store = serverB.plugin.getDataOperator(RemoteBagRefund.class);
+        assertThat(store.getAll()).isEmpty();
+        serverA.shutdown();
+
+        if (failure == StorageFaults.Mode.THROW) {
+            verify(serverA.logger).error(contains("log_bag_items_owed_dropped"));
+            assertThat(store.getAll()).isEmpty();
+        } else {
+            verify(serverA.logger, never()).error(contains("log_bag_items_owed_dropped"));
+            assertThat(store.getAll()).extracting(RemoteBagRefund::getDelivery).containsExactly("due");
+        }
+    }
+
+    @Test
+    void failedClaimLeavesRefundCollectible() throws Exception {
+        queueOfflineRefund();
+        serverA.runStorageCallsInline();
+        serverB.runStorageCallsInline();
+        refundFault(serverA, "updateIf").set(StorageFaults.Mode.THROW_ONCE);
+        serverA.join(owner);
+        serverA.runMainThread();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isZero();
+        serverB.join(owner);
+        serverB.runMainThread();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isOne();
+    }
+
+    @Test
+    void localRecoveryAndSharedRefundAreIndependent() throws Exception {
+        Path pending = stopWithDeposit("rollback");
+        serverB.claimService.shutdown();
+        org.mockito.Mockito.when(serverB.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        owner.disconnect();
+        serverB.startClaimService(100L);
+        serverB.manualPassesOnly();
+        serverB.claimService.oweUndelivered(ownerId(), ownerId(), PAGE, List.of(new ItemStack(Material.GOLD_INGOT)));
+        serverB.runMainThread();
+        servers.awaitStorageCallsSettled();
+        serverB.runMainThread();
+        servers.awaitStorageCallsSettled();
+        serverB.runMainThread();
+        serverB.join(admin);
+        assertThat(pending).isNotEmptyDirectory();
+
+        owner.reconnect();
+        serverB.join(owner);
+        assertThat(serverB.awaitUntil("both refunds delivered",
+                () -> count(owner.getInventory(), Material.GOLD_INGOT) == 1)).isTrue();
+        assertThat(pending).isEmptyDirectory();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isOne();
+    }
+
     private void queueOfflineRefund() throws Exception {
         serverA.manualPassesOnly();
         serverB.manualPassesOnly();
@@ -1227,9 +1308,156 @@ class BagStorageFailureTest {
         assertThat(servers.total(Material.EMERALD, ownerId(), owner, admin)).as("one emerald").isEqualTo(1);
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"before", "during", "after", "rollback"})
+    void stopRecoversOneDeposit(String timing) throws Exception {
+        Path pending = stopWithDeposit(timing);
+        // A fresh service sees the same local recovery directory and SQLite rows.
+        serverB.claimService.shutdown();
+        org.mockito.Mockito.when(serverB.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        if ("rollback".equals(timing)) {
+            owner.disconnect();
+        }
+        serverB.startClaimService(100L);
+        if ("rollback".equals(timing)) {
+            AtomicBoolean checked = new AtomicBoolean();
+            StorageFaults unavailable = claimsOf(serverB).onlyMethods("transaction")
+                    .onceBefore(() -> checked.set(true)).set(StorageFaults.Mode.THROW);
+            owner.reconnect();
+            serverB.join(owner);
+            assertThat(count(owner.getInventory(), Material.EMERALD)).as("no refund on join before recovery").isZero();
+            assertThat(serverB.awaitUntil("the unavailable database delayed the decision",
+                    checked::get)).isTrue();
+            assertThat(count(owner.getInventory(), Material.EMERALD)).isZero();
+            unavailable.heal();
+        }
+        assertThat(serverB.awaitUntil("one emerald after recovery",
+                () -> receiptRows() == 0 && servers.total(Material.EMERALD, ownerId(), owner) == 1)).isTrue();
+        serverB.join(owner);
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isEqualTo("rollback".equals(timing) ? 1 : 0);
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isOne();
+        assertThat(pending).isEmptyDirectory();
+    }
+
+    private Path stopWithDeposit(String timing) throws Exception {
+        assumeRelational();
+        Path pending = Files.createDirectories(dir.resolve("pending-deposits"));
+        var service = serverA.claimService;
+        org.mockito.Mockito.when(serverA.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        service.shutdown();
+        serverA.startClaimService(100L);
+        serverA.manualPassesOnly();
+        assertThat(service.claim(ownerId(), PAGE, ownerId())).isEqualTo(BagEditClaimService.Outcome.CLAIMED);
+        var base = serverA.bagService.readPage(ownerId(), PAGE);
+        ItemStack[] items = base.getItems().clone();
+        items[OTHER_SLOT] = new ItemStack(Material.EMERALD);
+        StorageFaults update = bagsOf(serverA).onlyMethods("updateIf");
+        update.set(StorageFaults.Mode.HANG);
+        service.submitUiWrite(ownerId(), ownerId(), PAGE, items, serverA.bagService.serializePage(items),
+                base, service.tokenOf(ownerId(), PAGE));
+        assertThat(update.awaitHung(1)).isTrue();
+        Map<?, ?> kept = (Map<?, ?>) UltiRemoteBagTestHelper.getField(service, "kept");
+        Object write = kept.values().iterator().next();
+        var attempt = (java.util.concurrent.Future<?>) UltiRemoteBagTestHelper.getField(write, "inFlight");
+        // Hold the response through the first check. Commit as shutdown takes the write for settlement.
+        var response = new java.util.concurrent.CompletableFuture<>();
+        UltiRemoteBagTestHelper.setField(write, "inFlight", response);
+        if ("during".equals(timing)) {
+            Map<?, ?> observed = org.mockito.Mockito.mock(Map.class, org.mockito.AdditionalAnswers.delegatesTo(kept));
+            org.mockito.Mockito.doAnswer(call -> {
+                update.heal();
+                response.complete(attempt.get(5, java.util.concurrent.TimeUnit.SECONDS));
+                return kept.remove(call.getArgument(0), call.getArgument(1));
+            }).when(observed).remove(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+            UltiRemoteBagTestHelper.setField(service, "kept", observed);
+        }
+        if ("before".equals(timing)) {
+            update.heal();
+            attempt.get(5, java.util.concurrent.TimeUnit.SECONDS);
+        }
+        if ("rollback".equals(timing)) {
+            claimsOf(serverA).onlyMethods("insert").set(StorageFaults.Mode.THROW);
+        }
+        UltiRemoteBagTestHelper.setField(service, "callDeadlineMillis", 150L);
+        serverA.shutdown();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("no speculative refund").isZero();
+        update.heal();
+        assertThat(waitUntil(attempt::isDone)).isTrue();
+        servers.awaitStorageCallsSettled();
+
+        return pending;
+    }
+
     @Test
+    void fallbackStoreCannotRefundACommittedDeposit() throws Exception {
+        Path pending = stopWithDeposit("before");
+        var fallback = new com.ultikits.ultitools.interfaces.impl.data.json.SimpleJsonDataOperator<>(
+                dir.resolve("fallback").toString(), RemoteBagEditClaim.class);
+        var other = servers.newServer("fallback");
+        other.claimService.shutdown();
+        org.mockito.Mockito.when(other.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        org.mockito.Mockito.when(other.plugin.getDataOperator(RemoteBagEditClaim.class)).thenReturn(fallback);
+        other.startClaimService(100L);
+        servers.awaitStorageCallsSettled();
+        other.runMainThread();
+        servers.awaitStorageCallsSettled();
+        other.runMainThread();
+        other.join(owner);
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).as("fallback cannot disprove a commit").isOne();
+        assertThat(pending).isNotEmptyDirectory();
+        other.claimService.shutdown();
+
+        serverB.claimService.shutdown();
+        org.mockito.Mockito.when(serverB.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        serverB.startClaimService(100L);
+        assertThat(serverB.awaitUntil("original receipt settled", () -> receiptRows() == 0)).isTrue();
+        assertThat(pending).isEmptyDirectory();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isOne();
+    }
+
+    @Test
+    void unreadableDepositDoesNotBlockOthersAndRetries() throws Exception {
+        Path pending = stopWithDeposit("rollback");
+        Path rolledBack;
+        try (var files = Files.list(pending)) {
+            rolledBack = files.findFirst().orElseThrow();
+        }
+        Path backup = Files.move(rolledBack, dir.resolve("rollback.bak"));
+        stopWithDeposit("before");
+        Files.move(backup, rolledBack);
+        Path unreadable;
+        try (var files = Files.newDirectoryStream(pending, "*.yml")) {
+            unreadable = files.iterator().next();
+        }
+        byte[] original = Files.readAllBytes(unreadable);
+        Files.write(unreadable, new byte[]{(byte) 0xff}); // Invalid UTF-8 fails the file read.
+        serverB.claimService.shutdown();
+        org.mockito.Mockito.when(serverB.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        serverB.startClaimService(100L);
+        servers.awaitStorageCallsSettled();
+        serverB.runMainThread();
+        servers.awaitStorageCallsSettled();
+        serverB.runMainThread();
+        try (var files = Files.list(pending)) {
+            assertThat(files.toList()).as("only the unreadable file should remain").containsExactly(unreadable);
+        }
+        Files.write(unreadable, original);
+        assertThat(serverB.awaitUntil("repaired file retried without restarting",
+                () -> !Files.exists(unreadable))).isTrue();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).isOne();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(2);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
     @DisplayName("R2-4: disable with a save still running gives nothing back; the save landing afterwards leaves one emerald")
-    void disableWithASaveInFlightGivesNothingBack() throws Exception {
+    void disableWithASaveInFlightGivesNothingBack(boolean writable) throws Exception {
+        serverA.claimService.shutdown();
+        org.mockito.Mockito.when(serverA.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        serverA.startClaimService(100L);
+        if (!writable) {
+            Files.createFile(dir.resolve("pending-deposits")); // A regular file blocks directory creation.
+        }
         StorageFaults bagsA = bagsOf(serverA).onlyMethods("updateIf");
         Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.HANG));
         editing.close();
@@ -1241,7 +1469,14 @@ class BagStorageFailureTest {
         servers.awaitStorageCallsSettled();
 
         assertThat(servers.total(Material.EMERALD, ownerId(), owner, admin)).as("the two put-in emeralds, never three").isLessThanOrEqualTo(2);
-        verify(serverA.logger, atLeastOnce()).error(contains("log_bag_save_abandoned"));
+        if (writable) {
+            verify(serverA.logger).warn(contains("log_bag_deposit_pending"));
+        } else {
+            verify(serverA.logger).error(org.mockito.ArgumentMatchers.any(Throwable.class),
+                    contains("log_bag_deposit_file_failed"));
+            verify(serverA.logger, never()).warn(contains("log_bag_deposit_pending"));
+        }
+        verify(serverA.logger, never()).error(contains("log_bag_save_abandoned"));
     }
 
     @Test
