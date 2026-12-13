@@ -116,6 +116,16 @@ class PluginMetadataTest {
     }
 
     @Test
+    void readmePermissionDefaults() throws Exception {
+        String text = read(projectFile("README.md"));
+        assertThat(text.lines()
+                .filter(line -> line.startsWith("| `ultibag.use`") || line.startsWith("| `ultibag.pages.1`"))
+                .map(line -> line.split("[|]")[3].strip()))
+                .as("defaults for bag access and the one-page permission")
+                .containsExactlyInAnyOrder("op", "op");
+    }
+
+    @Test
     @DisplayName("the README's badge and every framework minimum in its prose name UltiTools 6.3")
     void readmeNamesTheDeclaredFloor() throws Exception {
         String text = read(projectFile("README.md"));

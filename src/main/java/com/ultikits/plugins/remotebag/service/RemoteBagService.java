@@ -699,6 +699,8 @@ public class RemoteBagService {
         CREATED,
         /** No page was created and no money moved: over the page limit, or the payment was refused. */
         NOT_CREATED,
+        /** The paid offer is stale. No money moved. */
+        OFFER_CHANGED,
         /**
          * The payment was taken, then the page could not be created because another server sharing the database
          * created that page number first; the payment was given back (UltiKits/UltiRemoteBag#81).
@@ -732,25 +734,32 @@ public class RemoteBagService {
      * @return what happened
      */
     public PurchaseResult purchasePage(Player player) {
-        // Which pages exist, the price and the page created are decided on what is stored now: another
-        // server may have added a page since this one read the bag (UltiKits/UltiRemoteBag#54).
+        return purchasePage(player, null);
+    }
+
+    /** The next page and price shown on a paid purchase icon. */
+    public record PaidOffer(int page, int price) {}
+
+    /** Recheck a paid offer after refreshing storage. A null offer uses the current terms. */
+    public PurchaseResult purchasePage(Player player, PaidOffer offer) {
         refreshBag(player.getUniqueId());
         if (!config.isEconomyEnabled() || !EconomyUtils.isAvailable()) {
-            // 经济系统未启用，直接创建背包
+            if (offer != null) {
+                return PurchaseResult.OFFER_CHANGED;
+            }
             return createNewBagPage(player) ? PurchaseResult.CREATED : PurchaseResult.NOT_CREATED;
         }
-        
+
         List<Integer> existingPages = pagesOfferedToOwner(getPlayerBagPages(player.getUniqueId()));
         int nextBagNum = nextPageNumber(existingPages);
-        
-        // 检查是否超过上限
-        int maxPages = getPlayerMaxPages(player);
-        if (nextBagNum > maxPages) {
+        int price = calculatePrice(nextBagNum);
+        if (offer != null && (offer.page() != nextBagNum || offer.price() != price)) {
+            return PurchaseResult.OFFER_CHANGED;
+        }
+        if (nextBagNum > getPlayerMaxPages(player)) {
             return PurchaseResult.NOT_CREATED;
         }
-        
-        int price = calculatePrice(nextBagNum);
-        
+
         // 扣款
         if (!EconomyUtils.withdraw(player, price)) {
             return PurchaseResult.NOT_CREATED;

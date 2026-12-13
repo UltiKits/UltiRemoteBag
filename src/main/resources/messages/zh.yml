@@ -10,7 +10,7 @@ remotebag.bag_in_use_cannot_delete: "<red>该背包正在使用中，无法删�
 remotebag.bag_list_title: "<gold><player> 的背包列表"
 remotebag.bag_name: "<yellow>背包 #<page>"
 remotebag.bag_not_exist: "<red>背包 #<page> 不存在"
-remotebag.bag_price_changed: "<yellow>新背包的价格已变化，请重新查看菜单。"
+remotebag.bag_price_changed: "<yellow>背包页码或价格已变化，请重新查看菜单。"
 remotebag.bag_read_only_claim_failed: "<yellow>无法为编辑占用该背包页（请查看服务器控制台），当前为只读模式"
 remotebag.bag_read_only_in_use: "<yellow>该背包正被 <player> 使用中，当前为只读模式"
 remotebag.bag_read_only_other_server: "<yellow>该背包页正在另一台服务器上编辑，当前为只读模式"
