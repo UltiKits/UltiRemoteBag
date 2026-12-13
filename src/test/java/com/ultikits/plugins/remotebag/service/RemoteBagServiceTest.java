@@ -32,6 +32,7 @@ import org.mockbukkit.mockbukkit.MockBukkit;
 import org.sqlite.SQLiteDataSource;
 
 import java.lang.reflect.Method;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.*;
@@ -1086,11 +1087,39 @@ class RemoteBagServiceTest {
 
         @Test
         void jsonPageIdIsPortable(@TempDir Path dir) throws Exception {
-            DataOperator<RemoteBagData> store = new SimpleJsonDataOperator<>(dir.toString(), RemoteBagData.class);
+            var store = new SimpleJsonDataOperator<>(dir.toString(), RemoteBagData.class);
             UltiRemoteBagTestHelper.setField(service, "dataOperator", store);
 
-            assertThat(service.createBagPage(playerUuid)).isEqualTo(1);
-            assertThat(store.getAll()).extracting(RemoteBagData::getId).containsExactly(playerUuid + "_1");
+            for (int page = 1; page <= 2; page++) {
+                assertThat(service.createBagPage(playerUuid)).isEqualTo(page);
+                ItemStack[] items = new ItemStack[45];
+                items[0] = new ItemStack(Material.DIAMOND, page);
+                assertThat(service.savePage(playerUuid, page, items, service.readPage(playerUuid, page))).isNotNull();
+            }
+            store.flush();
+
+            assertThat(store.getAll()).extracting(RemoteBagData::getId)
+                    .allSatisfy(this::assertWindowsFileName)
+                    .containsExactlyInAnyOrder(playerUuid + "_1", playerUuid + "_2");
+            try (var files = Files.walk(dir)) {
+                assertThat(files.filter(Files::isRegularFile).map(path -> path.getFileName().toString()).toList())
+                        .allSatisfy(this::assertWindowsFileName)
+                        .contains(playerUuid + "_1.json", playerUuid + "_2.json");
+            }
+
+            RemoteBagService reopened = new RemoteBagService(mock(UltiToolsPlugin.class), config);
+            UltiRemoteBagTestHelper.setField(reopened, "dataOperator",
+                    new SimpleJsonDataOperator<>(dir.toString(), RemoteBagData.class));
+            reopened.loadBagIfNeeded(playerUuid);
+            for (int page = 1; page <= 2; page++) {
+                assertThat(reopened.getBagPage(playerUuid, page)[0]).isEqualTo(new ItemStack(Material.DIAMOND, page));
+            }
+        }
+
+        private void assertWindowsFileName(String name) {
+            assertThat(name).doesNotContain("<", ">", ":", "\"", "/", "\\", "|", "?", "*")
+                    .doesNotEndWith(".").doesNotEndWith(" ")
+                    .doesNotMatch("(?i)(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\\..*)?");
         }
 
         @ParameterizedTest
