@@ -55,10 +55,16 @@ public final class StorageFaults {
         /** Block until released, then run for real. */
         HANG,
         /** Run for real, then throw; once. */
-        COMMIT_THEN_THROW
+        COMMIT_THEN_THROW,
+        /** Commit, hold the response until released, then report connection loss. */
+        COMMIT_THEN_HANG_THEN_THROW;
+
+        private boolean blocks() {
+            return this == HANG || this == COMMIT_THEN_HANG_THEN_THROW;
+        }
     }
 
-    /** Every thread blocked in a {@link Mode#HANG} right now, across every installed fault. */
+    /** Every thread waiting for release right now, across every installed fault. */
     private static final Set<Thread> PARKED = ConcurrentHashMap.newKeySet();
 
     private volatile Mode mode = Mode.NONE;
@@ -87,13 +93,13 @@ public final class StorageFaults {
 
     /** Arms {@code next} for the selected calls. */
     public StorageFaults set(Mode next) {
-        boolean wasHang = mode == Mode.HANG;
-        if (next == Mode.HANG) {
+        boolean wasHang = mode.blocks();
+        if (next.blocks()) {
             hang = new CountDownLatch(1);
         }
         this.mode = next;
-        if (wasHang != (next == Mode.HANG)) {
-            hangArmed.accept(next == Mode.HANG);
+        if (wasHang != next.blocks()) {
+            hangArmed.accept(next.blocks());
         }
         return this;
     }
@@ -187,7 +193,11 @@ public final class StorageFaults {
                     throw outage();
                 case THROW:
                     throw outage();
+                case COMMIT_THEN_HANG_THEN_THROW:
                 case HANG:
+                    if (now == Mode.COMMIT_THEN_HANG_THEN_THROW) {
+                        forward(real, method, args);
+                    }
                     hung.incrementAndGet();
                     boolean interrupted = false;
                     try {
@@ -204,8 +214,11 @@ public final class StorageFaults {
                                 }
                             }
                         } finally {
-                            // Let go: from here the call runs for real, and counts as running, not parked.
+                            // The worker is active again, whether returning a result or reporting failure.
                             PARKED.remove(Thread.currentThread());
+                        }
+                        if (now == Mode.COMMIT_THEN_HANG_THEN_THROW) {
+                            throw outage();
                         }
                         return forward(real, method, args);
                     } finally {

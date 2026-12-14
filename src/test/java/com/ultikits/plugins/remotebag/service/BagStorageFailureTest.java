@@ -831,7 +831,7 @@ class BagStorageFailureTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.EnumSource(value = StorageFaults.Mode.class,
             names = {"COMMIT_THEN_THROW", "THROW_ONCE", "THROW"})
-    void refundFinalizationNeverReplaysAfterDelivery(StorageFaults.Mode failure) throws Exception {
+    void refundFinalizationReportsRetryOutcomeWithoutReplay(StorageFaults.Mode failure) throws Exception {
         queueOfflineRefund();
         var escaped = new java.util.concurrent.atomic.AtomicReference<Throwable>();
         var store = serverB.plugin.getDataOperator(RemoteBagRefund.class);
@@ -860,6 +860,15 @@ class BagStorageFailureTest {
             assertThat(count(owner.getInventory(), Material.EMERALD)).as("no replay on either server").isOne();
         }
         RemoteBagRefund receipt = store.getById(id);
+        String outcome = switch (failure) {
+            case COMMIT_THEN_THROW -> "receipt already closed";
+            case THROW_ONCE -> "retry succeeded";
+            case THROW -> "retry unconfirmed, refund remains closed";
+            default -> throw new AssertionError(failure);
+        };
+        verify(original.logger).warn(contains("Delivered bag refund " + id));
+        verify(original.logger).warn(org.mockito.ArgumentMatchers.matches(
+                "Delivered bag refund " + id + " once[.] Receipt cleanup failed .*?, " + outcome + "[.]"));
         assertThat(escaped.get()).as("uncaught refund worker exception").isNull();
         if (failure == StorageFaults.Mode.THROW) {
             assertThat(receipt.getDelivery()).startsWith("closed:");
@@ -867,7 +876,6 @@ class BagStorageFailureTest {
             assertThat(receipt.getDelivery()).isEqualTo("paid");
             assertThat(receipt.getContents()).isEmpty();
         }
-        verify(original.logger).warn(contains("Delivered bag refund " + id));
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -896,15 +904,27 @@ class BagStorageFailureTest {
             "queued,false", "queued,true", "before,false", "before,true", "after,false", "after,true"
     })
     void refundHandoffCanBeCancelledBeforeDelivery(String timing, boolean stop) throws Exception {
+        checkRefundHandoff(timing, stop);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void lostClaimResponseReleasedAfterOtherServerJoin(boolean stop) throws Exception {
+        checkRefundHandoff("lost", stop);
+    }
+
+    private void checkRefundHandoff(String timing, boolean stop) throws Exception {
         queueOfflineRefund();
         Thread main = Thread.currentThread();
         AtomicBoolean onMain = new AtomicBoolean();
         StorageFaults update = refundFault(serverA, "updateIf")
                 .onceBefore(() -> onMain.set(Thread.currentThread() == main));
         StorageFaults blocked = null;
-        if ("before".equals(timing)) {
+        if ("before".equals(timing) || "lost".equals(timing)) {
             blocked = update.onlyFirstArgument(row -> Thread.currentThread() != main
-                    && ((RemoteBagRefund) row).getDelivery().startsWith("closed:")).set(StorageFaults.Mode.HANG);
+                    && ((RemoteBagRefund) row).getDelivery().startsWith("closed:"))
+                    .set("lost".equals(timing) ? StorageFaults.Mode.COMMIT_THEN_HANG_THEN_THROW
+                            : StorageFaults.Mode.HANG);
         } else if ("after".equals(timing)) {
             update.set(StorageFaults.Mode.COMMIT_THEN_THROW);
             blocked = refundFault(serverA, "getById").onlyFirstArgument(id -> Thread.currentThread() != main)
@@ -914,20 +934,23 @@ class BagStorageFailureTest {
         serverA.join(owner);
         servers.awaitStorageCallsSettled();
         serverA.mainThreadTasks.remove().run(); // Start the claim, leaving its inventory callback queued.
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("no delivery on A before handoff").isZero();
         assertThat(onMain.get()).as("payment update ran on the server thread").isFalse();
         if (blocked == null) {
             servers.awaitStorageCallsSettled();
         } else {
             assertThat(blocked.awaitHung(1)).isTrue();
         }
-        assertThat(count(owner.getInventory(), Material.EMERALD)).isZero();
+        var store = serverB.plugin.getDataOperator(RemoteBagRefund.class);
+        if ("lost".equals(timing)) {
+            assertThat(store.getAll().getFirst().getDelivery()).startsWith("closed:");
+        }
         if (stop) {
             serverA.shutdown();
         } else {
             serverA.quit(owner);
             owner.reconnect();
         }
-        var store = serverB.plugin.getDataOperator(RemoteBagRefund.class);
         assertThat(waitUntil(() -> store.getAll().getFirst().getDelivery().startsWith("due:")))
                 .as("another server can claim the unpaid refund").isTrue();
         serverB.runStorageCallsInline();
@@ -935,6 +958,7 @@ class BagStorageFailureTest {
         serverB.runMainThread();
         assertThat(count(owner.getInventory(), Material.EMERALD)).isOne();
         if (blocked != null) {
+            assertThat(blocked.hungCalls()).as("response still held after B paid").isOne();
             blocked.heal();
         }
         servers.awaitStorageCallsSettled();
@@ -942,10 +966,20 @@ class BagStorageFailureTest {
         serverB.join(owner);
         serverB.runMainThread();
         assertThat(count(owner.getInventory(), Material.EMERALD)).isOne();
+        assertThat(store.getAll()).extracting(RemoteBagRefund::getDelivery).containsExactly("paid");
+        if (stop) {
+            serverA = servers.newServer("restarted");
+        }
+        serverA.join(owner);
+        servers.awaitStorageCallsSettled();
+        serverA.runMainThread();
+        servers.awaitStorageCallsSettled();
+        serverA.runMainThread();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("no replay on A").isOne();
     }
 
     @Test
-    void lateRefundReachesPlayerStillOnlineOnAnotherServer() throws Exception {
+    void refundCommittedAfterStopAndOtherServerJoin() throws Exception {
         StorageFaults insert = StorageFaults.install(serverA.claimService, "refunds").onlyMethods("insert");
         faults.add(insert);
         insert.set(StorageFaults.Mode.HANG);
@@ -954,20 +988,29 @@ class BagStorageFailureTest {
         serverA.runMainThread();
         assertThat(insert.awaitHung(1)).isTrue();
 
+        serverA.shutdown();
         // Finish B's join query before the refund is visible.
         serverB.runStorageCallsInline();
         owner.reconnect();
         serverB.join(owner);
         serverB.runMainThread();
         assertThat(count(owner.getInventory(), Material.EMERALD)).isZero();
+        assertThat(insert.hungCalls()).as("insert still blocked after stop and join").isOne();
+        var store = serverB.plugin.getDataOperator(RemoteBagRefund.class);
+        assertThat(store.getAll()).isEmpty();
         insert.heal();
-        serverA.shutdown();
 
         assertThat(serverB.awaitUntil("refund without another join",
                 () -> count(owner.getInventory(), Material.EMERALD) == 1)).isTrue();
+        assertThat(store.getAll()).extracting(RemoteBagRefund::getDelivery).containsExactly("paid");
         serverB.join(owner);
         serverB.runMainThread();
         assertThat(count(owner.getInventory(), Material.EMERALD)).isOne();
+        serverA = servers.newServer("restarted");
+        serverA.runStorageCallsInline();
+        serverA.join(owner);
+        serverA.runMainThread();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("no replay on A").isOne();
     }
 
     @Test
