@@ -1,6 +1,8 @@
 package com.ultikits.plugins.remotebag.gui;
 
 import com.ultikits.plugins.remotebag.UltiRemoteBag;
+import com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper;
+import com.ultikits.plugins.remotebag.testsupport.BagTexts;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.FrameworkLive;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Server;
@@ -146,6 +148,29 @@ class RemoteBagMainGUITest {
     }
 
     @Test
+    void staleFreeOfferRequiresAnotherClick() throws Exception {
+        owner.addAttachment(MockBukkit.createMockPlugin("PermsFree" + NAME_SEQ.get()), "ultibag.pages.3", true);
+        servers.seedPage(owner.getUniqueId(), 1, new ItemStack[54]);
+        var command = serverA.command();
+        UltiRemoteBagTestHelper.setField(command, "bagText", BagTexts.plain("en"));
+        command.openMainPage(owner);
+        servers.live().getScheduler().performTicks(2L);
+
+        servers.seedPage(owner.getUniqueId(), 2, new ItemStack[54]);
+        click(1);
+
+        assertThat(servers.storedPages(owner.getUniqueId())).containsExactlyInAnyOrder(1, 2);
+        assertThat(messages(owner))
+                .contains("The next bag page has changed. Check the menu again.")
+                .noneMatch(line -> line.startsWith("Created bag #"));
+        assertThat(shown(2).getType()).isEqualTo(Material.MINECART);
+
+        click(2);
+        assertThat(servers.storedPages(owner.getUniqueId())).contains(3);
+        assertThat(messages(owner)).contains("Created bag #3!");
+    }
+
+    @Test
     @DisplayName("At the page limit no further-page offer is drawn; one page below it, it is (control)")
     void offerFollowsThePageLimit() {
         owner.addAttachment(MockBukkit.createMockPlugin("Perms1" + NAME_SEQ.get()), "ultibag.pages.2", true);
@@ -231,6 +256,46 @@ class RemoteBagMainGUITest {
     }
 
     @Test
+    void stalePriceRequiresAnotherClick() throws Exception {
+        checkStaleOffer(false);
+    }
+
+    @Test
+    void stalePageRequiresAnotherClickEvenAtTheSamePrice() throws Exception {
+        checkStaleOffer(true);
+    }
+
+    private void checkStaleOffer(boolean pageAdded) throws Exception {
+        owner.addAttachment(MockBukkit.createMockPlugin("PermsQuote" + NAME_SEQ.get()), "ultibag.pages.3", true);
+        when(servers.config().isPriceIncreaseEnabled()).thenReturn(false);
+        when(servers.config().getBasePrice()).thenReturn(100);
+        Economy economy = mockEconomy(1_000d);
+        Plugin vault = registerVaultEconomy(economy);
+        try {
+            servers.seedPage(owner.getUniqueId(), 1, new ItemStack[54]);
+            openMain();
+            if (pageAdded) {
+                servers.seedPage(owner.getUniqueId(), 2, new ItemStack[54]);
+            } else {
+                when(servers.config().getBasePrice()).thenReturn(500);
+            }
+            click(1);
+
+            verify(economy, never()).withdrawPlayer(any(OfflinePlayer.class), anyDouble());
+            assertThat(messages(owner)).contains("bag_price_changed");
+            int nextPage = pageAdded ? 3 : 2;
+            assertThat(servers.storedPages(owner.getUniqueId())).doesNotContain(nextPage);
+
+            // A second immediate left click on the same slot can be filtered as a double click.
+            click(nextPage - 1, ClickType.RIGHT, InventoryAction.PICKUP_HALF);
+            verify(economy).withdrawPlayer(owner, pageAdded ? 100d : 500d);
+            assertThat(servers.storedPages(owner.getUniqueId())).contains(nextPage);
+        } finally {
+            unregisterVaultEconomy(vault);
+        }
+    }
+
+    @Test
     @DisplayName("A free icon clicked after the economy came on charges nothing and redraws; a priced icon after it went off buys nothing")
     void anOfferDrawnUnderTheOtherPricingModeNeverActsBlindly() throws Exception {
         owner.addAttachment(MockBukkit.createMockPlugin("PermsPM" + NAME_SEQ.get()), "ultibag.pages.3", true);
@@ -295,9 +360,13 @@ class RemoteBagMainGUITest {
     }
 
     private void click(int rawSlot) {
+        click(rawSlot, ClickType.LEFT, InventoryAction.PICKUP_ALL);
+    }
+
+    private void click(int rawSlot, ClickType type, InventoryAction action) {
         InventoryClickEvent event = new InventoryClickEvent(owner.getOpenInventory(),
                 rawSlot < 54 ? InventoryType.SlotType.CONTAINER : InventoryType.SlotType.QUICKBAR,
-                rawSlot, ClickType.LEFT, InventoryAction.PICKUP_ALL);
+                rawSlot, type, action);
         Bukkit.getPluginManager().callEvent(event);
         servers.live().getScheduler().performTicks(2L);
     }
