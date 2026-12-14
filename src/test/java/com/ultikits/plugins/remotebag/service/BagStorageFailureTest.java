@@ -978,8 +978,9 @@ class BagStorageFailureTest {
         assertThat(count(owner.getInventory(), Material.EMERALD)).as("no replay on A").isOne();
     }
 
-    @Test
-    void refundCommittedAfterStopAndOtherServerJoin() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void refundCommittedAfterStopAndOtherServerJoin(boolean stopBeforeCommit) throws Exception {
         StorageFaults insert = StorageFaults.install(serverA.claimService, "refunds").onlyMethods("insert");
         faults.add(insert);
         insert.set(StorageFaults.Mode.HANG);
@@ -988,20 +989,31 @@ class BagStorageFailureTest {
         serverA.runMainThread();
         assertThat(insert.awaitHung(1)).isTrue();
 
-        serverA.shutdown();
+        if (stopBeforeCommit) {
+            serverA.shutdown();
+        }
+        serverB.useProductionRenewalTick();
         // Finish B's join query before the refund is visible.
         serverB.runStorageCallsInline();
         owner.reconnect();
         serverB.join(owner);
         serverB.runMainThread();
         assertThat(count(owner.getInventory(), Material.EMERALD)).isZero();
-        assertThat(insert.hungCalls()).as("insert still blocked after stop and join").isOne();
+        assertThat(insert.hungCalls()).as("insert still blocked after B joined").isOne();
         var store = serverB.plugin.getDataOperator(RemoteBagRefund.class);
         assertThat(store.getAll()).isEmpty();
+        long released = System.nanoTime();
         insert.heal();
+        assertThat(waitUntil(() -> insert.hungCalls() == 0)).isTrue();
+        assertThat(store.getAll()).as("insert committed").hasSize(1);
+        if (!stopBeforeCommit) {
+            serverA.shutdown();
+        }
 
         assertThat(serverB.awaitUntil("refund without another join",
                 () -> count(owner.getInventory(), Material.EMERALD) == 1)).isTrue();
+        assertThat(java.time.Duration.ofNanos(System.nanoTime() - released))
+                .as("delivery within two ten-second checks").isLessThanOrEqualTo(java.time.Duration.ofSeconds(20));
         assertThat(store.getAll()).extracting(RemoteBagRefund::getDelivery).containsExactly("paid");
         serverB.join(owner);
         serverB.runMainThread();
