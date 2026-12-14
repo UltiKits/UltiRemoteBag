@@ -173,18 +173,20 @@ public final class RemoteBagMainGUI {
         boolean canAfford = balance >= price;
         ItemSpec icon = ItemSpec.builder(canAfford ? Material.MINECART : Material.BARRIER)
                 .name(bagText.text(canAfford ? "gui.button.purchase_yes" : "gui.button.purchase_no"))
-                .lore(List.of(bagText.text("lore_price", EconomyUtils.format(price)),
+                .lore(List.of(bagText.text("bag_name", String.valueOf(nextBagNum)),
+                        bagText.text("lore_price", EconomyUtils.format(price)),
                         bagText.text("lore_balance", EconomyUtils.format(balance)),
                         Text.plain(" "),
                         bagText.text(canAfford ? "lore_click_purchase" : "lore_insufficient_balance"))).build();
         return GridItem.of(icon, click -> {
-            if (!pagesArePaid()) {
-                // The economy went off since this icon was drawn; a priced icon must not give the page for free.
-                refreshAfterPriceChange();
-                return;
-            }
-            RemoteBagService.PurchaseResult result = bagService.purchasePage(player);
+            RemoteBagService.PurchaseResult result = bagService.purchasePage(player,
+                    new RemoteBagService.PaidOffer(nextBagNum, price));
             switch (result) {
+                case OFFER_CHANGED -> {
+                    SoundUtil.playErrorSound(player, config);
+                    bagText.send(player, "bag_price_changed");
+                    redrawFromCache();
+                }
                 case CREATED -> {
                     SoundUtil.playPurchaseSound(player, config);
                     bagText.send(player, "purchase_success", String.valueOf(nextBagNum));
@@ -214,18 +216,22 @@ public final class RemoteBagMainGUI {
                 .name(bagText.text("create_button"))
                 .lore(List.of(Text.plain(" "), bagText.text("lore_click_create"))).build();
         return GridItem.of(icon, click -> {
-            if (pagesArePaid()) {
-                // The economy came on since this icon was drawn: a free icon must not charge, so it does nothing.
-                refreshAfterPriceChange();
-                return;
-            }
-            if (bagService.purchaseBag(player)) {
-                SoundUtil.playPurchaseSound(player, config);
-                bagText.send(player, "create_success", String.valueOf(nextBagNum));
-                redraw();
-            } else {
-                SoundUtil.playErrorSound(player, config);
-                bagText.send(player, "create_failed");
+            switch (bagService.createFreePage(player, nextBagNum)) {
+                case PRICE_CHANGED -> refreshAfterPriceChange();
+                case PAGE_CHANGED -> {
+                    SoundUtil.playErrorSound(player, config);
+                    bagText.send(player, "create_page_changed");
+                    showPages(RemoteBagService.pagesOfferedToOwner(bagService.getPlayerBagPages(player.getUniqueId())));
+                }
+                case CREATED -> {
+                    SoundUtil.playPurchaseSound(player, config);
+                    bagText.send(player, "create_success", String.valueOf(nextBagNum));
+                    redraw();
+                }
+                case NOT_CREATED -> {
+                    SoundUtil.playErrorSound(player, config);
+                    bagText.send(player, "create_failed");
+                }
             }
         });
     }
@@ -249,7 +255,16 @@ public final class RemoteBagMainGUI {
     /** Re-reads the player's pages and redraws this window in place, on the screen the new list needs. */
     private void redraw() {
         bagService.refreshBag(player.getUniqueId());
+        redrawFromCache();
+    }
+
+    /** A rejected paid offer already refreshed the bag during purchase. */
+    private void redrawFromCache() {
         List<Integer> stored = RemoteBagService.pagesOfferedToOwner(bagService.getPlayerBagPages(player.getUniqueId()));
+        showPages(stored);
+    }
+
+    private void showPages(List<Integer> stored) {
         bagPages.clear();
         bagPages.addAll(stored);
         screen = Math.min(screen, screens() - 1);
