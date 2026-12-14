@@ -104,6 +104,7 @@ remotebag.log.bag_save_abandoned: "The module stopped before the kept changes of
 remotebag.log.bag_save_landed: "Saved the kept changes of bag page <page> of <owner>"
 remotebag.log.bag_save_pending: "Could not save bag page <page> of <owner> edited by <player>: the database did not answer. The changes are kept in memory and written as soon as it answers; until then the page is read-only on every server"
 remotebag.log.bag_update_failed: "Failed to update bag data"
+remotebag.log.page_exists: "Bag page already exists"
 remotebag.log.purchase_refund_failed: "<player> (<uuid>) was buying bag page <page>, but another server created that page first; the purchase was cancelled, but refunding <amount> failed. Refund it through the economy plugin's administrative commands"
 remotebag.log.purchase_refunded: "<player> (<uuid>) was buying bag page <page>, but another server created that page first; the purchase was cancelled and <amount> was refunded"
 remotebag.log.skipped_slot: "Skipping unreadable slot in bag page <page>: key '<key>' (<reason>); the rest of the page is kept"

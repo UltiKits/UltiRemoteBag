@@ -6,8 +6,11 @@ import com.ultikits.plugins.remotebag.config.RemoteBagConfig;
 import com.ultikits.plugins.remotebag.entity.RemoteBagData;
 import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
 import com.ultikits.ultitools.entities.WhereCondition;
+import com.ultikits.ultitools.exceptions.DataAccessException;
 import com.ultikits.ultitools.interfaces.DataOperator;
 import com.ultikits.ultitools.interfaces.Query;
+import com.ultikits.ultitools.interfaces.impl.data.json.SimpleJsonDataOperator;
+import com.ultikits.ultitools.interfaces.impl.data.sqlite.SQLiteDataOperator;
 import com.ultikits.ultitools.interfaces.impl.logger.PluginLogger;
 import com.ultikits.ultitools.utils.EconomyUtils;
 import net.milkbowl.vault.economy.Economy;
@@ -22,9 +25,16 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.ServicePriority;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockbukkit.mockbukkit.MockBukkit;
+import org.sqlite.SQLiteDataSource;
 
 import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.SQLException;
 import java.util.*;
 
 import static org.assertj.core.api.Assertions.*;
@@ -1074,6 +1084,123 @@ class RemoteBagServiceTest {
     @Nested
     @DisplayName("purchaseBag")
     class PurchaseBag {
+
+        @Test
+        void jsonPageIdIsPortable(@TempDir Path dir) throws Exception {
+            var store = new SimpleJsonDataOperator<>(dir.toString(), RemoteBagData.class);
+            UltiRemoteBagTestHelper.setField(service, "dataOperator", store);
+
+            for (int page = 1; page <= 2; page++) {
+                assertThat(service.createBagPage(playerUuid)).isEqualTo(page);
+                ItemStack[] items = new ItemStack[45];
+                items[0] = new ItemStack(Material.DIAMOND, page);
+                assertThat(service.savePage(playerUuid, page, items, service.readPage(playerUuid, page))).isNotNull();
+            }
+            store.flush();
+
+            assertThat(store.getAll()).extracting(RemoteBagData::getId)
+                    .allSatisfy(this::assertWindowsFileName)
+                    .containsExactlyInAnyOrder(playerUuid + "_1", playerUuid + "_2");
+            try (var files = Files.walk(dir)) {
+                assertThat(files.filter(Files::isRegularFile).map(path -> path.getFileName().toString()).toList())
+                        .allSatisfy(this::assertWindowsFileName)
+                        .contains(playerUuid + "_1.json", playerUuid + "_2.json");
+            }
+
+            RemoteBagService reopened = new RemoteBagService(mock(UltiToolsPlugin.class), config);
+            UltiRemoteBagTestHelper.setField(reopened, "dataOperator",
+                    new SimpleJsonDataOperator<>(dir.toString(), RemoteBagData.class));
+            reopened.loadBagIfNeeded(playerUuid);
+            for (int page = 1; page <= 2; page++) {
+                assertThat(reopened.getBagPage(playerUuid, page)[0]).isEqualTo(new ItemStack(Material.DIAMOND, page));
+            }
+        }
+
+        private void assertWindowsFileName(String name) {
+            assertThat(name).doesNotContain("<", ">", ":", "\"", "/", "\\", "|", "?", "*")
+                    .doesNotEndWith(".").doesNotEndWith(" ")
+                    .doesNotMatch("(?i)(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\\..*)?");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"free", "paid", "admin"})
+        void concurrentInsertHasOneWinner(String mode, @TempDir Path dir) throws Exception {
+            SQLiteDataSource source = new SQLiteDataSource();
+            source.setUrl("jdbc:sqlite:" + dir.resolve("shared.db"));
+            DataOperator<RemoteBagData> first = spy(new SQLiteDataOperator<>(source, RemoteBagData.class));
+            DataOperator<RemoteBagData> second = new SQLiteDataOperator<>(source, RemoteBagData.class);
+            second.insert(RemoteBagData.create(playerUuid, 1, ""));
+            RemoteBagService other = new RemoteBagService(mock(UltiToolsPlugin.class), config);
+            UltiRemoteBagTestHelper.setField(other, "dataOperator", second);
+            UltiRemoteBagTestHelper.setField(service, "dataOperator", first);
+            doAnswer(call -> {
+                assertThat(other.createBagPage(playerUuid)).isEqualTo(2);
+                return call.callRealMethod();
+            }).when(first).insert(any(RemoteBagData.class));
+
+            if ("admin".equals(mode)) {
+                assertThat(service.createBagPage(playerUuid)).isEqualTo(-1);
+            } else if ("free".equals(mode)) {
+                when(config.isPermissionBasedPages()).thenReturn(false);
+                when(config.isEconomyEnabled()).thenReturn(false);
+                assertThat(service.purchasePage(player)).isEqualTo(RemoteBagService.PurchaseResult.NOT_CREATED);
+            } else {
+                Economy economy = losingRaceEconomy(EconomyResponse.ResponseType.SUCCESS);
+                Plugin vault = registerVaultEconomy(economy);
+                try {
+                    assertThat(service.purchasePage(player)).isEqualTo(RemoteBagService.PurchaseResult.REFUNDED);
+                    verify(economy).withdrawPlayer(eq(player), eq(10000.0));
+                    verify(economy).depositPlayer(eq(player), eq(10000.0));
+                } finally {
+                    unregisterVaultEconomy(vault);
+                }
+            }
+            assertThat(second.getAll()).extracting(RemoteBagData::getPageNumber)
+                    .containsExactlyInAnyOrder(1, 2);
+        }
+
+        @Test
+        void mysqlDuplicateIsRefused() {
+            doThrow(new DataAccessException("Insert failed", new SQLException("Duplicate entry", "23000", 1062)))
+                    .when(dataOperator).insert(any(RemoteBagData.class));
+            assertThat(service.createBagPage(playerUuid)).isEqualTo(-1);
+            verify(loggerOf(service)).warn(contains("log_page_exists"));
+        }
+
+        @Test
+        void unknownInsertOutcomeIsNotRefunded() {
+            Economy economy = losingRaceEconomy(EconomyResponse.ResponseType.SUCCESS);
+            when(mockQuery.list()).thenReturn(List.of());
+            DataAccessException failure = new DataAccessException("Insert failed", new SQLException("Disconnected"));
+            doThrow(failure).when(dataOperator).insert(any(RemoteBagData.class));
+            Plugin vault = registerVaultEconomy(economy);
+            try {
+                assertThatThrownBy(() -> service.purchasePage(player)).isSameAs(failure);
+                verify(economy, never()).depositPlayer(any(OfflinePlayer.class), anyDouble());
+            } finally {
+                unregisterVaultEconomy(vault);
+            }
+        }
+
+        @Test
+        void legacyDuplicatesHaveAStableWinner() {
+            YamlConfiguration yaml = new YamlConfiguration();
+            yaml.set("items.0", new ItemStack(Material.DIAMOND, 3));
+            RemoteBagData first = RemoteBagData.create(playerUuid, 1, yaml.saveToString());
+            first.setId("a");
+            yaml.set("items.0", new ItemStack(Material.EMERALD));
+            RemoteBagData other = RemoteBagData.create(playerUuid, 1, yaml.saveToString());
+            other.setId("b");
+            when(mockQuery.list()).thenReturn(List.of(first, other), List.of(other, first));
+
+            service.refreshBag(playerUuid);
+            assertThat(service.getItemCount(playerUuid, 1)).isEqualTo(3);
+            assertThat(service.readPage(playerUuid, 1).getContents()).isEqualTo(first.getContents());
+            when(dataOperator.updateIf(eq(first), any(WhereCondition.class))).thenReturn(true);
+            assertThat(service.clearBagPage(playerUuid, 1)).isTrue();
+            assertThat(other.getContents()).isEqualTo(yaml.saveToString());
+            verify(dataOperator, never()).delById(any());
+        }
 
         @Test
         @DisplayName("Should create bag without economy when economy disabled")
