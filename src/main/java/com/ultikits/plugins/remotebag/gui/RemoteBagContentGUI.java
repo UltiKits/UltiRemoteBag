@@ -137,7 +137,7 @@ public final class RemoteBagContentGUI {
     private SlotContainer container;
     /** What this window read of the page, or what its last write stored; its next write is conditioned on it. */
     private volatile RemoteBagService.PageRead pageRead;
-    /** What the window shows, padded to the container's size; kept so a view can be redrawn and refunds counted. */
+    /** The last page loaded for display, padded to the container's size for redraws. */
     private ItemStack[] shownContents;
     /** Slots the stored page holds that this server cannot read: shown as unusable, never written over. */
     private Set<Integer> damagedSlots = Set.of();
@@ -158,6 +158,8 @@ public final class RemoteBagContentGUI {
     private boolean writeInFlight;
     /** The page's write as the framework started it, or {@code null} while no write is running. */
     private CompletableFuture<CommitOutcome> inFlightCommit;
+    /** Window-local IDs for commits without a claim status. Claim service IDs are positive. */
+    private long fallbackWriteId;
     private GridSession session;
     private boolean ended;
 
@@ -435,6 +437,7 @@ public final class RemoteBagContentGUI {
             return;
         }
         writeInFlight = true;
+        fallbackWriteId--;
         activeWriteStatus = null;
         try {
             CompletableFuture<CommitOutcome> commit = container.commit().toCompletableFuture();
@@ -456,19 +459,8 @@ public final class RemoteBagContentGUI {
      * was kept. Nothing is given back when the write can still land.
      */
     private void freezeAfterFailedCommit() {
-        if (ended || !isEditable() || isFrozenOrEnded()) {
-            editRightsLost = true;
+        if (ended || isFrozenOrEnded() || isCommitting()) {
             return;
-        }
-        if (container.state() == ContainerState.COMMITTING) {
-            return;
-        }
-        try {
-            if (container.state() == ContainerState.EDITABLE) {
-                container.setReadOnly(true);
-            }
-        } catch (IllegalStateException e) {
-            plugin.getLogger().warn(e, bagText.log("log_bag_update_failed"));
         }
         BagEditClaimService.WriteStatus status = activeWriteStatus;
         if (status != null) {
@@ -477,13 +469,15 @@ public final class RemoteBagContentGUI {
         }
         BagEditClaimService claims = lockService.getClaimService();
         ItemStack[] items = containerContents();
-        BagEditClaimService.WriteStatus keptStatus = (claims == null || pageRead == null || items == null)
+        BagEditClaimService.WriteStatus keptStatus = (!isEditable() || claims == null || pageRead == null)
                 ? null
                 : claims.keepWindowWithStatus(viewer.getUniqueId(), ownerUuid, pageNum, items, pageRead, claimToken);
         if (keptStatus == null) {
             // Nothing can be kept: what was put in since the read goes back, as it did in 6.x.
-            giveBackPutIns();
-            turnReadOnly("bag_claim_lost_read_only");
+            giveBackPutIns(items);
+            if (isEditable()) {
+                turnReadOnly("bag_claim_lost_read_only");
+            }
             return;
         }
         activeWriteStatus = keptStatus;
@@ -528,7 +522,7 @@ public final class RemoteBagContentGUI {
                 return;
             }
             editRightsLost = true;
-            reportFailureWriteId(-1L);
+            reportFailureWriteId(fallbackWriteId);
             refreshFromStoredPage();
             markFrozenReadOnly();
         });
@@ -753,6 +747,7 @@ public final class RemoteBagContentGUI {
 
     /** The editor's Save: report when the page's in-flight write settles (never blocking the server thread). */
     private void saveButtonClicked() {
+        long writeId = fallbackWriteId;
         CompletableFuture<CommitOutcome> pending = inFlightCommit;
         BagEditClaimService claims = lockService.getClaimService();
         BagEditClaimService.WriteStatus status = activeWriteStatus;
@@ -802,14 +797,14 @@ public final class RemoteBagContentGUI {
                 return;
             }
             if (state == AsyncWaitOutcome.WRITTEN) {
-                if (reportedOutcomeWriteIds.add(-1L)) {
+                if (reportedOutcomeWriteIds.add(writeId)) {
                     SoundUtil.playCloseSound(viewer, config);
                     bagText.send(viewer, "msg_bag_saved");
                 }
             } else if (state == AsyncWaitOutcome.TIMED_OUT) {
                 bagText.send(viewer, "message.saving_read_only");
             } else {
-                reportFailureWriteId(-1L);
+                reportFailureWriteId(writeId);
             }
         });
     }
@@ -1023,7 +1018,7 @@ public final class RemoteBagContentGUI {
                 return;
             }
             if (state == AsyncWaitOutcome.FAILED && viewer.isOnline()) {
-                reportFailureWriteId(-1L);
+                reportFailureWriteId(fallbackWriteId);
             }
         });
     }
@@ -1078,8 +1073,8 @@ public final class RemoteBagContentGUI {
     }
 
     /** Gives the viewer back every item the page holds beyond what it read (items taken out stay taken out). */
-    private void giveBackPutIns() {
-        List<ItemStack> putIn = ItemReturns.putIn(pageRead == null ? null : pageRead.getItems(), shownContents);
+    private void giveBackPutIns(ItemStack[] items) {
+        List<ItemStack> putIn = ItemReturns.putIn(pageRead == null ? null : pageRead.getItems(), items);
         if (!putIn.isEmpty()) {
             ItemReturns.giveBack(viewer, plugin.getLogger(), bagText, ownerUuid, pageNum, putIn);
         }
@@ -1157,14 +1152,9 @@ public final class RemoteBagContentGUI {
             }
             return;
         }
-        ItemStack[] items = window.containerContents();
         if (claims != null) {
-            if (window.pageRead == null || items == null) {
-                window.turnReadOnly("bag_claim_lost_read_only");
-                return;
-            }
-            BagEditClaimService.WriteStatus keptStatus = claims.keepWindowWithStatus(
-                    holderUuid, ownerUuid, page, items, window.pageRead, token);
+            BagEditClaimService.WriteStatus keptStatus = window.pageRead == null ? null : claims.keepWindowWithStatus(
+                    holderUuid, ownerUuid, page, window.containerContents(), window.pageRead, token);
             if (keptStatus == null) {
                 window.turnReadOnly("bag_claim_lost_read_only");
                 return;
@@ -1344,6 +1334,7 @@ public final class RemoteBagContentGUI {
         // left unsaved -- a write that did not land is kept by the claim service, which the caller asks
         // about separately (hasSavePending) -- so the page counts as written, and the command can answer
         // the clean-page case as decided ("no changes / already saved", design of 2026-12-05).
+        long writeId = window.fallbackWriteId;
         CompletableFuture<CommitOutcome> pending = window.inFlightCommit;
         BagEditClaimService.WriteStatus status = window.activeWriteStatus;
         BagEditClaimService claims = window.lockService.getClaimService();
@@ -1369,7 +1360,7 @@ public final class RemoteBagContentGUI {
             } else if (state == AsyncWaitOutcome.TIMED_OUT) {
                 callback.accept(FlushOutcome.NOT_WRITTEN);
             } else {
-                boolean shouldSend = window.reportedOutcomeWriteIds.add(-1L);
+                boolean shouldSend = window.reportedOutcomeWriteIds.add(writeId);
                 callback.accept(shouldSend ? FlushOutcome.FAILED : FlushOutcome.FAILED_REPORTED_BY_WINDOW);
             }
         });
@@ -1468,16 +1459,9 @@ public final class RemoteBagContentGUI {
         return state == ContainerState.FAILED || state == ContainerState.ENDED;
     }
 
-    /** The page as its container holds it now, or {@code null} if the container is gone, not editable, or frozen mid-write. */
+    /** Both callers have ruled out a missing, committing, frozen or ended container on this thread. */
     private ItemStack[] containerContents() {
-        if (ended || !isEditable() || isFrozenOrEnded() || isCommitting()) {
-            return null;
-        }
-        try {
-            return contentsFromArray(container.contents());
-        } catch (IllegalStateException e) {
-            return null;
-        }
+        return contentsFromArray(container.contents());
     }
 
     // ==================== Page shape ====================

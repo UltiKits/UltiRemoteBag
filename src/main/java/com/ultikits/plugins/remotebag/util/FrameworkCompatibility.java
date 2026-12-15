@@ -6,7 +6,8 @@ import java.util.regex.Pattern;
 /** Version-only decision for the server API compatibility bridge. */
 public final class FrameworkCompatibility {
     private static final Pattern SERVER = Pattern.compile(
-            "^(\\d+)\\.(\\d+)(?:\\.(\\d+))?(?:-R\\d+\\.\\d+-SNAPSHOT)?$");
+            "^(\\d+)\\.(\\d+)(?:\\.(\\d+))?"
+                    + "(?:-R\\d+\\.\\d+-SNAPSHOT|\\.build\\.\\d+-(?:alpha|beta|stable)|\\.local-SNAPSHOT)?$");
     private static final Pattern FRAMEWORK = Pattern.compile(
             "^(\\d+)\\.(\\d+)\\.(\\d+)(?:-SNAPSHOT)?$");
 

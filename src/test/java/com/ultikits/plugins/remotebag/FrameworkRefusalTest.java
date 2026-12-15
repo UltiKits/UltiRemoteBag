@@ -104,6 +104,7 @@ class FrameworkRefusalTest {
     @org.junit.jupiter.params.provider.CsvSource({
             "1.20.6,6.4.0,false", "1.20.6,6.4.0-SNAPSHOT,false",
             "1.21.11,6.3.0,false", "garbage,6.3.0,true", "1.20.6,garbage,true",
+            "26.3.build.258-stable,7.7.1,false",
             "1.20.6,,true"
     })
     @DisplayName("Accepted combinations initialize normally; unknown versions warn and continue")
