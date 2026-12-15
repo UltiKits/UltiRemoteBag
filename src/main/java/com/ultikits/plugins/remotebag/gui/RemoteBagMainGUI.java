@@ -103,7 +103,7 @@ public final class RemoteBagMainGUI {
         // free otherwise. The free icon is the only way to reach the service's free path; before it existed, a
         // server with the economy off had no way to add a page at all (UltiKits/UltiRemoteBag#25). The page the
         // icon offers is the next page NUMBER, which is the number the service checks against the limit (#46).
-        if (screen + 1 >= screens() && RemoteBagService.nextPageNumber(bagPages) <= bagService.getPlayerMaxPages(player)) {
+        if (from + slot == bagPages.size() && slot < ICON_SLOTS && hasOffer()) {
             grid.set(GridSlot.ofIndex(slot), pagesArePaid() ? purchaseIcon() : freeCreateIcon());
             slot++;
         }
@@ -285,8 +285,13 @@ public final class RemoteBagMainGUI {
         }
     }
 
+    private boolean hasOffer() {
+        return RemoteBagService.nextPageNumber(bagPages) <= bagService.getPlayerMaxPages(player);
+    }
+
     private int screens() {
-        return Math.max(1, (bagPages.size() + PAGES_PER_SCREEN - 1) / PAGES_PER_SCREEN);
+        int entries = bagPages.size() + (hasOffer() ? 1 : 0);
+        return Math.max(1, (entries + PAGES_PER_SCREEN - 1) / PAGES_PER_SCREEN);
     }
 
     private static ItemSpec glass(Material colour) {

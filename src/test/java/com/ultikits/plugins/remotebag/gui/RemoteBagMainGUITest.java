@@ -28,6 +28,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockbukkit.mockbukkit.MockBukkit;
 import org.mockbukkit.mockbukkit.ServerMock;
 import org.mockbukkit.mockbukkit.entity.PlayerMock;
@@ -100,6 +102,48 @@ class RemoteBagMainGUITest {
         } finally {
             servers.stop();
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"44,false", "45,false", "46,false", "89,false", "90,false",
+                "44,true", "45,true", "46,true", "89,true", "90,true"})
+    void offerOccupiesOneGridSlot(int count, boolean paid) throws Exception {
+        when(servers.config().getMaxPages()).thenReturn(count + 1);
+        when(servers.config().isPermissionBasedPages()).thenReturn(false);
+        Plugin vault = paid ? registerVaultEconomy(mockEconomy(1_000_000_000d)) : null;
+        try {
+            openWithPages(count);
+            for (int i = 0; i < count / 45; i++) {
+                assertThat(shown(50)).extracting(ItemStack::getType).isEqualTo(Material.ARROW);
+                if (i > 0) {
+                    // Repeated clicks on the same button need wall-clock spacing even with mock ticks.
+                    Thread.sleep(300L);
+                }
+                click(50);
+            }
+            assertThat(shown(count % 45).getType()).isEqualTo(Material.MINECART);
+            click(count % 45);
+            assertThat(messages(owner)).contains(paid ? "purchase_success" : "create_success");
+        } finally {
+            if (paid) {
+                unregisterVaultEconomy(vault);
+            }
+        }
+    }
+
+    @Test
+    void fullScreenAtLimitHasNoNextButton() {
+        when(servers.config().getMaxPages()).thenReturn(45);
+        when(servers.config().isPermissionBasedPages()).thenReturn(false);
+        openWithPages(45);
+        assertThat(shown(50) == null || shown(50).getType() == Material.AIR).isTrue();
+    }
+
+    private void openWithPages(int count) {
+        for (int page = 1; page <= count; page++) {
+            servers.seedPage(owner.getUniqueId(), page, new ItemStack[54]);
+        }
+        openMain();
     }
 
     @Test

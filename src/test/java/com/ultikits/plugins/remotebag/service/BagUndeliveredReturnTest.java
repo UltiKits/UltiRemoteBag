@@ -99,6 +99,8 @@ class BagUndeliveredReturnTest {
         server.listener.onPlayerJoin(new PlayerJoinEvent(again, "join"));
         servers.live().getScheduler().performTicks(2L);
 
+        assertThat(server.awaitUntil("the async claim reaches the returning player",
+                () -> count(again.getInventory(), Material.GOLD_INGOT) == 1)).isTrue();
         assertThat(count(again.getInventory(), Material.GOLD_INGOT))
                 .as("the owed gold reaches the player who comes back").isEqualTo(1);
     }

@@ -26,8 +26,10 @@ import org.yaml.snakeyaml.DumperOptions;
 
 import java.io.StringReader;
 import java.io.StringWriter;
+import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BinaryOperator;
 import java.util.stream.Collectors;
 
 /**
@@ -63,6 +65,10 @@ public class RemoteBagService {
      * command that read it is done, unless that player is on this server ({@link #forgetUnlessOnline}).
      */
     private final Map<UUID, Map<Integer, ItemStack[]>> bagCache = new ConcurrentHashMap<>();
+
+    // IDs stay fixed across saves. Never merge inventories or discard a legacy row.
+    private static final Comparator<RemoteBagData> ROW_ORDER =
+            Comparator.comparing(RemoteBagData::getId, Comparator.nullsLast(Comparator.naturalOrder()));
 
     /** Persisted-slot ceiling; never lowered when configuration shrinks. */
     private static final int MAX_PAGE_SLOTS = RemoteBagConfig.MAX_ADDRESSABLE_SLOTS;
@@ -112,7 +118,8 @@ public class RemoteBagService {
                 .where("player_uuid").eq(playerUuid.toString())
                 .list();
 
-        for (RemoteBagData bagData : data) {
+        for (RemoteBagData bagData : data.stream().collect(Collectors.toMap(
+                RemoteBagData::getPageNumber, row -> row, BinaryOperator.minBy(ROW_ORDER))).values()) {
             PageRead read = decodePage(playerUuid, bagData.getPageNumber(), bagData);
             pages.put(bagData.getPageNumber(), read.getItems());
         }
@@ -374,16 +381,33 @@ public class RemoteBagService {
         if (!storedRows(playerUuid, page).isEmpty()) {
             return false;
         }
-        dataOperator.insert(RemoteBagData.create(playerUuid, page, contents));
-        return true;
+        // The lookup also finds legacy random IDs. The primary key arbitrates concurrent new inserts.
+        RemoteBagData row = RemoteBagData.create(playerUuid, page, contents);
+        row.setId(playerUuid + "_" + page);
+        try {
+            dataOperator.insert(row);
+            return true;
+        } catch (DataAccessException failure) {
+            // Only a definite duplicate permits refunding a purchase. An unknown outcome must propagate.
+            // MySQL ER_DUP_ENTRY or SQLite SQLITE_CONSTRAINT on the page primary key.
+            for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+                if (cause instanceof SQLException sql && (sql.getErrorCode() == 1062
+                        || (sql.getErrorCode() == 19 && String.valueOf(sql.getMessage())
+                        .contains("UNIQUE constraint failed: remote_bags.id")))) {
+                    return false;
+                }
+            }
+            throw failure;
+        }
     }
 
-    /** The rows stored for one page, read from the database now. */
+    /** The active row for this page, or an empty list when absent. */
     private List<RemoteBagData> storedRows(UUID playerUuid, int page) {
-        return dataOperator.query()
+        List<RemoteBagData> rows = dataOperator.query()
                 .where("player_uuid").eq(playerUuid.toString())
                 .where("page_number").eq(page)
                 .list();
+        return rows.size() < 2 ? rows : List.of(Collections.min(rows, ROW_ORDER));
     }
 
     /**
@@ -840,6 +864,7 @@ public class RemoteBagService {
     private boolean addEmptyPage(UUID playerUuid, int page) {
         ItemStack[] emptyContents = new ItemStack[config.getPageCapacity()];
         if (!insertPage(playerUuid, page, serializeItems(emptyContents))) {
+            plugin.getLogger().warn(bagText.log("log_page_exists") + pageLocation(playerUuid, page));
             return false;
         }
         bagCache.computeIfAbsent(playerUuid, k -> new ConcurrentHashMap<>()).put(page, emptyContents);
