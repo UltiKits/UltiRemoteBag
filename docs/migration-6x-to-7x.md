@@ -160,4 +160,4 @@ affordable and unaffordable icon from the catalogue instead of colouring the sam
 | `remotebag.config.removed.warning` | <file>, <key>, <reason> | `UltiRemoteBag：{FILE} 中的 '{KEY}' 已不再有任何作用，可以从文件中删除——{REASON}。` | `UltiRemoteBag: '{KEY}' in {FILE} no longer has any effect and can be deleted from the file -- {REASON}.` |
 | `remotebag.total_bags` | <count> | `共 {0} 个背包` | `Total {0} bags` |
 
-New 7.x keys with no 6.x counterpart: `remotebag.gui.button.purchase_no`, `remotebag.gui.button.purchase_yes`, `remotebag.gui.title.bag_readonly`, `remotebag.log.unwritten_returned`, `remotebag.message.damaged_page`, `remotebag.message.saving_read_only`, `remotebag.message.take_out_unconfirmed`.
+New 7.x keys with no 6.x counterpart: `remotebag.gui.button.purchase_no`, `remotebag.gui.button.purchase_yes`, `remotebag.gui.title.bag_readonly`, `remotebag.log.unwritten_returned`, `remotebag.message.damaged_page`, `remotebag.message.last_save_refused`, `remotebag.message.saving_read_only`, `remotebag.message.take_out_unconfirmed`.

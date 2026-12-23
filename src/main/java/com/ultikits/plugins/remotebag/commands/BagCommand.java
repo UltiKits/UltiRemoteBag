@@ -144,7 +144,8 @@ public class BagCommand extends BaseCommandExecutor {
      * It reports only a save it actually performed. With no page open there is nothing to write: every
      * change is written when it is made, and nothing is ever written from the cache, which would
      * overwrite a page another server sharing the database changed since (UltiKits/UltiRemoteBag#54).
-     * The reply then says whether this server holds any page of the sender's at all.
+     * The reply then says whether this server holds any page of the sender's at all. A change of the sender's that
+     * was refused is named instead, until they open that page again.
      */
     @CmdMapping(format = "save")
     public void saveBag(@CmdSender Player player) {
@@ -166,6 +167,13 @@ public class BagCommand extends BaseCommandExecutor {
 
             if (lockService.hasSavePending(player.getUniqueId())) {
                 bagText.send(player, "msg_save_pending");
+                return;
+            }
+
+            List<Integer> refusedPages = RemoteBagContentGUI.refusedPages(player.getUniqueId());
+            if (!refusedPages.isEmpty()) {
+                // Everything else is stored, but the last change to these pages is not: "saved" would hide it.
+                refusedPages.forEach(page -> bagText.send(player, "msg_last_save_refused", String.valueOf(page)));
                 return;
             }
 

@@ -50,6 +50,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListSet;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -97,6 +98,14 @@ public final class RemoteBagContentGUI {
      * {@code writeId} so closing the window while still online still delivers the outcome without touching the closed GUI.
      */
     private static final Map<Long, RemoteBagContentGUI> SAVE_REQUESTED_WINDOWS = new ConcurrentHashMap<>();
+
+    /**
+     * The pages of their own bag on which each online player's last change was refused. A page leaves when the player
+     * opens it again and sees what it holds, or when a later change of it is stored: the notice of a refusal can come
+     * after the page was opened again. {@code /bag save} can only be typed with the window closed, so the window's own
+     * record of the refusal is gone by then.
+     */
+    private static final Map<UUID, Set<Integer>> REFUSED_PAGES = new ConcurrentHashMap<>();
 
     /** Content slots on one screen: every row of the window but the toolbar row, at most five rows of nine. */
     private static final int SLOTS_PER_SCREEN = RemoteBagConfig.PAGE_CAPACITY;
@@ -230,6 +239,7 @@ public final class RemoteBagContentGUI {
             settleClose();
             return false;
         }
+        forgetRefusal(viewer.getUniqueId(), ownerUuid, pageNum);
         SoundUtil.playOpenSound(viewer, config);
         return true;
     }
@@ -356,8 +366,8 @@ public final class RemoteBagContentGUI {
      * never the framework -- decides what happens to the items.
      */
     private CompletionStage<StoreAnswer> writePage(ContainerSnapshot snapshot) {
-        if (!isEditable() || isFrozenOrEnded()) {
-            // A window that has already lost edit rights or whose container froze/ended must never start a new store write.
+        if (!isEditable()) {
+            // A window that has lost its edit rights starts no write. A frozen or ended container never asks for one.
             return CompletableFuture.completedFuture(StoreAnswer.unknown(null));
         }
         ItemStack[] items = contentsFromArray(snapshot.contents());
@@ -445,8 +455,9 @@ public final class RemoteBagContentGUI {
             inFlightCommit = commit;
             commit.whenComplete(this::writeGateReleased);
         } catch (RuntimeException e) {
-            // The gesture has already moved the items and the framework only logs a commit it cannot start, so the
-            // page must not keep accepting edits: freeze it, and hand the frozen page to the same settlement.
+            // Reached when the scheduler refuses the commit's timeout task: the container is still editable then. The
+            // gesture has already moved the items and the framework only logs a commit it cannot start, so the page
+            // must not keep accepting edits: freeze it, and hand the frozen page to the same settlement.
             plugin.getLogger().warn(e, bagText.log("log_bag_update_failed"));
             inFlightCommit = null;
             writeInFlight = false;
@@ -476,6 +487,7 @@ public final class RemoteBagContentGUI {
         if (keptStatus == null) {
             // Nothing can be kept: what was put in since the read goes back, as it did in 6.x.
             giveBackPutIns(items);
+            rememberRefusal(viewer.getUniqueId(), ownerUuid, pageNum);
             if (isEditable()) {
                 turnReadOnly("bag_claim_lost_read_only");
             }
@@ -487,11 +499,6 @@ public final class RemoteBagContentGUI {
     }
 
     /**
-     * The container's answer, applied. {@code Written} moved the baseline; {@code Unknown} left the container
-     * {@code FAILED} for good, which is how a page whose write cannot be settled stops accepting edits until it
-     * is reopened on the page as stored.
-     */
-    /**
      * Test support: true while no commit of this window is still awaiting its write-gate release, and true
      * once the last one has been released. A test that wants the moment a change's write has been answered
      * polls this together with the claim service's kept-write record.
@@ -500,6 +507,11 @@ public final class RemoteBagContentGUI {
         return !writeInFlight;
     }
 
+    /**
+     * The container's answer, applied. {@code Written} moved the baseline; {@code Unknown} left the container
+     * {@code FAILED} for good, which is how a page whose write cannot be settled stops accepting edits until it
+     * is reopened on the page as stored.
+     */
     private void writeGateReleased(CommitOutcome outcome, Throwable failure) {
         scheduler.global().execute(() -> {
             if (ended) {
@@ -534,7 +546,7 @@ public final class RemoteBagContentGUI {
             case PENDING -> {
                 BagEditClaimService claims = lockService.getClaimService();
                 if (claims != null) {
-                    claims.deferPendingWrite(ownerUuid, pageNum, claimToken);
+                    claims.deferPendingWriteState(ownerUuid, pageNum, claimToken);
                 }
                 status.markNeedsLandedNotice();
                 if (isEditable()) {
@@ -1066,6 +1078,7 @@ public final class RemoteBagContentGUI {
                 container.setReadOnly(true);
             }
         } catch (IllegalStateException e) {
+            // The framework refuses the change while it unloads the container, whose state still reads EDITABLE.
             plugin.getLogger().warn(e, bagText.log("log_bag_update_failed"));
         }
         if (session != null && session.isOpen()) {
@@ -1181,6 +1194,12 @@ public final class RemoteBagContentGUI {
     public static void keptWriteSettled(UUID holderUuid, UUID ownerUuid, int page, String token,
                                         BagEditClaimService.WriteStatus status) {
         if (status != null) {
+            if (status.getVerdict() == BagEditClaimService.WriteVerdict.LANDED) {
+                forgetRefusal(holderUuid, ownerUuid, page);
+            } else if (status.isResolved()) {
+                // Recorded here as well as by the window: a window closed meanwhile no longer reports.
+                rememberRefusal(holderUuid, ownerUuid, page);
+            }
             RemoteBagContentGUI saveRequested = SAVE_REQUESTED_WINDOWS.remove(status.getWriteId());
             if (saveRequested != null) {
                 saveRequested.onKeptWriteSettledForSaveRequest(status);
@@ -1254,11 +1273,44 @@ public final class RemoteBagContentGUI {
     }
 
     private void reportFailureWriteId(long writeId) {
-        if (!viewer.isOnline() || !reportedOutcomeWriteIds.add(writeId)) {
+        if (!viewer.isOnline() || !firstFailureReport(writeId)) {
             return;
         }
         SoundUtil.playErrorSound(viewer, config);
         bagText.send(viewer, "msg_save_failed");
+    }
+
+    /** Whether this write's failure is still to be told; {@code /bag save} remembers it either way. */
+    private boolean firstFailureReport(long writeId) {
+        if (!reportedOutcomeWriteIds.add(writeId)) {
+            return false;
+        }
+        rememberRefusal(viewer.getUniqueId(), ownerUuid, pageNum);
+        return true;
+    }
+
+    /** Remembers that {@code holder}'s last change to a page of their own bag is not stored, while they are online. */
+    private static void rememberRefusal(UUID holder, UUID owner, int page) {
+        if (holder != null && holder.equals(owner) && org.bukkit.Bukkit.getPlayer(holder) != null) {
+            REFUSED_PAGES.computeIfAbsent(holder, key -> new ConcurrentSkipListSet<>()).add(page);
+        }
+    }
+
+    private static void forgetRefusal(UUID holder, UUID owner, int page) {
+        if (holder != null && holder.equals(owner)) {
+            REFUSED_PAGES.computeIfPresent(holder, (key, pages) -> {
+                pages.remove(page);
+                return pages.isEmpty() ? null : pages;
+            });
+        }
+    }
+
+    /**
+     * The pages of {@code player}'s own bag whose last change was refused, in order, until they open them again. A
+     * refused change is not stored, so {@code /bag save} must not answer that the bag is saved.
+     */
+    public static List<Integer> refusedPages(UUID player) {
+        return List.copyOf(REFUSED_PAGES.getOrDefault(player, Set.of()));
     }
 
     /**
@@ -1361,7 +1413,7 @@ public final class RemoteBagContentGUI {
             } else if (state == AsyncWaitOutcome.TIMED_OUT) {
                 callback.accept(FlushOutcome.NOT_WRITTEN);
             } else {
-                boolean shouldSend = window.reportedOutcomeWriteIds.add(writeId);
+                boolean shouldSend = window.firstFailureReport(writeId);
                 callback.accept(shouldSend ? FlushOutcome.FAILED : FlushOutcome.FAILED_REPORTED_BY_WINDOW);
             }
         });
@@ -1377,7 +1429,7 @@ public final class RemoteBagContentGUI {
                                                 BagEditClaimService claims, boolean treatPendingAsNotWritten) {
         return switch (status.getVerdict()) {
             case LANDED -> FlushOutcome.WRITTEN;
-            case REFUSED, ABANDONED -> window.reportedOutcomeWriteIds.add(status.getWriteId())
+            case REFUSED, ABANDONED -> window.firstFailureReport(status.getWriteId())
                     ? FlushOutcome.FAILED
                     : FlushOutcome.FAILED_REPORTED_BY_WINDOW;
             case PENDING -> {
@@ -1408,6 +1460,7 @@ public final class RemoteBagContentGUI {
         if (window != null) {
             window.settleClose();
         }
+        REFUSED_PAGES.remove(viewer.getUniqueId());
     }
 
     /**
@@ -1421,6 +1474,7 @@ public final class RemoteBagContentGUI {
         for (RemoteBagContentGUI window : List.copyOf(OPEN.values())) {
             window.settleClose(true);
         }
+        REFUSED_PAGES.clear();
     }
 
     /** The open window of {@code holderUuid} on this page, or {@code null}. */

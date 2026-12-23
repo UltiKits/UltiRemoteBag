@@ -173,6 +173,15 @@ class UltiRemoteBagMessageCatalogueTest {
     }
 
     @Test
+    @DisplayName("the lost-claim log line does not say the items are already back: it is written before that is settled, and an offline player gets them at their next join")
+    void lostClaimLineDoesNotSayTheItemsAreBack() {
+        assertThat(CatalogueText.text("en", "log_bag_claim_lost", "Steve", 1))
+                .doesNotContain("were given back").contains("go back", "at their next join");
+        assertThat(CatalogueText.text("zh", "log_bag_claim_lost", "Steve", 1))
+                .doesNotContain("已归还").contains("归还", "下次加入时");
+    }
+
+    @Test
     @DisplayName("the two catalogues hold exactly the same keys, with the same placeholders in each")
     void theCataloguesMatchEachOther() throws Exception {
         scan();

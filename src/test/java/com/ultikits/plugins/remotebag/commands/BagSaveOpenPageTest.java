@@ -1,10 +1,12 @@
 package com.ultikits.plugins.remotebag.commands;
 
 import com.ultikits.plugins.remotebag.UltiRemoteBag;
+import com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.FrameworkLive;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Server;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Window;
+import com.ultikits.plugins.remotebag.testsupport.StorageFaults;
 import com.ultikits.ultitools.annotations.Autowired;
 import com.ultikits.ultitools.scheduling.Scheduler;
 import com.ultikits.ultitools.testkit.UltiToolsTest;
@@ -417,6 +419,138 @@ class BagSaveOpenPageTest {
     }
 
     // ==================== Harness helpers ====================
+
+    /** Another server changes the stored page behind {@code window}, whose next change (a put-in emerald) is refused. */
+    private void putInAndBeRefused(Window window) {
+        servers.writePageElsewhere(window.ownerUuid, window.page, pageWith(9, new ItemStack(Material.GOLD_INGOT)));
+        placeWithoutTickWait(window, CONTENT_SLOT, Material.EMERALD);
+        assertThat(serverA.awaitUntil("the put-in is refused and returned",
+                () -> window.gui.isWriteSettled()
+                        && count(window.viewer.getInventory(), Material.EMERALD) == 1)).isTrue();
+        serverA.runMainThread();
+        messages(window.viewer);
+    }
+
+    private List<String> saveReply(PlayerMock player) {
+        messages(player);
+        serverA.command().saveBag(player);
+        return messages(player);
+    }
+
+    @Test
+    @DisplayName("After a refused change /bag save names the refusal, window open or closed, until that page is opened again")
+    void saveNamesARefusedChangeUntilThePageIsOpenedAgain() {
+        servers.seedPage(owner.getUniqueId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        putInAndBeRefused(editing);
+
+        assertThat(saveReply(owner)).as("frozen window still open").containsExactly("msg_last_save_refused");
+        editing.close();
+        assertThat(saveReply(owner)).as("window closed").containsExactly("msg_last_save_refused");
+        Window reopened = serverA.openAsOwner(owner, PAGE);
+        assertThat(saveReply(owner)).as("the player has seen the stored page").containsExactly("bag_saved_manually");
+        reopened.close();
+        assertThat(saveReply(owner)).as("and stays seen").doesNotContain("msg_last_save_refused").hasSize(1);
+    }
+
+    @Test
+    @DisplayName("A change refused only after its window closed is still named by /bag save")
+    void saveNamesAChangeRefusedAfterTheWindowClosed() throws Exception {
+        servers.seedPage(owner.getUniqueId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        servers.writePageElsewhere(owner.getUniqueId(), PAGE, pageWith(9, new ItemStack(Material.GOLD_INGOT)));
+        StorageFaults bags = StorageFaults.install(serverA.bagService, "dataOperator").onlyMethods("updateIf");
+        try {
+            bags.set(StorageFaults.Mode.HANG);
+            placeWithoutTickWait(editing, CONTENT_SLOT, Material.EMERALD);
+            assertThat(bags.awaitHung(1)).isTrue();
+            editing.close();
+        } finally {
+            bags.heal();
+        }
+        assertThat(serverA.awaitUntil("the put-in is refused and returned",
+                () -> count(owner.getInventory(), Material.EMERALD) == 1)).isTrue();
+        serverA.runMainThread();
+
+        assertThat(saveReply(owner)).containsExactly("msg_last_save_refused");
+    }
+
+    @Test
+    @DisplayName("The notice of a refusal arriving after the page was opened again does not outlive the next stored change")
+    void aLateRefusalNoticeEndsWithTheNextStoredChange() throws Exception {
+        servers.seedPage(owner.getUniqueId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        servers.writePageElsewhere(owner.getUniqueId(), PAGE, pageWith(9, new ItemStack(Material.GOLD_INGOT)));
+        StorageFaults bags = StorageFaults.install(serverA.bagService, "dataOperator").onlyMethods("updateIf");
+        try {
+            bags.set(StorageFaults.Mode.HANG);
+            placeWithoutTickWait(editing, CONTENT_SLOT, Material.EMERALD);
+            assertThat(bags.awaitHung(1)).isTrue();
+            editing.close();
+        } finally {
+            bags.heal();
+        }
+        // The refusal is decided in the background; its notice still waits for the main thread.
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while ((serverA.claimService.hasKeptWrite(owner.getUniqueId(), PAGE) || serverA.mainThreadTasks.isEmpty())
+                && System.nanoTime() < until) {
+            Thread.sleep(5L);
+        }
+        assertThat(serverA.mainThreadTasks).as("precondition: the notice is queued").isNotEmpty();
+        Window reopened = serverA.openAsOwner(owner, PAGE);
+        assertThat(reopened.isEdit()).as("precondition: opened again before the notice").isTrue();
+        serverA.runMainThread();
+        assertThat(RemoteBagContentGUI.refusedPages(owner.getUniqueId())).as("precondition: the notice came late")
+                .containsExactly(PAGE);
+
+        putIn(reopened, CONTENT_SLOT, Material.DIAMOND);
+        reopened.close();
+
+        assertThat(saveReply(owner)).doesNotContain("msg_last_save_refused").hasSize(1);
+    }
+
+    @Test
+    @DisplayName("Refused changes on two pages are both named, and opening one of them leaves the other named")
+    void saveNamesEveryPageWithARefusedChange() {
+        for (int page : new int[] {PAGE, PAGE + 1}) {
+            servers.seedPage(owner.getUniqueId(), page, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+            Window editing = serverA.openAsOwner(owner, page);
+            putInAndBeRefused(editing);
+            editing.close();
+            owner.getInventory().clear();
+        }
+        assertThat(saveReply(owner)).containsExactly("msg_last_save_refused", "msg_last_save_refused");
+
+        serverA.openAsOwner(owner, PAGE + 1).close();
+
+        assertThat(saveReply(owner)).containsExactly("msg_last_save_refused");
+        assertThat(RemoteBagContentGUI.refusedPages(owner.getUniqueId())).containsExactly(PAGE);
+    }
+
+    @Test
+    @DisplayName("A refused change to somebody else's bag is not the sender's: neither the administrator's nor the owner's /bag save names it")
+    void saveDoesNotNameARefusalOnSomebodyElsesBag() {
+        servers.seedPage(owner.getUniqueId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        Window editing = serverA.openAsAdmin(admin, owner.getUniqueId(), PAGE);
+        putInAndBeRefused(editing);
+        editing.close();
+
+        assertThat(saveReply(admin)).doesNotContain("msg_last_save_refused").hasSize(1);
+        assertThat(saveReply(owner)).doesNotContain("msg_last_save_refused").hasSize(1);
+    }
+
+    @Test
+    @DisplayName("A remembered refusal ends with the player's session")
+    void aRefusalIsForgottenOnQuit() {
+        servers.seedPage(owner.getUniqueId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE]);
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        putInAndBeRefused(editing);
+        assertThat(RemoteBagContentGUI.refusedPages(owner.getUniqueId())).containsExactly(PAGE);
+
+        serverA.quit(owner);
+
+        assertThat(RemoteBagContentGUI.refusedPages(owner.getUniqueId())).isEmpty();
+    }
 
     private void placeWithoutTickWait(Window window, int slot, Material material) {
         window.viewer.getInventory().removeItem(new ItemStack(material));
