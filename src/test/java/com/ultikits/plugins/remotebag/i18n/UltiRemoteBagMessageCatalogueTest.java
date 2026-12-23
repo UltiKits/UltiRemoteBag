@@ -40,7 +40,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *   <li>{@link BagKeys}'s table (generated with the catalogues) disagrees with what the catalogues hold;</li>
  *   <li>a message nobody asks for any more -- an operator edits it and nothing changes;</li>
  *   <li>Chinese in the English catalogue, or a message name that is itself a sentence;</li>
- *   <li>a leftover 6.x text call ({@code plugin.i18n}, {@code Language}), which 7.1.0 no longer has.</li>
+ *   <li>a leftover 6.x text call ({@code plugin.i18n}, {@code Language}), which 7.x no longer has.</li>
  * </ul>
  *
  * <p>What this module does NOT decide: which language a given player gets, how {@code {key}} comments are
@@ -66,7 +66,7 @@ class UltiRemoteBagMessageCatalogueTest {
             "click_open_url", "click_run_command", "click_suggest_command", "click_change_page", "click_copy_server",
             "insertion", "font", "keybind", "translatable", "translatable_args", "newline", "new_line", "space",
             "pre", "block", "expanded", "custom_color", "colour");
-    /** Leftovers of the 6.x text API, which 7.1.0 does not have. */
+    /** Leftovers of the 6.x text API, which 7.x does not have. */
     private static final Pattern LEGACY_TEXT_CALL = Pattern.compile("\\.i18n\\(|entities\\.Language\\b");
 
     /** Catalogue key -> templates, by language. */

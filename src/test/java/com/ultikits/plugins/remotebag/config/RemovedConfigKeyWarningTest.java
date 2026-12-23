@@ -3,7 +3,7 @@ package com.ultikits.plugins.remotebag.config;
 import com.ultikits.plugins.remotebag.UltiRemoteBag;
 import com.ultikits.plugins.remotebag.service.BagLockService;
 import com.ultikits.plugins.remotebag.service.RemoteBagService;
-import com.ultikits.ultitools.context.SimpleContainer;
+import com.ultikits.ultitools.context.BeanRegistry;
 import com.ultikits.ultitools.interfaces.impl.logger.PluginLogger;
 
 import org.assertj.core.api.Condition;
@@ -272,12 +272,12 @@ class RemovedConfigKeyWarningTest {
             // The framework loads the file and binds the entity to the plugin, as the module's start does.
             RemoteBagConfig config = ConfigFileFixture.load(plugin);
 
-            SimpleContainer context = mock(SimpleContainer.class);
-            when(plugin.getContext()).thenReturn(context);
-            when(context.getBean(RemoteBagService.class)).thenReturn(null);
-            when(context.getBean(BagLockService.class)).thenReturn(null);
-            when(context.getBean(RemoteBagConfig.class)).thenReturn(config);
-            when(context.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+            BeanRegistry beans = mock(BeanRegistry.class);
+            when(plugin.getBeanRegistry()).thenReturn(beans);
+            when(beans.getBean(RemoteBagService.class)).thenReturn(null);
+            when(beans.getBean(BagLockService.class)).thenReturn(null);
+            when(beans.getBean(RemoteBagConfig.class)).thenReturn(config);
+            when(beans.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
                     .thenReturn(ConfigFileFixture.text(language));
 
             when(plugin.registerSelf()).thenCallRealMethod();

@@ -25,7 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * repository's own records (UltiKits/UltiTools-Reborn#474, #544).
  * <ul>
  *   <li>{@code api-version} is the lowest UltiTools level this build runs on. This module is built
- *       against UltiTools 6.3.0, so it must declare {@code 630}: an older framework then refuses it at
+ *       against UltiTools 7.8.0, so it must declare {@code 780}: an older framework then refuses it at
  *       load with a warning that names the cause.</li>
  *   <li>{@code identify-string} is the key the framework's update check and {@code /upm update} use to
  *       find this module in the UltiCloud catalogue; a module without it is skipped by both. It must
@@ -38,22 +38,25 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Files outside the test classpath are found from the project directory Surefire reports
  * ({@code basedir}), not from whatever directory the runner started in.
  */
-@DisplayName("Release metadata: api-version 7.1.0, identify-string and the README's framework floor")
+@DisplayName("Release metadata: api-version 780, identify-string and the README's framework floor")
 class PluginMetadataTest {
 
-    /** The UltiTools level this module needs: 6.3, encoded the way {@code api-version} encodes it. */
-    private static final int REQUIRED_API_VERSION = 710;
+    /** The UltiTools level this module needs: 7.8, encoded the way {@code api-version} encodes it. */
+    private static final int REQUIRED_API_VERSION = 780;
 
-    /** The README's UltiTools-API badge, e.g. {@code UltiTools--API-6.3.0%2B-blue}. */
+    /** The README's UltiTools-API badge, e.g. {@code UltiTools--API-7.8.0%2B-blue}. */
     private static final Pattern BADGE = Pattern.compile("UltiTools--API-(\\d+\\.\\d+\\.\\d+)(?:%2B|\\+)?-");
 
     /**
-     * A minimum-version claim in prose: {@code 6.3.0+}, {@code 6.3.0 或更高版本}, {@code 6.3.0 or later}.
-     * Only major version 6 is read, which in these READMEs is always the framework (module versions are
-     * 1.x/2.x; Paper and Java are written with two components).
+     * A minimum-version claim in prose: {@code 7.8.0+}, {@code 7.8.0 或更高版本}, {@code 7.8.0 or later}.
+     * Only major versions 6 and 7 are read, which in these READMEs is always the framework (module versions
+     * are 1.x to 3.x; Paper and Java are written with two components).
      */
     private static final Pattern MINIMUM_CLAIM =
-            Pattern.compile("\\b(6\\.\\d+\\.\\d+)(?:\\+|%2B|\\s*或更高|\\s+or (?:later|newer|higher))");
+            Pattern.compile("\\b([67]\\.\\d+\\.\\d+)(?:\\+|%2B|\\s*或更高|\\s+or (?:later|newer|higher))");
+
+    /** The README section listing past releases, each with the framework it required. */
+    private static final String CHANGELOG_HEADING = "## 📝 更新日志";
 
     private static YamlConfiguration shippedPluginYml() throws IOException {
         InputStream in = PluginMetadataTest.class.getClassLoader().getResourceAsStream("plugin.yml");
@@ -93,8 +96,8 @@ class PluginMetadataTest {
     }
 
     @Test
-    @DisplayName("plugin.yml declares api-version 7.1.0")
-    void declaresApiVersion710() throws Exception {
+    @DisplayName("plugin.yml declares api-version 780")
+    void declaresTheRequiredApiVersion() throws Exception {
         YamlConfiguration yml = shippedPluginYml();
         // Control: this is the module's own descriptor, not some other plugin.yml on the classpath.
         assertThat(yml.getString("main")).as("control: main class").isEqualTo(UltiRemoteBag.class.getName());
@@ -126,44 +129,50 @@ class PluginMetadataTest {
     }
 
     @Test
-    @DisplayName("the README's badge and every framework minimum in its prose name UltiTools 6.3")
+    @DisplayName("the README's badge and every framework minimum in its prose name UltiTools 7.8")
     void readmeNamesTheDeclaredFloor() throws Exception {
         String text = read(projectFile("README.md"));
         Matcher badge = BADGE.matcher(text);
         // Control: the badge is really there and parsed, so the comparison below is not vacuous.
         assertThat(badge.find()).as("README carries the UltiTools-API badge").isTrue();
         assertThat(namesLevel(badge.group(1), REQUIRED_API_VERSION))
-                .as("badge %s names UltiTools 6.3", badge.group(1))
+                .as("badge %s names UltiTools 7.8", badge.group(1))
                 .isTrue();
 
         List<String> stale = new ArrayList<>();
-        Matcher claim = MINIMUM_CLAIM.matcher(text);
+        // The changelog keeps what each released version required; every other part states today's floor.
+        int changelog = text.indexOf("\n" + CHANGELOG_HEADING);
+        assertThat(changelog).as("control: the README's changelog heading").isPositive();
+        Matcher claim = MINIMUM_CLAIM.matcher(text.substring(0, changelog));
+        int claims = 0;
         while (claim.find()) {
+            claims++;
             if (!namesLevel(claim.group(1), REQUIRED_API_VERSION)) {
                 stale.add(claim.group());
             }
         }
-        assertThat(stale).as("framework minimums in the README that are not 6.3").isEmpty();
+        assertThat(claims).as("control: the prose states the framework minimum").isPositive();
+        assertThat(stale).as("framework minimums in the README that are not 7.8").isEmpty();
     }
 
     @Test
-    @DisplayName("control: 6.3.0 and 6.3.12 name 630; 6.2.0, 6.2.10, 6.4.0 and 7.3.0 do not")
+    @DisplayName("control: 7.8.0 and 7.8.12 name 780; 7.7.1, 7.1.0, 7.10.0 and 6.8.0 do not")
     void levelComparison() {
-        assertThat(namesLevel("6.3.0", 630)).isTrue();
-        assertThat(namesLevel("6.3.12", 630)).isTrue();
-        assertThat(namesLevel("6.2.0", 630)).isFalse();
-        assertThat(namesLevel("6.2.10", 630)).isFalse();
-        assertThat(namesLevel("6.4.0", 630)).isFalse();
-        assertThat(namesLevel("7.3.0", 630)).isFalse();
+        assertThat(namesLevel("7.8.0", 780)).isTrue();
+        assertThat(namesLevel("7.8.12", 780)).isTrue();
+        assertThat(namesLevel("7.7.1", 780)).isFalse();
+        assertThat(namesLevel("7.1.0", 780)).isFalse();
+        assertThat(namesLevel("7.10.0", 780)).isFalse();
+        assertThat(namesLevel("6.8.0", 780)).isFalse();
     }
 
     @Test
-    @DisplayName("control: the prose pattern finds 6.2.0+, 6.2.0 或更高版本 and 6.2.0 or later")
+    @DisplayName("control: the prose pattern finds 7.1.0+, 7.1.0 或更高版本 and 7.1.0 or later")
     void minimumClaimPatternFindsEachForm() {
-        for (String sample : new String[] {"UltiTools-API 6.2.0+ 框架", "6.2.0 或更高版本", "6.2.0 or later"}) {
+        for (String sample : new String[] {"UltiTools-API 7.1.0+ 框架", "7.1.0 或更高版本", "7.1.0 or later"}) {
             Matcher m = MINIMUM_CLAIM.matcher(sample);
             assertThat(m.find()).as(sample).isTrue();
-            assertThat(m.group(1)).isEqualTo("6.2.0");
+            assertThat(m.group(1)).isEqualTo("7.1.0");
         }
     }
 }

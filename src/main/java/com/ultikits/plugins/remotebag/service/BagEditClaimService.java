@@ -121,8 +121,9 @@ import java.util.function.LongSupplier;
  * deadline, is logged and its deposit checked on restart; a server crash loses a kept write, as it loses an
  * unsaved window, and items owed to a player who left (logged when owed). On the JSON storage backend, which
  * belongs to one server, the claims change nothing and the fence is not atomic with the page write (JSON has no
- * transaction across two tables). A confirmed refund survives a crash once its insert completes, up to
- * the point where a joining server claims it for delivery.
+ * transaction across two tables). A confirmed refund survives a crash of the server process once its
+ * insert completes, up to the point where a joining server claims it for delivery; on SQLite a power loss can
+ * undo the last commits unless the framework's {@code sqlite.synchronous} is {@code FULL}.
  */
 @Service
 public class BagEditClaimService {

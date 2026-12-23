@@ -12,6 +12,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.plugin.Plugin;
 import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
 import com.ultikits.ultitools.annotations.UltiToolsModule;
+import com.ultikits.ultitools.context.BeanRegistry;
 
 
 /**
@@ -26,10 +27,18 @@ import com.ultikits.ultitools.annotations.UltiToolsModule;
 )
 public class UltiRemoteBag extends UltiToolsPlugin {
 
+    /*
+     * What onUnregister() needs, looked up while the module starts: the framework's bean registry may be used
+     * only while the module is loaded, not once its teardown has begun. onUnregister() never runs for a module
+     * whose registerSelf() did not succeed.
+     */
+    private BagText bagText;
+    private BagEditClaimService claimService;
 
     @Override
     public boolean registerSelf() {
-        BagText bagText = getContext().getBean(BagText.class);
+        BeanRegistry beans = getBeanRegistry();
+        bagText = beans.getBean(BagText.class);
         String serverVersion = Bukkit.getBukkitVersion();
         Plugin core = Bukkit.getPluginManager().getPlugin("UltiTools");
         String frameworkVersion = core == null ? null : core.getDescription().getVersion();
@@ -42,24 +51,24 @@ public class UltiRemoteBag extends UltiToolsPlugin {
             getLogger().warn(bagText.log("framework_compatibility_unknown", String.valueOf(serverVersion), String.valueOf(frameworkVersion)));
         }
         // 初始化服务
-        RemoteBagService bagService = getContext().getBean(RemoteBagService.class);
+        RemoteBagService bagService = beans.getBean(RemoteBagService.class);
         if (bagService != null) {
             bagService.init();
         }
         // The edit claims shared with other servers; the framework creates their table on first use
         // (UltiKits/UltiRemoteBag#54).
-        BagEditClaimService claimService = getContext().getBean(BagEditClaimService.class);
+        claimService = beans.getBean(BagEditClaimService.class);
         if (claimService != null) {
             claimService.init();
         }
 
         // lock.timeout_seconds is read by BagLockService at each use, so /ul reload applies it
         // (UltiKits/UltiRemoteBag#39); nothing is copied here.
-        RemoteBagConfig config = getContext().getBean(RemoteBagConfig.class);
+        RemoteBagConfig config = beans.getBean(RemoteBagConfig.class);
 
         // Settings removed in 6.3.0 stay in the operator's file until they delete them, so say so
         // once per boot rather than letting an edited value fail silently.
-        RemovedConfigKeys.warnIfStillPresent(config, getLogger(), getContext().getBean(BagText.class));
+        RemovedConfigKeys.warnIfStillPresent(config, getLogger(), bagText);
 
         getLogger().info(bagText.log("bag_enabled"));
         return true;
@@ -74,8 +83,7 @@ public class UltiRemoteBag extends UltiToolsPlugin {
      */
     @Override
     protected void onUnregister() {
-        getLogger().info(getContext().getBean(BagText.class).log("bag_disabled"));
-        BagEditClaimService claimService = getContext().getBean(BagEditClaimService.class);
+        getLogger().info(bagText.log("bag_disabled"));
         if (claimService != null) {
             RemoteBagContentGUI.keepOpenEditWindowsForDisable();
             claimService.shutdown();
