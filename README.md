@@ -327,8 +327,16 @@ With MySQL shared by several servers (UltiKits/UltiRemoteBag#54):
     database until the database drops that session, so no server can take the page over meanwhile. MySQL's
     `wait_timeout` (default 28800 s, eight hours) is what ends such a dead session and frees its locks: set it
     moderately. `innodb_lock_wait_timeout` only limits how long other servers wait for the lock on each attempt.
-- **Upgrading** needs no migration: the `remote_bag_claims` table is created on the first start, no existing
-  table changes, and a page without a claim row is free.
+- **Upgrading** needs no manual migration: the `remote_bag_claims` and `remote_bag_refunds` tables are created on the
+  first start, no existing table changes, and a page without a claim row is free. Stop every server sharing the
+  database, back it up, update all of them, then start them. From then on also back up
+  `plugins/UltiTools/pluginConfig/UltiRemoteBag/pending-deposits/`.
+- **Going back to 3.0.0:** first let players collect what is owed to them and make sure `pending-deposits/` is empty.
+  3.0.0 reads neither that folder nor `remote_bag_refunds`, so items still waiting there are not handed out.
+- **从 3.0.0 升级**无需手动迁移：首次启动时会创建所需的数据表，已有的表不变。请停止共用数据库的全部服务器并备份数据库，全部更新后再启动；
+  之后请把 `plugins/UltiTools/pluginConfig/UltiRemoteBag/pending-deposits/` 也纳入备份。
+- **换回 3.0.0：** 请先让玩家领完待归还的物品，并确认 `pending-deposits/` 为空。3.0.0 不读取该目录和 `remote_bag_refunds`，
+  留在里面的物品不会发给玩家。
 
 #### Known limitations
 
@@ -555,6 +563,11 @@ CREATE TABLE ulti_remote_bag (
 官方语言文件（`zh.yml`、`en.yml`）归 UltiTools 所有：与本版本自带内容不同的官方文件会在每次启动和每次模块重载时被恢复，原文件保留为 `.bak`。要自定义消息或添加翻译：在同一目录中把官方文件复制为以其语言代码加连字符开头的文件（例如 `en-ja.yml`），修改或翻译副本，并在 `plugins/UltiTools/config.yml` 中设置 `language: en-ja`（整个服务器唯一的语言设置）。副本中缺少的条目使用文件名开头那种官方语言的文本；文件名为其他形式时（例如 `ja.yml`），缺少的条目显示英文，并记录一条警告（UltiKits/UltiTools-Reborn#616）。
 
 ## 📝 更新日志
+
+### v4.0.0 (2026-12-24)
+
+- 需要 UltiTools-API 7.8.0 或更高版本；完整内容见 [CHANGELOG.md](CHANGELOG.md)。Requires UltiTools-API 7.8.0 or later. See
+  [CHANGELOG.md](CHANGELOG.md) for everything in this version.
 
 ### v3.0.0 (2026-12-07)
 
