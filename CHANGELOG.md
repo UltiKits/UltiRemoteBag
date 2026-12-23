@@ -12,19 +12,26 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Requires UltiTools-API 7.8.0 or later.** The minimum framework version goes up from 7.1.0 to 7.8.0
   (`api-version: 780`); an older framework refuses to load this version. Update UltiTools first. Stored bags,
   claims, refunds and settings are unchanged, so no migration is needed.
-- **An item on the cursor is no longer dropped by clicking outside an open bag page in edit mode.** The framework
-  refuses that click, and the item stays on the cursor. Read-only pages are not affected.
-- **A MySQL read that gets no answer now ends after 30 seconds** (`mysql.socketTimeout` in
-  `plugins/UltiTools/config.yml`). The save involved is kept and retried as before; you no longer need to add a
-  `socketTimeout` yourself.
+- **An item on the cursor is no longer dropped by clicking outside a bag page opened for editing.** The framework
+  refuses that click, and the item stays on the cursor, even after the page has turned read-only while open. A page
+  that was read-only when it opened is not affected.
+- **A MySQL read that gets no answer now ends after 30 seconds by default** (`mysql.socketTimeout` in
+  `plugins/UltiTools/config.yml`), or after about 60 seconds over TLS. The save involved
+  is kept and retried as before; you no longer need to add a `socketTimeout` yourself.
+- **After two failed MySQL connection attempts in a row, new ones are refused for 5 seconds by default**
+  (`mysql.failFastMillis`; `0` turns this off). A database that comes back just as the server stops can therefore
+  be missed by the module's last save attempts.
 - **On SQLite, a power loss can undo the last saves** with the framework's default `sqlite.synchronous: NORMAL`.
   Set it to `FULL` in `plugins/UltiTools/config.yml` and restart if every save must reach the disk first.
 - The developer examples use `getBeanRegistry()`; the framework is removing `getContext()`.
 - **需要 UltiTools-API 7.8.0 或更高版本。** 最低框架版本从 7.1.0 提高到 7.8.0（`api-version: 780`），更早的框架会拒绝加载
   本版本，请先更新 UltiTools。已存储的背包、编辑占用、退款和设置均不变，无需迁移。
-- **编辑模式的背包页打开时，点击窗口外不再丢出光标上的物品。** 框架会拒绝这次点击，物品留在光标上；只读页面不受影响。
-- **MySQL 读取得不到响应时，30 秒后结束**（`plugins/UltiTools/config.yml` 的 `mysql.socketTimeout`）。涉及的保存照旧保留并重试，
-  不再需要自行添加 `socketTimeout`。
+- **以编辑模式打开的背包页，点击窗口外不再丢出光标上的物品。** 框架会拒绝这次点击，物品留在光标上；该页打开期间转为只读后
+  仍是如此。打开时就是只读的页面不受影响。
+- **MySQL 读取得不到响应时，默认 30 秒后结束**（`plugins/UltiTools/config.yml` 的 `mysql.socketTimeout`），使用 TLS 时约 60 秒。
+  涉及的保存照旧保留并重试，不再需要自行添加 `socketTimeout`。
+- **连续两次 MySQL 连接失败后，默认 5 秒内直接拒绝新的连接请求**（`mysql.failFastMillis`，设为 `0` 可关闭）。因此恰好在停服时
+  恢复的数据库，可能赶不上模块最后的保存重试。
 - **使用 SQLite 时，断电可能撤销最后几次保存**（框架默认 `sqlite.synchronous: NORMAL`）。需要每次保存都先落盘时，在
   `plugins/UltiTools/config.yml` 中设为 `FULL` 并重启。
 - 开发者示例改用 `getBeanRegistry()`；框架将移除 `getContext()`。
