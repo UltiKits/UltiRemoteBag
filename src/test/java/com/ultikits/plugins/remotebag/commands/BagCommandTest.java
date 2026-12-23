@@ -317,25 +317,24 @@ class BagCommandTest {
         @org.junit.jupiter.params.ParameterizedTest
         @org.junit.jupiter.params.provider.EnumSource(value = RemoteBagContentGUI.FlushOutcome.class,
                 names = {"WRITTEN", "NO_OPEN_PAGE"})
-        @DisplayName("Names a refused change instead of confirming, but a write still pending comes first")
+        @DisplayName("Names every page with a refused change instead of confirming, but a write still pending comes first")
         void namesARefusedChange(RemoteBagContentGUI.FlushOutcome outcome) {
             try (var windows = mockStatic(RemoteBagContentGUI.class)) {
                 windows.when(() -> RemoteBagContentGUI.flushOpenEditPage(eq(player), any())).thenAnswer(call -> {
                     call.<java.util.function.Consumer<RemoteBagContentGUI.FlushOutcome>>getArgument(1).accept(outcome);
                     return null;
                 });
-                windows.when(() -> RemoteBagContentGUI.lastRefusedPage(playerUuid))
-                        .thenReturn(java.util.OptionalInt.of(3));
+                windows.when(() -> RemoteBagContentGUI.refusedPages(playerUuid)).thenReturn(java.util.List.of(1, 3));
 
                 command.saveBag(player);
-                verify(player).sendMessage(contains("msg_last_save_refused"));
+                verify(player, times(2)).sendMessage(contains("msg_last_save_refused"));
                 verify(player, never()).sendMessage(contains("bag_saved_manually"));
                 verify(player, never()).sendMessage(contains("msg_nothing_to_save"));
 
                 when(lockService.hasSavePending(playerUuid)).thenReturn(true);
                 command.saveBag(player);
                 verify(player).sendMessage(contains("msg_save_pending"));
-                verify(player).sendMessage(contains("msg_last_save_refused"));
+                verify(player, times(2)).sendMessage(contains("msg_last_save_refused"));
             }
         }
 

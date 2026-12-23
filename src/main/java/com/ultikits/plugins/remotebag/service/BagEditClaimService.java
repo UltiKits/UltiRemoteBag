@@ -1027,8 +1027,9 @@ public class BagEditClaimService {
      * is this one's. With other contents, the earlier write stands and nothing else is stored: answering this one with
      * the earlier one's success would tell the window that items are in the page which are not. The window is told it
      * was not stored, which freezes it, and the items it holds beyond the earlier write go back to the player; the
-     * items of the earlier write are settled by that write. A window refuses transfers while its write is unsettled, so
-     * only a caller outside it gets here.
+     * items of the earlier write are settled by that write. An item the earlier write holds and these contents no longer
+     * do is not taken back from the player, so if that write lands it is both in the page and with them. A window
+     * refuses transfers while its write is unsettled, so only a caller outside it gets here.
      */
     private UiWrite joinUnsettledWrite(Kept pending, UUID holderUuid, ItemStack[] items, String contents,
                                        CompletableFuture<PageWrite> settled) {

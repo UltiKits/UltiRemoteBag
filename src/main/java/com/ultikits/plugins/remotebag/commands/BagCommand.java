@@ -22,7 +22,6 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
 import java.util.List;
-import java.util.OptionalInt;
 import java.util.UUID;
 
 /**
@@ -171,10 +170,10 @@ public class BagCommand extends BaseCommandExecutor {
                 return;
             }
 
-            OptionalInt refusedPage = RemoteBagContentGUI.lastRefusedPage(player.getUniqueId());
-            if (refusedPage.isPresent()) {
-                // Everything else is stored, but the player's last change to this page is not: "saved" would hide it.
-                bagText.send(player, "msg_last_save_refused", String.valueOf(refusedPage.getAsInt()));
+            List<Integer> refusedPages = RemoteBagContentGUI.refusedPages(player.getUniqueId());
+            if (!refusedPages.isEmpty()) {
+                // Everything else is stored, but the last change to these pages is not: "saved" would hide it.
+                refusedPages.forEach(page -> bagText.send(player, "msg_last_save_refused", String.valueOf(page)));
                 return;
             }
 

@@ -10,8 +10,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - **`/bag save` names a change that was refused** (UltiKits/UltiRemoteBag#91). After a change to one of your own
-  pages was refused, the command answered that the bag was saved. It now says which page's last change is not stored,
-  until you open that page again.
+  pages was refused, the command answered that the bag was saved. It now names every page whose last change is not
+  stored, until you open that page again.
 - **`/bag save` 会指出被拒绝的改动**（UltiKits/UltiRemoteBag#91）。自己某一页的改动被拒绝后，此命令过去仍回答背包已保存；
   现在会说明哪一页的上次改动没有存储，直到你重新打开该页。
 - **A second write with other contents is never answered as stored** (UltiKits/UltiRemoteBag#91). While a page's write

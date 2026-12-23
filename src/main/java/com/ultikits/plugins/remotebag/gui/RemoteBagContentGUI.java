@@ -43,7 +43,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.OptionalInt;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
@@ -51,6 +50,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListSet;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -100,11 +100,12 @@ public final class RemoteBagContentGUI {
     private static final Map<Long, RemoteBagContentGUI> SAVE_REQUESTED_WINDOWS = new ConcurrentHashMap<>();
 
     /**
-     * The page of their own bag on which each online player's last change was refused, until they open that page again
-     * and see what it holds. {@code /bag save} can only be typed with the window closed, so the window's own record of
-     * the refusal is gone by then.
+     * The pages of their own bag on which each online player's last change was refused. A page leaves when the player
+     * opens it again and sees what it holds, or when a later change of it is stored: the notice of a refusal can come
+     * after the page was opened again. {@code /bag save} can only be typed with the window closed, so the window's own
+     * record of the refusal is gone by then.
      */
-    private static final Map<UUID, Integer> LAST_REFUSED_PAGE = new ConcurrentHashMap<>();
+    private static final Map<UUID, Set<Integer>> REFUSED_PAGES = new ConcurrentHashMap<>();
 
     /** Content slots on one screen: every row of the window but the toolbar row, at most five rows of nine. */
     private static final int SLOTS_PER_SCREEN = RemoteBagConfig.PAGE_CAPACITY;
@@ -238,9 +239,7 @@ public final class RemoteBagContentGUI {
             settleClose();
             return false;
         }
-        if (viewer.getUniqueId().equals(ownerUuid)) {
-            LAST_REFUSED_PAGE.remove(ownerUuid, pageNum);
-        }
+        forgetRefusal(viewer.getUniqueId(), ownerUuid, pageNum);
         SoundUtil.playOpenSound(viewer, config);
         return true;
     }
@@ -1194,7 +1193,9 @@ public final class RemoteBagContentGUI {
     public static void keptWriteSettled(UUID holderUuid, UUID ownerUuid, int page, String token,
                                         BagEditClaimService.WriteStatus status) {
         if (status != null) {
-            if (status.isResolved() && status.getVerdict() != BagEditClaimService.WriteVerdict.LANDED) {
+            if (status.getVerdict() == BagEditClaimService.WriteVerdict.LANDED) {
+                forgetRefusal(holderUuid, ownerUuid, page);
+            } else if (status.isResolved()) {
                 // Recorded here as well as by the window: a window closed meanwhile no longer reports.
                 rememberRefusal(holderUuid, ownerUuid, page);
             }
@@ -1290,17 +1291,25 @@ public final class RemoteBagContentGUI {
     /** Remembers that {@code holder}'s last change to a page of their own bag is not stored, while they are online. */
     private static void rememberRefusal(UUID holder, UUID owner, int page) {
         if (holder != null && holder.equals(owner) && org.bukkit.Bukkit.getPlayer(holder) != null) {
-            LAST_REFUSED_PAGE.put(holder, page);
+            REFUSED_PAGES.computeIfAbsent(holder, key -> new ConcurrentSkipListSet<>()).add(page);
+        }
+    }
+
+    private static void forgetRefusal(UUID holder, UUID owner, int page) {
+        if (holder != null && holder.equals(owner)) {
+            REFUSED_PAGES.computeIfPresent(holder, (key, pages) -> {
+                pages.remove(page);
+                return pages.isEmpty() ? null : pages;
+            });
         }
     }
 
     /**
-     * The page of {@code player}'s own bag whose last change was refused and which they have not opened since. A
+     * The pages of {@code player}'s own bag whose last change was refused, in order, until they open them again. A
      * refused change is not stored, so {@code /bag save} must not answer that the bag is saved.
      */
-    public static OptionalInt lastRefusedPage(UUID player) {
-        Integer page = LAST_REFUSED_PAGE.get(player);
-        return page == null ? OptionalInt.empty() : OptionalInt.of(page);
+    public static List<Integer> refusedPages(UUID player) {
+        return List.copyOf(REFUSED_PAGES.getOrDefault(player, Set.of()));
     }
 
     /**
@@ -1450,7 +1459,7 @@ public final class RemoteBagContentGUI {
         if (window != null) {
             window.settleClose();
         }
-        LAST_REFUSED_PAGE.remove(viewer.getUniqueId());
+        REFUSED_PAGES.remove(viewer.getUniqueId());
     }
 
     /**
@@ -1464,7 +1473,7 @@ public final class RemoteBagContentGUI {
         for (RemoteBagContentGUI window : List.copyOf(OPEN.values())) {
             window.settleClose(true);
         }
-        LAST_REFUSED_PAGE.clear();
+        REFUSED_PAGES.clear();
     }
 
     /** The open window of {@code holderUuid} on this page, or {@code null}. */
