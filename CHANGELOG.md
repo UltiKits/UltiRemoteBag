@@ -5,6 +5,29 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 本文件记录本项目的所有重要更改，格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 
+## [Unreleased]
+
+### Fixed
+
+- **`/bag save` names a change that was refused** (UltiKits/UltiRemoteBag#91). After a change to one of your own
+  pages was refused, the command answered that the bag was saved. It now says which page's last change is not stored,
+  until you open that page again.
+- **`/bag save` 会指出被拒绝的改动**（UltiKits/UltiRemoteBag#91）。自己某一页的改动被拒绝后，此命令过去仍回答背包已保存；
+  现在会说明哪一页的上次改动没有存储，直到你重新打开该页。
+- **A second write with other contents is never answered as stored** (UltiKits/UltiRemoteBag#91). While a page's write
+  was unsettled, a second request with different contents took over the first one's answer, although its extra items were
+  not in the database. It is now answered as not stored and the extra items go back to the player. The bag window itself
+  never makes such a request.
+- **内容不同的第二次写入不再被当作已存储**（UltiKits/UltiRemoteBag#91）。某页的写入尚未结算时，内容不同的第二次请求过去会沿用
+  第一次的结果，而多出的物品并不在数据库里；现在会回答未存储，并把多出的物品归还玩家。背包窗口本身不会发出这样的请求。
+
+### Removed
+
+- `BagEditClaimService#saveWindow`, `#writeFromUiWindow` and `#deferPendingWrite`, which nothing in the module called
+  any more (UltiKits/UltiRemoteBag#91). `submitUiWrite` and `deferPendingWriteState` are the ones in use.
+- 移除模块内已无调用的 `BagEditClaimService#saveWindow`、`#writeFromUiWindow` 与 `#deferPendingWrite`
+  （UltiKits/UltiRemoteBag#91），使用中的是 `submitUiWrite` 与 `deferPendingWriteState`。
+
 ## [3.0.0] - 2026-12-07
 
 ### Added
