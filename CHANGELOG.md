@@ -5,13 +5,36 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 本文件记录本项目的所有重要更改，格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 
-## [Unreleased]
+## [4.0.0] - 2026-12-24
+
+### Upgrade notes
+
+- **Before upgrading**, stop every server that shares the database and back it up. Update UltiTools-API to 7.8.0 and
+  UltiRemoteBag on all of them, then start them. A server still on 3.0.0 can create the same bag page twice.
+- **New places that hold players' items; keep and back them up:** the table `remote_bag_refunds`, the folder
+  `plugins/UltiTools/pluginConfig/UltiRemoteBag/pending-deposits/`, and the rows of `remote_bag_claims`, including
+  `store:identity`. Existing bags stay as they are and nothing has to be migrated by hand.
+- **When the console says “Automatic recovery pending”, do not give the items back by hand.** Start the server again
+  with the same database; the module then checks whether the deposit was stored and returns it only if it was not.
+- **Before going back to 3.0.0**, let players collect what is owed to them and make sure `pending-deposits/` is empty.
+  3.0.0 reads neither the refund table nor that folder, so items still waiting there are not handed out.
+- **升级前**，请停止共用数据库的全部服务器并备份数据库，在每台服务器上更新 UltiTools-API 到 7.8.0 和 UltiRemoteBag，再启动。
+  仍在使用 3.0.0 的服务器可能重复创建同一页背包。
+- **以下新增位置存有玩家物品，请保留并一起备份：** 数据表 `remote_bag_refunds`、目录
+  `plugins/UltiTools/pluginConfig/UltiRemoteBag/pending-deposits/`，以及 `remote_bag_claims` 中的记录（包括 `store:identity`）。
+  已有背包不变，无需手动迁移。
+- **控制台提示「等待自动恢复」时，请勿手动补发物品。** 使用原来的数据库重新启动服务器，模块会核对物品是否已存入，只在没有存入时归还。
+- **换回 3.0.0 之前**，请先让玩家领完待归还的物品，并确认 `pending-deposits/` 为空。3.0.0 不读取退款表和该目录，
+  留在里面的物品不会发给玩家。
 
 ### Changed
 
+- **Buying a bag page checks the page and the price again.** If either changed while the menu was open, nothing is
+  charged and the menu shows the new offer. Free pages are checked the same way (UltiKits/UltiRemoteBag#97, #100).
+- **购买背包页时会再次核对页码和价格。** 菜单打开期间有变化时不扣钱，并显示新的内容；免费页同样会核对
+  （UltiKits/UltiRemoteBag#97、#100）。
 - **Requires UltiTools-API 7.8.0 or later.** The minimum framework version goes up from 7.1.0 to 7.8.0
-  (`api-version: 780`); an older framework refuses to load this version. Update UltiTools first. Stored bags,
-  claims, refunds and settings are unchanged, so no migration is needed.
+  (`api-version: 780`); an older framework refuses to load this version. Update UltiTools first.
 - **An item on the cursor is no longer dropped by clicking outside a bag page opened for editing.** The framework
   refuses that click, and the item stays on the cursor, even after the page has turned read-only while open. A page
   that was read-only when it opened is not affected.
@@ -25,7 +48,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Set it to `FULL` in `plugins/UltiTools/config.yml` and restart if every save must reach the disk first.
 - The developer examples use `getBeanRegistry()`; the framework is removing `getContext()`.
 - **需要 UltiTools-API 7.8.0 或更高版本。** 最低框架版本从 7.1.0 提高到 7.8.0（`api-version: 780`），更早的框架会拒绝加载
-  本版本，请先更新 UltiTools。已存储的背包、编辑占用、退款和设置均不变，无需迁移。
+  本版本，请先更新 UltiTools。
 - **以编辑模式打开的背包页，点击窗口外不再丢出光标上的物品。** 框架会拒绝这次点击，物品留在光标上；该页打开期间转为只读后
   仍是如此。打开时就是只读的页面不受影响。
 - **MySQL 读取得不到响应时，默认 30 秒后结束**（`plugins/UltiTools/config.yml` 的 `mysql.socketTimeout`），使用 TLS 时约 60 秒。
@@ -38,6 +61,20 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A normal stop during a deposit no longer returns items that were already stored.** If the result is unknown when the
+  server stops, the module keeps a record and settles it at the next start (UltiKits/UltiRemoteBag#107).
+- **存入途中正常停服，不再把已存入的物品又归还一份。** 停服时结果不明的，模块会保留记录，下次启动时再处理
+  （UltiKits/UltiRemoteBag#107）。
+- **Items owed to an offline player now survive a restart.** The player receives them at their next join, on any server
+  sharing the database; before, a stop lost them (UltiKits/UltiRemoteBag#112).
+- **欠离线玩家的物品现在重启后仍会保留。** 玩家下次进入共用数据库的任一服务器时领取；此前停服就会丢失
+  （UltiKits/UltiRemoteBag#112）。
+- **Two servers can no longer create the same bag page twice.** If the losing server had taken a payment, it is refunded.
+  Duplicates that already exist are kept, and the same one is now always used (UltiKits/UltiRemoteBag#103).
+- **两台服务器不会再重复创建同一页背包。** 没有创建成功的一方若已收费，会退款。已有的重复页会保留，且固定使用其中同一份
+  （UltiKits/UltiRemoteBag#103）。
+- **With exactly 45 or 90 pages, the offer for the next page is visible again** (UltiKits/UltiRemoteBag#102).
+- **正好拥有 45 或 90 页时，下一页的购买或领取图标重新可见**（UltiKits/UltiRemoteBag#102）。
 - **`/bag save` names a change that was refused** (UltiKits/UltiRemoteBag#91). After a change to one of your own
   pages was refused, the command answered that the bag was saved. It now names every page whose last change is not
   stored, until you open that page again.
