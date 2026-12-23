@@ -1,6 +1,6 @@
 # UltiRemoteBag
 
-[![UltiTools-API](https://img.shields.io/badge/UltiTools--API-7.1.0%2B-blue)](https://github.com/UltiKits/UltiTools-Reborn)
+[![UltiTools-API](https://img.shields.io/badge/UltiTools--API-7.8.0%2B-blue)](https://github.com/UltiKits/UltiTools-Reborn)
 
 **UltiRemoteBag** 是 UltiTools-API 框架的一个插件模块，为 Minecraft 服务器提供虚拟云存储（远程背包）功能。玩家可以随时随地访问自己的远程背包，安全存储物品。
 
@@ -41,7 +41,7 @@
 ## 📦 安装
 
 ### 依赖项
-- **UltiTools-API 7.1.0+** - 核心框架（本模块声明 `api-version: 710`，更早的框架会拒绝加载它）
+- **UltiTools-API 7.8.0+** - 核心框架（本模块声明 `api-version: 780`，更早的框架会拒绝加载它）
 - **Vault** (可选) - 经济功能支持
 
 ### 安装步骤
@@ -314,9 +314,9 @@ With MySQL shared by several servers (UltiKits/UltiRemoteBag#54):
     held for automatic recovery when the module can save the deposit file.
   - If a refusal or takeover confirms a refund before shutdown finishes, an offline player can collect
     it on any server sharing the database. Only undecided deposits need local recovery.
-  - Set a socket or statement timeout on your MySQL connection (for example `socketTimeout` in the JDBC URL) if your
-    server's network can leave a connection half-open: the framework does not set one, and a call on such a
-    connection otherwise waits for TCP keep-alive. Refund claims run on the storage pool. Only the server
+  - The framework ends a MySQL read that gets no answer after `mysql.socketTimeout` in `plugins/UltiTools/config.yml`
+    (30000 ms unless you set it; restart after changing it), so a call on a half-open connection does not wait for
+    TCP keep-alive. Do not set it to `0`, which removes the limit. Refund claims run on the storage pool. Only the server
     thread hands items to the player. A connection lost in the middle of a save also leaves the page's claim row locked on the
     database until the database drops that session, so no server can take the page over meanwhile. MySQL's
     `wait_timeout` (default 28800 s, eight hours) is what ends such a dead session and frees its locks: set it
@@ -330,8 +330,8 @@ When several servers share one database, the module keeps every item in exactly 
 across crashes, restarts and a database that stops answering. A few rare situations remain in which an item can be
 lost or can exist twice. They are listed here so you can avoid them.
 
-**What to do:** keep the shared database responsive and on a low-latency link to every server; set `socketTimeout`
-and a moderate `wait_timeout` on MySQL (see above); upgrade every server sharing the database together; do not edit
+**What to do:** keep the shared database responsive and on a low-latency link to every server; keep
+`mysql.socketTimeout` above `0` and set a moderate `wait_timeout` on MySQL (see above); upgrade every server sharing the database together; do not edit
 the bag tables by hand while servers are running.
 
 - **Something other than this module changes a page while a window has it open**: a server still on an older
@@ -376,13 +376,13 @@ the bag tables by hand while servers are running.
   (see also [UltiTools-Reborn#1215](https://github.com/UltiKits/UltiTools-Reborn/issues/1215)).
 - **A JDBC driver call that never returns can outlive module unload.** Giving up on the call or stopping the module
   does not forcibly stop the driver. Its daemon storage thread can keep the old module's classloader in memory until
-  the call returns, even if the module is loaded again. Configure driver-level timeouts such as MySQL's `socketTimeout`;
+  the call returns, even if the module is loaded again. Keep the framework's `mysql.socketTimeout` above `0`;
   if stuck calls accumulate across unloads, restore database connectivity and restart the server rather than repeatedly
   unload and load the module.
 - **Bag-list reads remain synchronous.** The content page's read is bounded, but listing a player's pages (including
   the existence check before `/bag <page>` or `/bag see`) still reads synchronously; a slow list query can block the
   main thread before the content window is opened. Refresh has no cooldown and each attempt may wait up to the
-  content-read deadline. Keep the database responsive and configure driver timeouts. A failed read is not evidence
+  content-read deadline. Keep the database responsive and `mysql.socketTimeout` above `0`. A failed read is not evidence
   that the stored page is empty; do not delete or replace its stored data to work around an outage.
 - **Another server's stale edit claim is not cleared at startup.** After a crash, a page may say "This bag page is
   being edited on another server; it is open in read-only mode" even though that server has stopped. Startup does
@@ -416,11 +416,13 @@ the bag tables by hand while servers are running.
   automatic return outstanding.
 - **Moving an item between two slots on the same page performs two consecutive writes**: Picking an item up triggers an immediate save before placing it into another slot starts a second save, so clicking the second slot before the first write finishes temporarily blocks the move with a saving-in-progress notice while items stay conserved; pause briefly and click again, and note that if a single-click cursor or hotbar swap is refused by the database, only the added items are returned while items already taken out stay in the player's inventory.
 - **Player inventory saves and the bag database are not one transaction**: Updating a player's own inventory files and writing to the bag database occur in separate storage systems, so abruptly killing or crashing the server between an item move (or return) and either side flushing to disk can leave one side saved without the other while normal operation and clean shutdowns conserve every item; always stop the server cleanly and check both inventory and bag records after a crash.
+- **A power loss can undo the last SQLite saves**: With the framework's default `sqlite.synchronous: NORMAL`, a save survives a crash of the server process, but a power loss or operating system crash can undo the last commits, so an item just taken out or put in can exist twice or be lost. Set `sqlite.synchronous: FULL` in `plugins/UltiTools/config.yml` and restart to have every save written to disk before it is reported as saved.
+- **An item on the cursor cannot be dropped by clicking outside an open bag page in edit mode**: The framework refuses that click and the item stays on the cursor; put it into a slot of your own inventory, or close the page first.
 - **Third-party plugins cancelling inventory clicks leave a temporary copy on screen**: When another plugin cancels or intercepts clicks or drags in an open bag GUI, unapproved moves never write to storage and items stay conserved, though the client window can briefly display an out-of-sync copy until clicking **Refresh** or closing and reopening reloads the page; exempt bag GUIs from plugins that cancel or rewrite chest interactions.
 - **Concurrent `/bag save` on a refused write can skip the error sound**: In the rare race where `/bag save` reports a refusal just ahead of the open window's handler, the player still receives one red save-failed chat message and any added items are still returned safely without the configured error sound playing; items remain fully conserved and no manual fix is required.
 - **Normal close after an earlier storage timeout can still emit a saved message**: When a write first times out or hits a background renewal error (turning the window read-only) and its retry finishes right before or during a normal window close without clicking **Save**, the player may receive a green "Bag saved!" chat notice on close while all items remain safely saved and conserved; players and operators can treat it as a harmless confirmation.
 
-页面读取超时：打开内容页时最多等待 `lock.timeout_seconds` 的六分之一（上限两秒）；超时拒绝打开，提示「背包加载失败，请稍后重试。」，释放本次取得的锁与占用。刷新超时则提示「背包刷新失败，当前显示的物品保持不变，此视图现为只读。」，当前窗口与物品不变，不接受物品移动，保存、关闭、退出和停用均不写回该显示；迟到的读取结果被丢弃。补充限制：背包列表及打开前的页面存在性检查仍会同步等待数据库，刷新按钮没有冷却时间。请保持数据库低延迟并设置驱动超时；不要因读取失败而删除或替换背包数据。另一台服务器崩溃遗留的编辑占用不在启动时自动删除，页面可能仍提示另一服务器正在编辑并以只读方式打开；通常应等待观察到计数器不变满一个 `lock.timeout_seconds` 后正常接手。没有游戏内清理占用命令，`/bag clear` 和 `/bag delete` 操作的是物品或背包页。确需手动清理时，先确认占用来源服务器已停止且不会恢复旧会话，暂停共享该库的所有服务器并备份，核对 `remote_bag_claims` 中 id 为 `<所有者 UUID>:<页码>` 的行及其 `holder_run`、`holder_token`，只按上方带三项条件的 DELETE 删除这一行。不要删除 `remote_bags`，不要清空占用表，也不要把会话 token 作 id 的保存回执当成页面编辑占用。模块卸载不能强制结束永不返回的 JDBC 调用，其后台线程可能继续持有旧模块的类加载器；如果反复卸载后出现此类堆积，修复数据库连接后重启服务器，不要反复卸载再加载。崩溃遗留的保存回执不会在启动时清理，因为其他仍在运行的服务器可能需要它来判定保存是否成功，不能仅因页面已被其他服务器接手就删除回执。停用时已经发出的后台释放与其他释放共享最后的等待期限；仍不响应的数据库调用可能让占用保留到正常超时。
+页面读取超时：打开内容页时最多等待 `lock.timeout_seconds` 的六分之一（上限两秒）；超时拒绝打开，提示「背包加载失败，请稍后重试。」，释放本次取得的锁与占用。刷新超时则提示「背包刷新失败，当前显示的物品保持不变，此视图现为只读。」，当前窗口与物品不变，不接受物品移动，保存、关闭、退出和停用均不写回该显示；迟到的读取结果被丢弃。补充限制：背包列表及打开前的页面存在性检查仍会同步等待数据库，刷新按钮没有冷却时间。请保持数据库低延迟，且不要把 `mysql.socketTimeout` 设为 0；不要因读取失败而删除或替换背包数据。另一台服务器崩溃遗留的编辑占用不在启动时自动删除，页面可能仍提示另一服务器正在编辑并以只读方式打开；通常应等待观察到计数器不变满一个 `lock.timeout_seconds` 后正常接手。没有游戏内清理占用命令，`/bag clear` 和 `/bag delete` 操作的是物品或背包页。确需手动清理时，先确认占用来源服务器已停止且不会恢复旧会话，暂停共享该库的所有服务器并备份，核对 `remote_bag_claims` 中 id 为 `<所有者 UUID>:<页码>` 的行及其 `holder_run`、`holder_token`，只按上方带三项条件的 DELETE 删除这一行。不要删除 `remote_bags`，不要清空占用表，也不要把会话 token 作 id 的保存回执当成页面编辑占用。模块卸载不能强制结束永不返回的 JDBC 调用，其后台线程可能继续持有旧模块的类加载器；如果反复卸载后出现此类堆积，修复数据库连接后重启服务器，不要反复卸载再加载。崩溃遗留的保存回执不会在启动时清理，因为其他仍在运行的服务器可能需要它来判定保存是否成功，不能仅因页面已被其他服务器接手就删除回执。停用时已经发出的后台释放与其他释放共享最后的等待期限；仍不响应的数据库调用可能让占用保留到正常超时。
 
 多台服务器共享 MySQL 时（UltiKits/UltiRemoteBag#54）：同一背包页同一时间只能在一台服务器上编辑——打开编辑时在数据库表
 `remote_bag_claims` 中占用该页；另一台服务器占用期间，本服务器对所有者和管理员都以只读方式打开。单台服务器上的规则不变（所有者优先于
@@ -435,10 +437,12 @@ the bag tables by hand while servers are running.
 再尝试五秒，无法写入的连同物品记录在日志中；数据库完全不响应时，模块停用最多可能耗时约 13 秒。每次保存都以占用为栅栏：同一个数据库事务先在占用仍属于
 本服务器的会话且计数器仍是其最后确认的值时推进计数器，再在页面仍是窗口读取时的内容时写入页面，并记录这次保存已写入；因此在 SQLite 和 MySQL 上，
 保存只会在本服务器持有该页占用时生效，无论它多晚执行——另一台服务器接手之后，被耽搁的保存不会写入任何内容；报告了数据库错误的保存是否实际已写入，
-从这条记录中读取而不是猜测：重试和占用丢失后的放弃都只在该保存的事务结束后读取（占用行的锁保证这一顺序）；模块停止时，在先锁定占用行的事务中读取，因此会等待仍在数据库上运行的保存（MySQL 的 `socketTimeout` 可能放弃一个随后被数据库提交的保存）。在停止期限内无法判定的存入暂不归还，模块会尝试写入恢复文件。如果服务器网络可能留下半开连接，请为 MySQL 连接设置套接字或语句超时（例如 JDBC URL 中的
-`socketTimeout`），框架本身不设置；保存进行中断开的连接还会让该页的占用行在数据库上保持锁定，直到数据库丢弃该会话，期间任何服务器都无法接手该页——结束这种失效会话并释放其锁的是 MySQL 的 `wait_timeout`（默认 28800 秒，即八小时），请将其设为适中的值；`innodb_lock_wait_timeout` 只限制其他服务器每次等待该锁的时长。升级无需迁移。已知限制（均为罕见情况，均会记录日志）。运维建议：让共享数据库保持响应迅速、与每台服务器之间低延迟；为 MySQL 设置 `socketTimeout` 和适中的 `wait_timeout`；共享数据库的所有服务器一起升级；服务器运行时不要手动编辑背包数据表。一、本模块以外的写入者（滚动升级期间仍运行旧版本模块的服务器、写 `remote_bags` 的其他插件、手动编辑数据表）在窗口打开时改动该页：保存被拒绝、放入的物品归还，但该会话中取出的物品可能出现两份。二、取得编辑占用时数据库非常慢：占用调用等待超过约两秒后，只有随后的页面内容读取成功才会只读打开（内容读取超时则拒绝打开）；如果这次缓慢的占用调用在玩家迅速重新打开同一页之后才完成，重新打开的窗口可能失去占用，在罕见情况下玩家从中取出的物品可能出现两份。三、某台服务器与其他服务器仍可访问的数据库断开整整一个 `lock.timeout_seconds`（或整个服务器进程冻结这么久）：另一台服务器接手该页；断开的服务器在第一次续期失败时窗口变为只读，数据库恢复后归还放入的物品，自上次保存到变为只读之间（断开后最多约半个超时）取出的物品可能出现两份。四、正常停服时如日志提示“等待自动恢复”，请保留模块的 `pending-deposits/` 目录、`remote_bag_claims` 中的 `store:identity` 和保存回执，使用原 SQLite 或 MySQL 数据库重启。切换到其他数据库或回退到 JSON 时恢复会暂停。已提交的物品留在背包中，确认未提交的物品在玩家于本服在线时归还。自动恢复完成前请勿手动补发。崩溃可能导致未保存的存入丢失或取出物品重复。若提示“无法写入恢复文件”，此次存入无法自动恢复，但仍可能已提交。补发前须核对原数据库、物品栏、待恢复文件和归还日志，确认物品丢失且没有待处理的自动归还。正常停服时，写入或释放退款最多额外等待两秒，总等待时间约 13 秒。
+从这条记录中读取而不是猜测：重试和占用丢失后的放弃都只在该保存的事务结束后读取（占用行的锁保证这一顺序）；模块停止时，在先锁定占用行的事务中读取，因此会等待仍在数据库上运行的保存（MySQL 的 `socketTimeout` 可能放弃一个随后被数据库提交的保存）。在停止期限内无法判定的存入暂不归还，模块会尝试写入恢复文件。MySQL 读取得不到响应时，框架会在
+`plugins/UltiTools/config.yml` 的 `mysql.socketTimeout`（默认 30000 毫秒，修改后需重启）到期后结束这次调用，因此半开连接不会一直等到 TCP keep-alive；不要设为 0，那会取消限制；保存进行中断开的连接还会让该页的占用行在数据库上保持锁定，直到数据库丢弃该会话，期间任何服务器都无法接手该页——结束这种失效会话并释放其锁的是 MySQL 的 `wait_timeout`（默认 28800 秒，即八小时），请将其设为适中的值；`innodb_lock_wait_timeout` 只限制其他服务器每次等待该锁的时长。升级无需迁移。已知限制（均为罕见情况，均会记录日志）。运维建议：让共享数据库保持响应迅速、与每台服务器之间低延迟；不要把 `mysql.socketTimeout` 设为 0，并为 MySQL 设置适中的 `wait_timeout`；共享数据库的所有服务器一起升级；服务器运行时不要手动编辑背包数据表。一、本模块以外的写入者（滚动升级期间仍运行旧版本模块的服务器、写 `remote_bags` 的其他插件、手动编辑数据表）在窗口打开时改动该页：保存被拒绝、放入的物品归还，但该会话中取出的物品可能出现两份。二、取得编辑占用时数据库非常慢：占用调用等待超过约两秒后，只有随后的页面内容读取成功才会只读打开（内容读取超时则拒绝打开）；如果这次缓慢的占用调用在玩家迅速重新打开同一页之后才完成，重新打开的窗口可能失去占用，在罕见情况下玩家从中取出的物品可能出现两份。三、某台服务器与其他服务器仍可访问的数据库断开整整一个 `lock.timeout_seconds`（或整个服务器进程冻结这么久）：另一台服务器接手该页；断开的服务器在第一次续期失败时窗口变为只读，数据库恢复后归还放入的物品，自上次保存到变为只读之间（断开后最多约半个超时）取出的物品可能出现两份。四、正常停服时如日志提示“等待自动恢复”，请保留模块的 `pending-deposits/` 目录、`remote_bag_claims` 中的 `store:identity` 和保存回执，使用原 SQLite 或 MySQL 数据库重启。切换到其他数据库或回退到 JSON 时恢复会暂停。已提交的物品留在背包中，确认未提交的物品在玩家于本服在线时归还。自动恢复完成前请勿手动补发。崩溃可能导致未保存的存入丢失或取出物品重复。若提示“无法写入恢复文件”，此次存入无法自动恢复，但仍可能已提交。补发前须核对原数据库、物品栏、待恢复文件和归还日志，确认物品丢失且没有待处理的自动归还。正常停服时，写入或释放退款最多额外等待两秒，总等待时间约 13 秒。
 五、已确认的离线退款单独存入 `remote_bag_refunds`。存储可用时，正常重启后仍可在使用同一数据库的任一服务器领取。若退款在登录检查后才写入，服务器约每十秒为在线玩家补查一次。领取操作在后台完成，若数据库响应丢失，服务器会核对本次领取的唯一令牌后再发放。若发放前玩家离线或服务器正常停止，服务器会释放未发放的退款，供再次领取。`closed:<token>` 状态禁止再次领取。发放后，服务器清除物品数据并将记录标记为 `paid`。清理失败时会重试一次并记录结果。若两次清理均失败，已关闭的记录可能保留物品数据。请勿因清理警告再次补偿，请保留已关闭和已领取的记录，以免延迟重试重复退款。释放时数据库不可用或发放期间服务器崩溃时，仅凭领取令牌无法确认玩家是否已收到物品。若停服时无法确认写入或发放报错，手动补偿前请核对背包、退款记录、发放日志和玩家物品栏。`due` 或 `due:<version>` 状态的退款仍可能自动发放。
 六、两条技术说明：MySQL 上页面内容的比较遵循列的排序规则（不区分大小写）；JSON 存储只属于一台服务器，其占用检查与页面写入不在同一个事务中，单台服务器上没有影响。
+七、SQLite 断电：框架默认 `sqlite.synchronous: NORMAL`，保存在服务器进程崩溃后仍然有效，但断电或操作系统崩溃可能撤销最后几次提交，刚取出或放入的物品可能出现两份或丢失。需要每次保存都先落盘时，在 `plugins/UltiTools/config.yml` 中设置 `sqlite.synchronous: FULL` 并重启。
+八、编辑模式的背包页打开时，点击窗口外不能丢出光标上的物品：框架会拒绝这次点击，物品留在光标上。请先放回自己的物品栏，或关闭页面后再丢弃。
 
 ## 🔧 开发者 API
 
@@ -446,8 +450,8 @@ the bag tables by hand while servers are running.
 
 ```java
 // 通过 IoC 容器获取服务
-RemoteBagService bagService = plugin.getContext().getBean(RemoteBagService.class);
-BagLockService lockService = plugin.getContext().getBean(BagLockService.class);
+RemoteBagService bagService = plugin.getBeanRegistry().getBean(RemoteBagService.class);
+BagLockService lockService = plugin.getBeanRegistry().getBean(BagLockService.class);
 ```
 
 ### 操作背包数据

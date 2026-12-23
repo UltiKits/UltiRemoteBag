@@ -23,7 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The bag list: every page this player has, and the next page they may buy or create (UltiTools-API 7.1.0).
+ * The bag list: every page this player has, and the next page they may buy or create (UltiTools-API 7.8.0).
  *
  * <p>A list of pages, not of items: each icon says what its page holds and opens that page, which is where the
  * items themselves live. Nothing here writes a bag; opening a page is the lock service's decision, and the price

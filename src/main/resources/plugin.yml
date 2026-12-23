@@ -4,7 +4,7 @@ main: com.ultikits.plugins.remotebag.UltiRemoteBag
 authors:
   - wisdommen
   - UltiKits Team
-api-version: 710
+api-version: 780
 source-language: zh
 identify-string: ultiremotebag
 loadAfter: []

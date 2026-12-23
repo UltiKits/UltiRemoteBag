@@ -1,9 +1,10 @@
 package com.ultikits.plugins.remotebag;
 
 import com.ultikits.plugins.remotebag.config.RemoteBagConfig;
+import com.ultikits.plugins.remotebag.service.BagEditClaimService;
 import com.ultikits.plugins.remotebag.service.BagLockService;
 import com.ultikits.plugins.remotebag.service.RemoteBagService;
-import com.ultikits.ultitools.context.SimpleContainer;
+import com.ultikits.ultitools.context.BeanRegistry;
 import com.ultikits.ultitools.interfaces.impl.logger.PluginLogger;
 
 import org.junit.jupiter.api.*;
@@ -50,18 +51,18 @@ class UltiRemoteBagTest {
             PluginLogger logger = mock(PluginLogger.class);
             when(plugin.getLogger()).thenReturn(logger);
 
-            SimpleContainer mockContext = mock(SimpleContainer.class);
-            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+            BeanRegistry beans = mock(BeanRegistry.class);
+            when(beans.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
                     .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
-            when(plugin.getContext()).thenReturn(mockContext);
-            when(mockContext.getBean(any(Class.class))).thenReturn(null);
-            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+            when(plugin.getBeanRegistry()).thenReturn(beans);
+            when(beans.getBean(any(Class.class))).thenReturn(null);
+            when(beans.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
                     .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
 
             when(plugin.registerSelf()).thenCallRealMethod();
 
             // The console line follows the server's language: rendered from the real zh catalogue.
-            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+            when(beans.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
                     .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("zh"));
             String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "bag_enabled");
 
@@ -78,14 +79,14 @@ class UltiRemoteBagTest {
             PluginLogger logger = mock(PluginLogger.class);
             when(plugin.getLogger()).thenReturn(logger);
 
-            SimpleContainer mockContext = mock(SimpleContainer.class);
-            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+            BeanRegistry beans = mock(BeanRegistry.class);
+            when(beans.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
                     .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
-            when(plugin.getContext()).thenReturn(mockContext);
+            when(plugin.getBeanRegistry()).thenReturn(beans);
 
             RemoteBagService bagService = mock(RemoteBagService.class);
-            when(mockContext.getBean(RemoteBagService.class)).thenReturn(bagService);
-            when(mockContext.getBean(BagLockService.class)).thenReturn(null);
+            when(beans.getBean(RemoteBagService.class)).thenReturn(bagService);
+            when(beans.getBean(BagLockService.class)).thenReturn(null);
 
             when(plugin.registerSelf()).thenCallRealMethod();
 
@@ -102,19 +103,19 @@ class UltiRemoteBagTest {
             PluginLogger logger = mock(PluginLogger.class);
             when(plugin.getLogger()).thenReturn(logger);
 
-            SimpleContainer mockContext = mock(SimpleContainer.class);
-            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+            BeanRegistry beans = mock(BeanRegistry.class);
+            when(beans.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
                     .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
-            when(plugin.getContext()).thenReturn(mockContext);
+            when(plugin.getBeanRegistry()).thenReturn(beans);
 
             RemoteBagService bagService = mock(RemoteBagService.class);
             BagLockService lockService = mock(BagLockService.class);
             RemoteBagConfig config = mock(RemoteBagConfig.class);
             when(config.getLockTimeout()).thenReturn(600);
 
-            when(mockContext.getBean(RemoteBagService.class)).thenReturn(bagService);
-            when(mockContext.getBean(BagLockService.class)).thenReturn(lockService);
-            when(mockContext.getBean(RemoteBagConfig.class)).thenReturn(config);
+            when(beans.getBean(RemoteBagService.class)).thenReturn(bagService);
+            when(beans.getBean(BagLockService.class)).thenReturn(lockService);
+            when(beans.getBean(RemoteBagConfig.class)).thenReturn(config);
 
             when(plugin.registerSelf()).thenCallRealMethod();
 
@@ -133,15 +134,15 @@ class UltiRemoteBagTest {
             PluginLogger logger = mock(PluginLogger.class);
             when(plugin.getLogger()).thenReturn(logger);
 
-            SimpleContainer mockContext = mock(SimpleContainer.class);
-            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+            BeanRegistry beans = mock(BeanRegistry.class);
+            when(beans.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
                     .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
-            when(plugin.getContext()).thenReturn(mockContext);
+            when(plugin.getBeanRegistry()).thenReturn(beans);
 
             BagLockService lockService = mock(BagLockService.class);
-            when(mockContext.getBean(RemoteBagService.class)).thenReturn(null);
-            when(mockContext.getBean(BagLockService.class)).thenReturn(lockService);
-            when(mockContext.getBean(RemoteBagConfig.class)).thenReturn(null);
+            when(beans.getBean(RemoteBagService.class)).thenReturn(null);
+            when(beans.getBean(BagLockService.class)).thenReturn(lockService);
+            when(beans.getBean(RemoteBagConfig.class)).thenReturn(null);
 
             when(plugin.registerSelf()).thenCallRealMethod();
 
@@ -164,22 +165,47 @@ class UltiRemoteBagTest {
             PluginLogger logger = mock(PluginLogger.class);
             when(plugin.getLogger()).thenReturn(logger);
 
-            SimpleContainer mockContext = mock(SimpleContainer.class);
-            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+            BeanRegistry beans = mock(BeanRegistry.class);
+            when(beans.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
                     .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
-            when(plugin.getContext()).thenReturn(mockContext);
-            when(mockContext.getBean(any(Class.class))).thenReturn(null);
-            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+            when(plugin.getBeanRegistry()).thenReturn(beans);
+            when(beans.getBean(any(Class.class))).thenReturn(null);
+            when(beans.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
                     .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
 
             doCallRealMethod().when(plugin).onUnregister();
-            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
-                    .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("zh"));
+            UltiRemoteBagTestHelper.setField(plugin, "bagText",
+                    com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("zh"));
             String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "bag_disabled");
 
             plugin.onUnregister();
 
             verify(logger).info(expected);
+        }
+
+        @Test
+        @DisplayName("Stops the claim service found at start, and asks the bean registry nothing once teardown has begun")
+        void usesWhatWasLookedUpAtStart() throws Exception {
+            UltiRemoteBag plugin = mock(UltiRemoteBag.class);
+            PluginLogger logger = mock(PluginLogger.class);
+            when(plugin.getLogger()).thenReturn(logger);
+            BeanRegistry beans = mock(BeanRegistry.class);
+            when(plugin.getBeanRegistry()).thenReturn(beans);
+            when(beans.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+                    .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("zh"));
+            BagEditClaimService claimService = mock(BagEditClaimService.class);
+            when(beans.getBean(BagEditClaimService.class)).thenReturn(claimService);
+            when(plugin.registerSelf()).thenCallRealMethod();
+            doCallRealMethod().when(plugin).onUnregister();
+            assertThat(plugin.registerSelf()).as("precondition: the module started").isTrue();
+            clearInvocations(plugin, beans);
+
+            plugin.onUnregister();
+
+            verify(claimService).shutdown();
+            verify(logger).info(com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "bag_disabled"));
+            verify(plugin, never()).getBeanRegistry();
+            verifyNoInteractions(beans);
         }
 
         /**
@@ -195,17 +221,17 @@ class UltiRemoteBagTest {
             PluginLogger logger = mock(PluginLogger.class);
             when(plugin.getLogger()).thenReturn(logger);
 
-            SimpleContainer mockContext = mock(SimpleContainer.class);
-            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+            BeanRegistry beans = mock(BeanRegistry.class);
+            when(beans.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
                     .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText());
-            when(plugin.getContext()).thenReturn(mockContext);
+            when(plugin.getBeanRegistry()).thenReturn(beans);
 
             RemoteBagService bagService = mock(RemoteBagService.class);
-            when(mockContext.getBean(RemoteBagService.class)).thenReturn(bagService);
+            when(beans.getBean(RemoteBagService.class)).thenReturn(bagService);
 
             doCallRealMethod().when(plugin).onUnregister();
-            when(mockContext.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
-                    .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("zh"));
+            UltiRemoteBagTestHelper.setField(plugin, "bagText",
+                    com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("zh"));
             String expected = com.ultikits.plugins.remotebag.i18n.CatalogueText.text("zh", "bag_disabled");
 
             plugin.onUnregister();

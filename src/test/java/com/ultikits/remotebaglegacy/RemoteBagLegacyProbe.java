@@ -162,9 +162,9 @@ public final class RemoteBagLegacyProbe extends JavaPlugin implements CommandExe
         if (module == null) {
             throw new IllegalStateException("the UltiRemoteBag module is not loaded");
         }
-        Object context = invoke(module, "getContext");
+        Object beans = invoke(module, "getBeanRegistry");
         Class<?> beanType = module.getClass().getClassLoader().loadClass(className);
-        Object bean = context.getClass().getMethod("getBean", Class.class).invoke(context, beanType);
+        Object bean = beans.getClass().getMethod("getBean", Class.class).invoke(beans, beanType);
         if (bean == null) {
             throw new IllegalStateException(className + " is not a bean of the loaded module");
         }
