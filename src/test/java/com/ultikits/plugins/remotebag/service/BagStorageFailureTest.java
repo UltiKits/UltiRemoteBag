@@ -159,6 +159,20 @@ class BagStorageFailureTest {
         return fault;
     }
 
+    /**
+     * From here on no attempt of a kept write starts: every one that failed leaves its claim unconfirmed, and the
+     * renewal that would confirm it fails. A stop with the page store still down then reaches its decision with no retry
+     * running; otherwise one started in the last milliseconds of the stop's flush may still be, and the write is left to
+     * restart recovery instead of being decided. Releases of the claim still work.
+     */
+    private void noFurtherRetries(Server server) throws Exception {
+        assertThat(server.awaitUntil("the first attempt failed",
+                () -> server.claimService.isSaveAwaitingRetry(ownerId(), PAGE))).isTrue();
+        claimsOf(server).onlyMethods("updateIf")
+                .onlyFirstArgument(row -> !((RemoteBagEditClaim) row).getHolderToken().isEmpty())
+                .set(StorageFaults.Mode.THROW);
+    }
+
     private RemoteBagEditClaim claim() {
         return servers.claimRow(ownerId(), PAGE);
     }
@@ -722,6 +736,7 @@ class BagStorageFailureTest {
         StorageFaults bagsA = bagsOf(serverA);
         Window editing = ownerEditsPage(serverA, () -> bagsA.set(StorageFaults.Mode.THROW));
         editing.close();
+        noFurtherRetries(serverA);
 
         long started = System.currentTimeMillis();
         serverA.shutdown();
@@ -741,6 +756,7 @@ class BagStorageFailureTest {
         StorageFaults bags = bagsOf(serverA);
         ownerEditsPage(serverA, () -> bags.set(StorageFaults.Mode.THROW));
         serverA.quit(owner);
+        noFurtherRetries(serverA);
 
         // Page writes fail, but the claim store can still prove that the deposit never landed.
         serverA.shutdown();
@@ -1265,10 +1281,12 @@ class BagStorageFailureTest {
         servers.awaitStorageCallsSettled();
         bagsA.onlyMethods();
         bagsA.set(StorageFaults.Mode.THROW);
+        noFurtherRetries(serverA);
 
         serverA.shutdown();
         bagsA.heal();
 
+        verify(serverA.logger).info(contains("log_bag_save_landed"));
         assertThat(servers.total(Material.EMERALD, ownerId(), owner, admin)).as("one emerald").isEqualTo(1);
         assertThat(count(owner.getInventory(), Material.EMERALD)).as("not given back: the save had landed").isZero();
     }
