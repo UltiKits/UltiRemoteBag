@@ -49,6 +49,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   never makes such a request.
 - **内容不同的第二次写入不再被当作已存储**（UltiKits/UltiRemoteBag#91）。某页的写入尚未结算时，内容不同的第二次请求过去会沿用
   第一次的结果，而多出的物品并不在数据库里；现在会回答未存储，并把多出的物品归还玩家。背包窗口本身不会发出这样的请求。
+- **The "Lost the edit claim" log line no longer says the items are already back.** It is written before that is
+  settled, and a player who is offline gets them at their next join. The line now says so, and that a separate line
+  names the items. How items are returned is unchanged.
+- **“失去编辑占用”日志不再说物品已归还。** 这行日志写出时归还尚未确定，不在线的玩家要到下次加入时才会拿到。现在会如实说明，
+  并指出另有一行日志列出物品。归还方式不变。
 
 ### Removed
 
