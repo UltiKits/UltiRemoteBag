@@ -128,6 +128,7 @@ remotebag.message.cannot_save_readonly: "<red>Currently in read-only mode, canno
 remotebag.message.capacity_retained: "<yellow>This bag retains <slots> slots to keep stored items safe (configured: <configured>). Empty the extra rows and reopen to shrink it."
 remotebag.message.damaged_page: "<red>This page has a damaged slot: it can be viewed but not edited; ask an administrator to check the server log."
 remotebag.message.items_returned: "<yellow>The items you put into this page were not stored and were given back to you (any that did not fit are at your feet)."
+remotebag.message.last_save_refused: "<yellow>Your last change to page <page> was refused and is not stored. Open that page again to see what it holds now."
 remotebag.message.nothing_to_save: "<yellow>Nothing to save: every change is written as it happens."
 remotebag.message.owner_has_page_open: "<yellow>The owner has this page open right now, so the lock timeout does not hand it over. Click refresh once they close it."
 remotebag.message.owner_started_using: "<player> has started using this bag, your view has been switched to read-only mode. Click the refresh button to try to acquire edit permission."

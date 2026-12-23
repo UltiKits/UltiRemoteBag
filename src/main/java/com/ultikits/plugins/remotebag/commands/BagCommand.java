@@ -22,6 +22,7 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
 import java.util.List;
+import java.util.OptionalInt;
 import java.util.UUID;
 
 /**
@@ -144,7 +145,8 @@ public class BagCommand extends BaseCommandExecutor {
      * It reports only a save it actually performed. With no page open there is nothing to write: every
      * change is written when it is made, and nothing is ever written from the cache, which would
      * overwrite a page another server sharing the database changed since (UltiKits/UltiRemoteBag#54).
-     * The reply then says whether this server holds any page of the sender's at all.
+     * The reply then says whether this server holds any page of the sender's at all. A change of the sender's that
+     * was refused is named instead, until they open that page again.
      */
     @CmdMapping(format = "save")
     public void saveBag(@CmdSender Player player) {
@@ -166,6 +168,13 @@ public class BagCommand extends BaseCommandExecutor {
 
             if (lockService.hasSavePending(player.getUniqueId())) {
                 bagText.send(player, "msg_save_pending");
+                return;
+            }
+
+            OptionalInt refusedPage = RemoteBagContentGUI.lastRefusedPage(player.getUniqueId());
+            if (refusedPage.isPresent()) {
+                // Everything else is stored, but the player's last change to this page is not: "saved" would hide it.
+                bagText.send(player, "msg_last_save_refused", String.valueOf(refusedPage.getAsInt()));
                 return;
             }
 

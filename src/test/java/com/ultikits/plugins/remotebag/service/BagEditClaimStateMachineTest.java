@@ -5,7 +5,6 @@ import com.ultikits.plugins.remotebag.UltiRemoteBagTestHelper;
 import com.ultikits.plugins.remotebag.entity.RemoteBagEditClaim;
 import com.ultikits.plugins.remotebag.service.BagEditClaimService.EditState;
 import com.ultikits.plugins.remotebag.service.BagEditClaimService.Outcome;
-import com.ultikits.plugins.remotebag.service.BagEditClaimService.SaveOutcome;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.FrameworkLive;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Server;
@@ -48,7 +47,7 @@ import static org.mockito.Mockito.verify;
 
 /**
  * The claim service's session-state machine at the seam the windows use: what {@code claim},
- * {@code editState(token)}, {@code mayTakeOut}, {@code saveWindow} and the background pass answer for
+ * {@code editState(token)}, {@code mayTakeOut}, {@code submitUiWrite} and the background pass answer for
  * a session that is the page's holder, a second session of the same server, a stale token after a
  * takeover, an unconfirmed claim, or no claim at all -- and what the store and the player's inventory
  * hold after each answer (UltiKits/UltiRemoteBag#54).
@@ -276,21 +275,24 @@ class BagEditClaimStateMachineTest {
     }
 
     @Test
-    @DisplayName("A save under a token that does not hold the page is answered LOST and writes nothing")
-    void saveWindowUnderALostTokenIsLost() throws Exception {
+    @DisplayName("A write under a token that does not hold the page stores nothing and gives the items put in back once")
+    void aWriteUnderALostTokenStoresNothing() throws Exception {
         Window editing = serverA.openAsOwner(owner, PAGE);
         assertThat(editing.isEdit()).as("precondition: the owner edits").isTrue();
         String myToken = serverA.claimService.tokenOf(ownerId(), PAGE);
         stealClaim();
         backgroundPass(serverA);
-        ItemStack[] withEmerald = diamondAndEmerald();
 
-        assertThat(serverA.claimService.saveWindow(owner.getUniqueId(), ownerId(), PAGE, withEmerald, null, myToken)
-                .getOutcome()).as("the lost session may not write").isEqualTo(SaveOutcome.LOST);
+        for (PlayerMock holder : List.of(owner, admin)) {
+            var write = submit(holder, diamondAndEmerald(), serverA.bagService.readPage(ownerId(), PAGE),
+                    holder == owner ? myToken : "no-such-session");
+            assertThat(write.getStage().toCompletableFuture().get().written()).isFalse();
+            assertThat(write.getStatus().getVerdict()).isEqualTo(BagEditClaimService.WriteVerdict.ABANDONED);
+            serverA.claimService.drainReturns();
+            assertThat(count(holder.getInventory(), Material.EMERALD)).as("returned once").isOne();
+        }
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
-                .as("the refused save stored nothing").isZero();
-        assertThat(serverA.claimService.saveWindow(admin.getUniqueId(), ownerId(), PAGE, withEmerald, null,
-                "no-such-session").getOutcome()).isEqualTo(SaveOutcome.LOST);
+                .as("the refused writes stored nothing").isZero();
         editing.close();
     }
 
@@ -358,7 +360,7 @@ class BagEditClaimStateMachineTest {
     // ==================== unconfirmed claims ====================
 
     @Test
-    @DisplayName("A claim whose confirmations lapsed: the page turns UNCONFIRMED, taking out is refused, a save is KEPT not written, and the next healthy pass stores it")
+    @DisplayName("A claim whose confirmations lapsed: the page turns UNCONFIRMED, taking out is refused, the window is kept not written, and the next healthy pass stores it")
     void anUnconfirmedClaimKeepsInsteadOfWriting() throws Exception {
         Window editing = serverA.openAsOwner(owner, PAGE);
         assertThat(editing.isEdit()).as("precondition: the owner edits").isTrue();
@@ -376,9 +378,9 @@ class BagEditClaimStateMachineTest {
                 .as("the marked claim answers UNCONFIRMED again without re-telling").isEqualTo(EditState.UNCONFIRMED);
 
         ItemStack[] withEmerald = diamondAndEmerald();
-        assertThat(serverA.claimService.saveWindow(owner.getUniqueId(), ownerId(), PAGE, withEmerald,
-                serverA.bagService.readPage(ownerId(), PAGE), myToken)
-                .getOutcome()).as("an unconfirmed claim keeps, it does not write").isEqualTo(SaveOutcome.KEPT);
+        assertThat(serverA.claimService.keepWindow(owner.getUniqueId(), ownerId(), PAGE, withEmerald,
+                serverA.bagService.readPage(ownerId(), PAGE), myToken))
+                .as("an unconfirmed claim keeps, it does not write").isTrue();
         assertThat(count(servers.storedPage(ownerId(), PAGE), Material.EMERALD))
                 .as("the kept write stored nothing yet").isZero();
         assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isTrue();
@@ -405,8 +407,9 @@ class BagEditClaimStateMachineTest {
         String myToken = serverA.claimService.tokenOf(ownerId(), PAGE);
         serverA.advance(TIMEOUT_MS / 2 + 2_000);
         ItemStack[] withEmerald = diamondAndEmerald();
-        assertThat(serverA.claimService.saveWindow(owner.getUniqueId(), ownerId(), PAGE, withEmerald, null, myToken)
-                .getOutcome()).as("precondition: the save is kept").isEqualTo(SaveOutcome.KEPT);
+        assertThat(serverA.claimService.keepWindow(owner.getUniqueId(), ownerId(), PAGE, withEmerald,
+                serverA.bagService.readPage(ownerId(), PAGE), myToken))
+                .as("precondition: the window is kept").isTrue();
 
         stealClaim();
         backgroundPassUntil(serverA, "the takeover is found and the abandoned put-in given back",
@@ -753,6 +756,148 @@ class BagEditClaimStateMachineTest {
         editing.close();
     }
 
+    /** A write of {@code items} as the page's container asks for it. */
+    private BagEditClaimService.UiWrite submit(PlayerMock holder, ItemStack[] items, RemoteBagService.PageRead base,
+                                               String token) {
+        return serverA.claimService.submitUiWrite(holder.getUniqueId(), ownerId(), PAGE, items,
+                serverA.bagService.serializePage(items), base, token);
+    }
+
+    /** The owner's put-in emerald is in a write the database does not take; returns the fault that refuses it. */
+    private StorageFaults keepAnEmeraldWrite(Window editing) throws Exception {
+        serverA.manualPassesOnly();
+        StorageFaults bagsA = StorageFaults.install(serverA.bagService, "dataOperator");
+        faults.add(bagsA);
+        bagsA.set(StorageFaults.Mode.THROW);
+        putIn(editing, OTHER_SLOT, Material.EMERALD);
+        assertThat(serverA.awaitUntil("the write is kept",
+                () -> serverA.claimService.isSaveAwaitingRetry(ownerId(), PAGE))).isTrue();
+        return bagsA;
+    }
+
+    @Test
+    @DisplayName("Asked to write other contents while a write is unsettled: not told stored, the extra item goes back once, and the first write still lands")
+    void otherContentsDuringAnUnsettledWriteAreNotToldStored() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        var base = serverA.bagService.readPage(ownerId(), PAGE);
+        String token = serverA.claimService.tokenOf(ownerId(), PAGE);
+        StorageFaults bagsA = keepAnEmeraldWrite(editing);
+        ItemStack[] withGold = diamondAndEmerald();
+        withGold[OTHER_SLOT + 1] = new ItemStack(Material.GOLD_INGOT);
+
+        var second = submit(owner, withGold, base, token);
+
+        var answer = second.getStage().toCompletableFuture();
+        assertThat(answer.isDone()).as("answered now, not with the first write's success").isTrue();
+        assertThat(answer.get().written()).isFalse();
+        assertThat(second.getStatus().getVerdict()).isEqualTo(BagEditClaimService.WriteVerdict.ABANDONED);
+        assertThat(second.getStatus().isPutInsReturned()).isTrue();
+        serverA.claimService.drainReturns();
+        bagsA.heal();
+        backgroundPassUntil(serverA, "the first write lands",
+                () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+
+        editing.close();
+        ItemStack[] stored = servers.storedPage(ownerId(), PAGE);
+        assertThat(stored).containsExactly(java.util.Arrays.copyOf(diamondAndEmerald(), stored.length));
+        assertThat(count(owner.getInventory(), Material.GOLD_INGOT)).as("the extra item came back once").isOne();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("the stored item did not").isZero();
+    }
+
+    @Test
+    @DisplayName("Asked to write the same contents while a write is unsettled: both are answered by the one write")
+    void theSameContentsDuringAnUnsettledWriteShareItsAnswer() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        var base = serverA.bagService.readPage(ownerId(), PAGE);
+        String token = serverA.claimService.tokenOf(ownerId(), PAGE);
+        StorageFaults bagsA = keepAnEmeraldWrite(editing);
+
+        var second = submit(owner, serverA.claimService.keptItems(ownerId(), PAGE), base, token);
+        assertThat(second.getStatus()).isSameAs(activeStatusOf(editing));
+        bagsA.heal();
+        backgroundPassUntil(serverA, "the write lands", () -> !serverA.claimService.hasKeptWrite(ownerId(), PAGE));
+
+        assertThat(second.getStage().toCompletableFuture().get(5L, java.util.concurrent.TimeUnit.SECONDS).written())
+                .isTrue();
+        editing.close();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isOne();
+    }
+
+    @Test
+    @DisplayName("A write of a page an earlier session's write still holds stores nothing and gives its items back once")
+    void aWriteBehindAnEarlierSessionsWriteGivesItsItemsBack() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        var base = serverA.bagService.readPage(ownerId(), PAGE);
+        String token = serverA.claimService.tokenOf(ownerId(), PAGE);
+        keepAnEmeraldWrite(editing);
+        var kept = (java.util.Map<?, ?>) UltiRemoteBagTestHelper.getField(serverA.claimService, "kept");
+        Object record = kept.values().iterator().next();
+        UltiRemoteBagTestHelper.setField(record, "token", "earlier-session");
+        ItemStack[] withGold = pageWith(SLOT, new ItemStack(Material.DIAMOND));
+        withGold[OTHER_SLOT + 1] = new ItemStack(Material.GOLD_INGOT);
+        try {
+            var write = submit(owner, withGold, base, token);
+
+            assertThat(write.getStage().toCompletableFuture().isDone()).isTrue();
+            assertThat(write.getStage().toCompletableFuture().get().written()).isFalse();
+            assertThat(write.getStatus().isPutInsReturned()).isTrue();
+            serverA.claimService.drainReturns();
+            assertThat(count(owner.getInventory(), Material.GOLD_INGOT)).isOne();
+            assertThat(count(serverA.claimService.keptItems(ownerId(), PAGE), Material.EMERALD))
+                    .as("the earlier write stands").isOne();
+        } finally {
+            UltiRemoteBagTestHelper.setField(record, "token", token);
+        }
+    }
+
+    @Test
+    @DisplayName("Stopping while a renewal pass waits for a hung database: the pass gives up its lock before the database answers")
+    void shutdownDoesNotWaitForAPassHungOnTheDatabase() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        StorageFaults bagsA = keepAnEmeraldWrite(editing);
+        // Far longer than this test: only the interrupt of the stop can end the pass's wait.
+        UltiRemoteBagTestHelper.setField(serverA.claimService, "callDeadlineMillis", 60_000L);
+        bagsA.set(StorageFaults.Mode.HANG);
+        serverA.advance(TIMEOUT_MS / 3 + 1);
+        java.util.concurrent.Future<?> pass = serverA.submitManualPass();
+        assertThat(bagsA.awaitHung(1)).as("precondition: the pass waits for the database").isTrue();
+        var endedWhileHung = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            try {
+                pass.get(10L, java.util.concurrent.TimeUnit.SECONDS);
+                return bagsA.hungCalls() > 0;
+            } catch (Exception stillWaiting) {
+                return false;
+            } finally {
+                bagsA.heal();
+            }
+        });
+
+        serverA.claimService.shutdown();
+
+        assertThat(endedWhileHung.get()).as("the pass ended while its database call was still hung").isTrue();
+        servers.awaitStorageCallsSettled();
+        editing.close();
+        assertThat(servers.total(Material.EMERALD, ownerId(), owner)).as("emerald conserved").isOne();
+        assertThat(servers.total(Material.DIAMOND, ownerId(), owner)).as("diamond conserved").isOne();
+    }
+
+    @Test
+    @DisplayName("A container that refuses to turn read-only does not stop the lost claim: the player is told and nothing moves")
+    void aContainerThatRefusesReadOnlyStillStopsTheWindow() throws Exception {
+        Window editing = serverA.openAsOwner(owner, PAGE);
+        String token = serverA.claimService.tokenOf(ownerId(), PAGE);
+        org.mockito.Mockito.doThrow(new IllegalStateException("unloading"))
+                .when(interceptCommits(editing)).setReadOnly(true);
+        drainPlayerMessages(owner);
+
+        com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI.claimLost(ownerId(), ownerId(), PAGE, token);
+
+        assertThat(drainPlayerMessages(owner)).containsExactly("bag_claim_lost_read_only");
+        assertThat(editing.pickUp(SLOT).isCancelled()).isTrue();
+        editing.close();
+        assertThat(servers.total(Material.DIAMOND, ownerId(), owner)).isOne();
+    }
+
     private SlotContainer interceptCommits(Window editing) throws Exception {
         Object live = UltiRemoteBagTestHelper.getField(editing.gui, "container");
         SlotContainer proxy = org.mockito.Mockito.mock(SlotContainer.class,
@@ -805,20 +950,21 @@ class BagEditClaimStateMachineTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"container", "saveWindow"})
-    void rejectedSubmissionWaitsForRetry(String caller) throws Exception {
+    @ValueSource(strings = {"take out", "put in"})
+    void rejectedSubmissionWaitsForRetry(String change) throws Exception {
         Window editing = serverA.openAsOwner(owner, PAGE);
         serverA.manualPassesOnly();
         BagEditClaimService claims = serverA.claimService;
         var base = serverA.bagService.readPage(ownerId(), PAGE);
         Object original = UltiRemoteBagTestHelper.getField(claims, "storage");
+        boolean deposit = "put in".equals(change);
         var stopped = java.util.concurrent.Executors.newSingleThreadExecutor();
         stopped.shutdown();
         try {
             UltiRemoteBagTestHelper.setField(claims, "storage", stopped);
-            if ("saveWindow".equals(caller)) {
-                assertThat(claims.saveWindow(ownerId(), ownerId(), PAGE, diamondAndEmerald(), base).getOutcome())
-                        .isEqualTo(SaveOutcome.KEPT);
+            if (deposit) {
+                assertThat(submit(owner, diamondAndEmerald(), base, claims.tokenOf(ownerId(), PAGE)).getStatus()
+                        .getVerdict()).isEqualTo(BagEditClaimService.WriteVerdict.PENDING);
             } else {
                 editing.pickUp(SLOT);
             }
@@ -832,7 +978,6 @@ class BagEditClaimStateMachineTest {
         serverA.renewOffMainThread();
         assertThat(serverA.awaitUntil("retry cleared the pending write",
                 () -> !claims.hasKeptWrite(ownerId(), PAGE))).isTrue();
-        boolean deposit = "saveWindow".equals(caller);
         assertThat(servers.storedRowCount(ownerId(), PAGE)).isOne();
         ItemStack[] stored = servers.storedPage(ownerId(), PAGE);
         ItemStack[] expected = deposit ? java.util.Arrays.copyOf(diamondAndEmerald(), stored.length)
@@ -1144,7 +1289,7 @@ class BagEditClaimStateMachineTest {
             }
             servers.awaitStorageCallsSettled();
 
-            // Null-snapshot, null-base, idle pending, and claim-lost deferPendingWrite guards all refuse/handle cleanly.
+            // Null-snapshot, null-base, idle pending, and claim-lost deferPendingWriteState guards all refuse/handle cleanly.
             RemoteBagService.PageRead validRead = serverA.bagService.readPage(ownerId(), PAGE);
             assertThat(serverA.claimService.keepWindow(
                     owner.getUniqueId(), ownerId(), PAGE, null, validRead, "missing-token")).isFalse();
@@ -1152,16 +1297,17 @@ class BagEditClaimStateMachineTest {
                     owner.getUniqueId(), ownerId(), PAGE, new ItemStack[SharedDatabaseServers.PAGE_SIZE], null,
                     "missing-token")).isFalse();
             String activeToken = claim().getHolderToken();
-            assertThat(serverA.claimService.deferPendingWrite(ownerId(), PAGE, activeToken))
-                    .as("no pending write with live claim returns true without keeping").isTrue();
+            assertThat(serverA.claimService.deferPendingWriteState(ownerId(), PAGE, activeToken))
+                    .as("no pending write with a live claim keeps nothing")
+                    .isNotEqualTo(BagEditClaimService.PendingWriteState.CLAIM_LOST);
             assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isFalse();
             stealClaim();
             serverA.advance(TIMEOUT_MS / 3 + 1);
             serverA.renewOffMainThread();
             servers.awaitStorageCallsSettled();
             serverA.runMainThread();
-            assertThat(serverA.claimService.deferPendingWrite(ownerId(), PAGE, activeToken))
-                    .as("lost token in deferPendingWrite returns false").isFalse();
+            assertThat(serverA.claimService.deferPendingWriteState(ownerId(), PAGE, activeToken))
+                    .as("a lost token").isEqualTo(BagEditClaimService.PendingWriteState.CLAIM_LOST);
 
             // Shutdown/disable and close must not persist frozen/returned items.
             com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI.keepOpenEditWindowsForDisable();
