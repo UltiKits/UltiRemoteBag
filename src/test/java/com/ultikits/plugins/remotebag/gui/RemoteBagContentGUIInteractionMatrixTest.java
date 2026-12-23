@@ -263,6 +263,21 @@ class RemoteBagContentGUIInteractionMatrixTest {
         }
 
         @Test
+        @DisplayName("POSITIVE CONTROL: in a read-only window a click outside the window may still drop the viewer's own cursor item")
+        void dropOutsideTheWindowIsLeftAlone() {
+            Window view = readOnlyView();
+            view.viewer.setItemOnCursor(new ItemStack(Material.EMERALD, 2));
+            try {
+                assertThat(dropOutside(view, ClickType.LEFT, InventoryAction.DROP_ALL_CURSOR).isCancelled())
+                        .as("dropping the whole cursor stack is vanilla's business here").isFalse();
+                assertThat(dropOutside(view, ClickType.RIGHT, InventoryAction.DROP_ONE_CURSOR).isCancelled())
+                        .as("and so is dropping one").isFalse();
+            } finally {
+                view.close();
+            }
+        }
+
+        @Test
         @DisplayName("A drag over content slots puts nothing into the bag, refused SILENTLY on 7.x")
         void dragPutsNothingIn() throws Exception {
             Window view = readOnlyView();
@@ -503,6 +518,47 @@ class RemoteBagContentGUIInteractionMatrixTest {
         }
 
         @Test
+        @DisplayName("An off-hand swap over a stored item moves nothing: the framework refuses it on storage slots")
+        void offHandSwapMovesNothing() throws Exception {
+            Window editing = serverA.openAsOwner(owner, PAGE);
+            owner.getInventory().setItemInOffHand(new ItemStack(Material.DIRT));
+            try {
+                assertThat(editing.click(STORED_SLOT, ClickType.SWAP_OFFHAND, InventoryAction.HOTBAR_SWAP)
+                        .isCancelled()).isTrue();
+
+                assertThat(editing.shown(STORED_SLOT).getType()).as("the page still shows the diamond")
+                        .isEqualTo(Material.DIAMOND);
+                assertThat(owner.getInventory().getItemInOffHand().getType()).as("the off hand kept its dirt")
+                        .isEqualTo(Material.DIRT);
+                assertThat(count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND)).isEqualTo(1);
+            } finally {
+                editing.close();
+            }
+        }
+
+        @Test
+        @DisplayName("A click outside the window does not drop the cursor item: it stays on the cursor (UltiTools 7.3.0 and later)")
+        void dropOutsideTheWindowIsRefused() throws Exception {
+            Window editing = serverA.openAsOwner(owner, PAGE);
+            editing.viewer.setItemOnCursor(new ItemStack(Material.EMERALD, 2));
+            try {
+                assertThat(dropOutside(editing, ClickType.LEFT, InventoryAction.DROP_ALL_CURSOR).isCancelled())
+                        .as("dropping the whole cursor stack is refused").isTrue();
+                assertThat(dropOutside(editing, ClickType.RIGHT, InventoryAction.DROP_ONE_CURSOR).isCancelled())
+                        .as("and so is dropping one").isTrue();
+
+                assertThat(editing.viewer.getItemOnCursor()).as("the cursor kept the whole stack")
+                        .isEqualTo(new ItemStack(Material.EMERALD, 2));
+                assertThat(servers.total(Material.EMERALD, owner.getUniqueId(), owner)).isEqualTo(2);
+                assertThat(count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND))
+                        .as("and the page kept what it had").isEqualTo(1);
+            } finally {
+                SharedDatabaseServers.returnCursorToInventory(editing.viewer);
+                editing.close();
+            }
+        }
+
+        @Test
         @DisplayName("The Save icon answers when clicked and cannot be picked out of the toolbar")
         void saveIconCannotBeTaken() {
             Window editing = serverA.openAsOwner(owner, PAGE);
@@ -646,6 +702,15 @@ class RemoteBagContentGUIInteractionMatrixTest {
                 InventoryAction.HOTBAR_SWAP, button);
         Bukkit.getPluginManager().callEvent(event);
         servers.live().getScheduler().performTicks(2L);
+    }
+
+    /** The viewer clicks outside the window with a stack on the cursor. */
+    private InventoryClickEvent dropOutside(Window window, ClickType type, InventoryAction action) {
+        InventoryClickEvent event = new InventoryClickEvent(window.view(),
+                InventoryType.SlotType.OUTSIDE, InventoryView.OUTSIDE, type, action);
+        Bukkit.getPluginManager().callEvent(event);
+        servers.live().getScheduler().performTicks(2L);
+        return event;
     }
 
     /** The viewer drags their cursor stack (two of a kind) over the given content slots. */

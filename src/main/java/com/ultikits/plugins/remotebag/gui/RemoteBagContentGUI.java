@@ -56,7 +56,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
- * One bag page, shown and edited through the framework's UI service (UltiTools-API 7.1.0).
+ * One bag page, shown and edited through the framework's UI service (UltiTools-API 7.8.0).
  *
  * <p><b>One page, one container, written on every change.</b> The page's items live in one framework
  * {@link SlotContainer}: a {@code STORAGE} container of {@value RemoteBagConfig#MAX_ADDRESSABLE_SLOTS} indexes
@@ -337,7 +337,8 @@ public final class RemoteBagContentGUI {
     /**
      * Items the framework reported as undelivered when it handed back what this page's container had been given:
      * 7.x returns those items on a later tick than the close, and by then the player may have quit, in which case
-     * the framework delivers nothing. They are owed to that player and given at their next join (through the claim
+     * the framework delivers nothing; items that did not fit and whose drop another plugin cancelled are reported
+     * here as well. They are owed to that player and given at their next join (through the claim
      * service, the same route a refused write's put-ins take); with no claim service running there is nowhere to
      * hold them, and the loss is logged.
      *

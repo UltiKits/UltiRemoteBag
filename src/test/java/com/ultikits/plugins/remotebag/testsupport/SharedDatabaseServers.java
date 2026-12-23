@@ -14,7 +14,6 @@ import com.ultikits.plugins.remotebag.service.BagLockService;
 import com.ultikits.plugins.remotebag.service.RemoteBagService;
 import com.ultikits.plugins.remotebag.text.BagText;
 import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
-import com.ultikits.ultitools.context.SimpleContainer;
 import com.ultikits.ultitools.scheduling.Scheduler;
 import com.ultikits.ultitools.ui.UiService;
 import com.ultikits.ultitools.entities.WhereCondition;
@@ -49,7 +48,6 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.lenient;
@@ -702,15 +700,14 @@ public final class SharedDatabaseServers {
         }
 
         /** This server's module is disabled (server stop, {@code /upm uninstall}). */
-        @SuppressWarnings("unchecked")
         public void shutdown() throws Exception {
             // The pool the disable shuts down (and forgets), so stopping the test can still wait for it.
             observeStoragePool();
             UltiRemoteBag module = mock(UltiRemoteBag.class);
             lenient().when(module.getLogger()).thenReturn(logger);
-            SimpleContainer context = mock(SimpleContainer.class);
-            lenient().when(module.getContext()).thenReturn(context);
-            lenient().when(context.getBean(any(Class.class))).thenAnswer(inv -> beanOf(inv.getArgument(0)));
+            // What registerSelf() looked up when the module started.
+            UltiRemoteBagTestHelper.setField(module, "bagText", beanOf(BagText.class));
+            UltiRemoteBagTestHelper.setField(module, "claimService", beanOf(BagEditClaimService.class));
             java.lang.reflect.Method onUnregister = UltiRemoteBag.class.getDeclaredMethod("onUnregister");
             onUnregister.setAccessible(true); // NOPMD - test drives the module's own disable hook
             // Protected: stubbed and called through reflection, since this helper is in another package.

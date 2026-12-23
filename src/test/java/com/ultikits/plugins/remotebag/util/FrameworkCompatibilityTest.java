@@ -20,6 +20,7 @@ class FrameworkCompatibilityTest {
             "1.20.6,6.10.0,ALLOW", "1.20.6,7.0.0,ALLOW",
             "1.20.6,6.4.1,ALLOW", "1.20.6,6.2.99,REFUSE",
             "26.3,7.7.1,ALLOW", "26.3.build.258-stable,7.7.1,ALLOW",
+            "26.3.build.258-stable,7.8.0,ALLOW",
             "26.1.2.build.42-beta,7.7.1,ALLOW", "26.3.build.1-alpha,7.7.1,ALLOW",
             "26.3.local-SNAPSHOT,7.7.1,ALLOW", "1.20.6.build.1-stable,6.3.0,REFUSE",
             "26.3.build.bad-stable,7.7.1,UNKNOWN", "26.3.build.258-stable-junk,7.7.1,UNKNOWN",
