@@ -36,6 +36,8 @@ What server owners will notice after updating:
 - The backup advice in the README was wrong. It did not say to stop the server first, and for MySQL it named a table,
   `ulti_remote_bag`, that does not exist. If you followed it, check that your backup holds the bags before you update.
   [The corrected list](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.1/README.md#-faq) names every table and folder.
+  Copy the module's folder on every server, also when they share one database: each server keeps its own
+  `pending-deposits/`.
 
 升级后服主会看到的变化：
 
@@ -46,6 +48,7 @@ What server owners will notice after updating:
   在你处理之前，每次启动都会在日志中列出该文件；处理步骤见 [README](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.1/README.md#items-whose-return-was-cut-short--归还中断的物品)。
 - README 原来的备份说明有误：没有写要先停止服务器，MySQL 部分写的数据表 `ulti_remote_bag` 也并不存在。如果你照做过，
   升级前请确认备份里确实有背包数据。[更正后的清单](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.1/README.md#-faq)列出了全部数据表和目录。
+  即使共用数据库，也要在每台服务器上复制模块目录：各服务器的 `pending-deposits/` 是各自独立的。
 
 ### Changed
 
@@ -89,19 +92,20 @@ What server owners will notice after updating:
 - **Before upgrading**, stop every server that shares the database and back it up. Update UltiTools-API to 7.8.0 and
   UltiRemoteBag on all of them, then start them. A server still on 3.0.0 can create the same bag page twice.
 - **New places that hold players' items; keep and back them up:** the table `remote_bag_refunds`, the folder
-  `plugins/UltiTools/pluginConfig/UltiRemoteBag/pending-deposits/`, and the rows of `remote_bag_claims`, including
+  `plugins/UltiTools/pluginConfig/UltiRemoteBag/pending-deposits/` on every server, and the rows of `remote_bag_claims`, including
   `store:identity`. Existing bags stay as they are and nothing has to be migrated by hand.
 - **When the console says “Automatic recovery pending”, do not give the items back by hand.** Start the server again
   with the same database; the module then checks whether the deposit was stored and returns it only if it was not.
-- **Before going back to 3.0.0**, let players collect what is owed to them and make sure `pending-deposits/` is empty.
+- **Before going back to 3.0.0**, let players collect what is owed to them and make sure `pending-deposits/` is empty
+  on every server.
   3.0.0 reads neither the refund table nor that folder, so items still waiting there are not handed out.
 - **升级前**，请停止共用数据库的全部服务器并备份数据库，在每台服务器上更新 UltiTools-API 到 7.8.0 和 UltiRemoteBag，再启动。
   仍在使用 3.0.0 的服务器可能重复创建同一页背包。
-- **以下新增位置存有玩家物品，请保留并一起备份：** 数据表 `remote_bag_refunds`、目录
-  `plugins/UltiTools/pluginConfig/UltiRemoteBag/pending-deposits/`，以及 `remote_bag_claims` 中的记录（包括 `store:identity`）。
+- **以下新增位置存有玩家物品，请保留并一起备份：** 数据表 `remote_bag_refunds`、
+  每台服务器上的 `plugins/UltiTools/pluginConfig/UltiRemoteBag/pending-deposits/`，以及 `remote_bag_claims` 中的记录（包括 `store:identity`）。
   已有背包不变，无需手动迁移。
 - **控制台提示「等待自动恢复」时，请勿手动补发物品。** 使用原来的数据库重新启动服务器，模块会核对物品是否已存入，只在没有存入时归还。
-- **换回 3.0.0 之前**，请先让玩家领完待归还的物品，并确认 `pending-deposits/` 为空。3.0.0 不读取退款表和该目录，
+- **换回 3.0.0 之前**，请先让玩家领完待归还的物品，并确认每台服务器的 `pending-deposits/` 都为空。3.0.0 不读取退款表和该目录，
   留在里面的物品不会发给玩家。
 
 ### Changed
