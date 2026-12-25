@@ -470,6 +470,8 @@ class BagSaveOpenPageTest {
         }
         assertThat(serverA.awaitUntil("the put-in is refused and returned",
                 () -> count(owner.getInventory(), Material.EMERALD) == 1)).isTrue();
+        // The items go back first; the refusal is noted for the player in a later main-thread task.
+        serverA.awaitBackgroundStepsQueued();
         serverA.runMainThread();
 
         assertThat(saveReply(owner)).containsExactly("msg_last_save_refused");
@@ -492,10 +494,11 @@ class BagSaveOpenPageTest {
         }
         // The refusal is decided in the background; its notice still waits for the main thread.
         long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-        while ((serverA.claimService.hasKeptWrite(owner.getUniqueId(), PAGE) || serverA.mainThreadTasks.isEmpty())
-                && System.nanoTime() < until) {
+        while (serverA.claimService.hasKeptWrite(owner.getUniqueId(), PAGE) && System.nanoTime() < until) {
             Thread.sleep(5L);
         }
+        // A queued task alone proves nothing: the items' return is queued before the notice.
+        serverA.awaitBackgroundStepsQueued();
         assertThat(serverA.mainThreadTasks).as("precondition: the notice is queued").isNotEmpty();
         Window reopened = serverA.openAsOwner(owner, PAGE);
         assertThat(reopened.isEdit()).as("precondition: opened again before the notice").isTrue();
@@ -596,6 +599,8 @@ class BagSaveOpenPageTest {
                 () -> count(servers.storedPage(window.ownerUuid, window.page), material) == 1
                         && window.gui.isWriteSettled()))
                 .as("the gesture wrote the page").isTrue();
+        // The window learns first that its write settled; what /bag save answers follows in a later main-thread task.
+        serverA.awaitBackgroundStepsQueued();
         serverA.runMainThread();
     }
 

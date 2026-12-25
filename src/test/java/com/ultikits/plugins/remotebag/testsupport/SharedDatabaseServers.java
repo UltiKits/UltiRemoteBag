@@ -682,6 +682,24 @@ public final class SharedDatabaseServers {
             }
         }
 
+        /**
+         * Waits until the background thread has finished what it was doing when this was called. A kept write is
+         * settled there in steps: it stops being kept first ({@code hasKeptWrite} turns false), and only at the end
+         * is its outcome queued for the main thread. A test that saw the first step and needs the last one calls
+         * this in between.
+         */
+        public void awaitBackgroundStepsQueued() {
+            java.util.concurrent.ScheduledExecutorService executor = activeRenewer();
+            if (executor == null) {
+                throw new IllegalStateException("no background thread to wait for");
+            }
+            try {
+                executor.submit(() -> { }).get(20L, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (Exception e) {
+                throw new IllegalStateException("the background thread did not finish its work", e);
+            }
+        }
+
         private java.util.concurrent.ScheduledExecutorService activeRenewer() {
             try {
                 java.util.concurrent.ScheduledExecutorService executor =

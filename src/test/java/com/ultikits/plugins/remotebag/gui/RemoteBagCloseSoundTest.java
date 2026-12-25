@@ -130,10 +130,8 @@ class RemoteBagCloseSoundTest {
             bags.heal();
         }
         assertThat(serverA.awaitUntil("the write lands", editing.gui::isWriteSettled)).isTrue();
-        serverA.runMainThread();
-        servers.live().getScheduler().performTicks(2L);
 
-        assertThat(messages()).contains("msg_bag_saved");
+        assertThat(messagesUntil("msg_bag_saved")).containsOnlyOnce("msg_bag_saved");
         assertThat(editing.isClosed()).as("Save does not close the page").isFalse();
         assertThat(closeSounds()).as("the page is still open").isZero();
 
@@ -160,10 +158,9 @@ class RemoteBagCloseSoundTest {
             bags.heal();
             assertThat(serverA.awaitUntil("the kept write lands",
                     () -> !serverA.claimService.hasKeptWrite(owner.getUniqueId(), PAGE))).isTrue();
-            serverA.runMainThread();
-            servers.live().getScheduler().performTicks(2L);
 
-            assertThat(messages()).as("the late outcome is still told").contains("msg_bag_saved");
+            assertThat(messagesUntil("msg_bag_saved")).as("the late outcome is still told, once")
+                    .containsOnlyOnce("msg_bag_saved");
             assertThat(closeSounds()).isEqualTo(1);
         } finally {
             bags.heal();
@@ -277,6 +274,24 @@ class RemoteBagCloseSoundTest {
 
     private static long closeSounds(PlayerMock player) {
         return player.getHeardSounds().stream().filter(heard -> heard.getSound().contains("chest.close")).count();
+    }
+
+    /**
+     * Everything the owner is told until {@code expected} arrives (at most twenty seconds), and what still follows
+     * once the background thread has nothing left to hand to the main thread. The outcome of a write reaches the
+     * main thread a moment after the write stops being kept, so seeing the latter is not enough to read the messages.
+     */
+    private List<String> messagesUntil(String expected) {
+        List<String> told = new ArrayList<>();
+        serverA.awaitUntil("the player is told " + expected, () -> {
+            told.addAll(messages());
+            return told.contains(expected);
+        });
+        serverA.awaitBackgroundStepsQueued();
+        serverA.runMainThread();
+        servers.live().getScheduler().performTicks(4L);
+        told.addAll(messages());
+        return told;
     }
 
     private List<String> messages() {
