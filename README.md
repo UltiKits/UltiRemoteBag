@@ -617,16 +617,11 @@ new RemoteBagContentGUI(player, ownerUuid, pageNum,
 
 ### 数据表结构
 
-```sql
-CREATE TABLE ulti_remote_bag (
-    id BIGINT PRIMARY KEY AUTO_INCREMENT,
-    player_uuid VARCHAR(36) NOT NULL,
-    page_number INT NOT NULL,
-    contents TEXT,
-    last_updated BIGINT,
-    UNIQUE KEY uk_player_page (player_uuid, page_number)
-);
-```
+| Table / 数据表 | Contents / 内容 |
+|---|---|
+| `remote_bags` | One row per bag page with its items. 每页背包一行，保存其中的物品。 |
+| `remote_bag_claims` | Which server is editing a page, and which saves were written. 哪台服务器正在编辑某页，以及哪些保存已写入。 |
+| `remote_bag_refunds` | Items owed to players. 欠玩家的物品。 |
 
 ## 🌍 多语言
 
@@ -639,6 +634,11 @@ CREATE TABLE ulti_remote_bag (
 官方语言文件（`zh.yml`、`en.yml`）归 UltiTools 所有：与本版本自带内容不同的官方文件会在每次启动和每次模块重载时被恢复，原文件保留为 `.bak`。要自定义消息或添加翻译：在同一目录中把官方文件复制为以其语言代码加连字符开头的文件（例如 `en-ja.yml`），修改或翻译副本，并在 `plugins/UltiTools/config.yml` 中设置 `language: en-ja`（整个服务器唯一的语言设置）。副本中缺少的条目使用文件名开头那种官方语言的文本；文件名为其他形式时（例如 `ja.yml`），缺少的条目显示英文，并记录一条警告（UltiKits/UltiTools-Reborn#616）。
 
 ## 📝 更新日志
+
+### v4.0.1 (2026-12-25)
+
+- 修正背包页价格、旧音效名称，以及归还物品途中崩溃时的记录；完整内容见 [CHANGELOG.md](CHANGELOG.md)。Fixes bag page
+  prices, old sound names and the record kept when a crash interrupts a return. See [CHANGELOG.md](CHANGELOG.md).
 
 ### v4.0.0 (2026-12-24)
 
@@ -682,11 +682,22 @@ CREATE TABLE ulti_remote_bag (
 **Q: 数据存储在哪里？**
 > 取决于 UltiTools-API 的配置。默认使用 SQLite，数据库文件是 `plugins/UltiTools/sqliteDB/UltiRemoteBag.db`。
 
-**Q: 如何备份玩家背包数据？**
+**Q: How do I back up players' bags? / 如何备份玩家背包数据？**
 
-> - SQLite: 备份 `sqliteDB/UltiRemoteBag.db` 文件
-> - MySQL: 备份 `ulti_remote_bag` 表
-> - JSON: 备份 `data/UltiRemoteBag/` 目录下的 JSON 文件
+> Stop the server normally first; with MySQL, stop every server that shares the database. While a server runs, the
+> newest changes may not be in the files or the database yet. Then copy the folder `plugins/UltiTools/pluginConfig/UltiRemoteBag/`, which holds the
+> settings and `pending-deposits/` with items owed to players, together with the data:
+>
+> - SQLite: `plugins/UltiTools/sqliteDB/UltiRemoteBag.db`, and `UltiRemoteBag.db-wal` beside it if it is still there
+> - MySQL: the tables `remote_bags`, `remote_bag_claims` and `remote_bag_refunds`
+> - JSON: the folder `plugins/UltiTools/data/UltiRemoteBag/`
+>
+> 请先正常停止服务器；使用 MySQL 时，请停止共用数据库的全部服务器。服务器运行时，最新的改动可能还没有写进文件或数据库。然后复制目录
+> `plugins/UltiTools/pluginConfig/UltiRemoteBag/`（其中有设置，以及存放欠玩家物品的 `pending-deposits/`），并一起备份数据：
+>
+> - SQLite：`plugins/UltiTools/sqliteDB/UltiRemoteBag.db`；如果旁边还有 `UltiRemoteBag.db-wal`，也一起复制
+> - MySQL：数据表 `remote_bags`、`remote_bag_claims` 和 `remote_bag_refunds`
+> - JSON：目录 `plugins/UltiTools/data/UltiRemoteBag/`
 
 ## 🤝 贡献
 
