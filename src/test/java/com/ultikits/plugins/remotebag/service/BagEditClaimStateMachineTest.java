@@ -1955,13 +1955,19 @@ class BagEditClaimStateMachineTest {
         closing.pickUp(SLOT);
         SharedDatabaseServers.returnCursorToInventory(owner);
         owner.closeInventory();
-        servers.live().getScheduler().performTicks(2L);
+        List<String> closeMsgs = new java.util.ArrayList<>();
+        serverA.awaitUntil("the refusal is told after the close", () -> {
+            closeMsgs.addAll(drainPlayerMessages(owner));
+            return closeMsgs.contains("msg_save_failed");
+        });
+        // Whatever else the refusal hands to the main thread arrives as well before the messages are counted.
         servers.awaitStorageCallsSettled();
-        servers.live().getScheduler().performTicks(4L);
+        serverA.awaitBackgroundStepsQueued();
         serverA.runMainThread();
+        servers.live().getScheduler().performTicks(4L);
         serverA.claimService.drainReturns();
 
-        List<String> closeMsgs = drainPlayerMessages(owner);
+        closeMsgs.addAll(drainPlayerMessages(owner));
         assertThat(java.util.Collections.frequency(closeMsgs, "msg_save_failed"))
                 .as("Row 5 Col 3: closing with refusal delivers msg_save_failed once")
                 .isEqualTo(1);

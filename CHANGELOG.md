@@ -5,14 +5,46 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 本文件记录本项目的所有重要更改，格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 
-## [Unreleased]
+## [4.0.2] - 2026-12-25
+
+Requires UltiTools-API 7.8.0 or later. To update from 4.0.0 or 4.0.1, stop the server, replace the module JAR and start
+it again; stored bags and setting values do not change. When updating from a version before 4.0.1, first read each of
+these changelog sections that is newer than your version, in this order:
+
+1. [2.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.2/CHANGELOG.md#200---2026-10-21)
+2. [2.1.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.2/CHANGELOG.md#210---2026-11-09)
+3. [3.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.2/CHANGELOG.md#300---2026-12-07)
+4. [4.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.2/CHANGELOG.md#400---2026-12-24)
+5. [4.0.1](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.2/CHANGELOG.md#401---2026-12-25)
+
+需要 UltiTools-API 7.8.0 或更高版本。从 4.0.0 或 4.0.1 升级时，停止服务器、替换模块 JAR 后重新启动即可，已存的背包和设置的值不变。
+从 4.0.1 以前的版本升级时，请先按顺序阅读下列更新日志中比你当前版本新的各节：
+
+1. [2.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.2/CHANGELOG.md#200---2026-10-21)
+2. [2.1.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.2/CHANGELOG.md#210---2026-11-09)
+3. [3.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.2/CHANGELOG.md#300---2026-12-07)
+4. [4.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.2/CHANGELOG.md#400---2026-12-24)
+5. [4.0.1](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.2/CHANGELOG.md#401---2026-12-25)
+
+What server owners will notice after updating:
+
+- Players hear the close sound once each time they close a bag page. If you had set `sound.close` in
+  `config/remotebag.yml` but never heard it when a page closed, you will hear it now.
+- With `sound.enabled: false` there is no close sound. That setting turns off all sounds of this module.
+- Clicking Save no longer plays the close sound.
+
+升级后服主会看到的变化：
+
+- 玩家每次关闭背包页时，会听到一次关闭音效。如果你以前在 `config/remotebag.yml` 中设置了 `sound.close`，关闭页面时却听不到，现在会听到。
+- `sound.enabled: false` 时没有关闭音效。该设置会关闭本模块的全部音效。
+- 点击保存不再播放关闭音效。
 
 ### Fixed
 
 - **The close sound plays again when a player closes a bag page** (UltiKits/UltiRemoteBag#120), with Escape or the Close
   button, once per close, now also for a read-only page. Since 3.0.0 it played only after a click on Save. Save itself no
   longer plays it, because the page stays open; the chat message still says that the bag was saved. Turning screens,
-  going back to the bag list and closing the list stay silent.
+  going back to the bag list and closing the list do not play it.
 - **玩家关闭背包页时重新播放关闭音效**（UltiKits/UltiRemoteBag#120）：按 Esc 或点击关闭按钮都会播放，每次关闭只响一次，只读页面现在也会播放。
   从 3.0.0 起，只有点击保存后才会播放。现在点击保存不再播放，因为页面仍然开着；聊天栏仍会提示背包已保存。
   翻页、返回背包列表和关闭列表时都不播放。
