@@ -30,7 +30,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.count;
 import static com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.pageWith;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.when;
 
 /** {@code sound.close} plays once when a player closes a bag page, and at no other time (UltiKits/UltiRemoteBag#120). */
 @DisplayName("The close sound: once per page the player closes")
@@ -174,7 +173,7 @@ class RemoteBagCloseSoundTest {
     @Test
     @DisplayName("Turning screens, Back to the list, and closing the list: no close sound")
     void switchingWindows() {
-        when(servers.config().getPageCapacity()).thenReturn(54);
+        servers.config().setContentRows(6);
         Window editing = serverA.openAsOwner(owner, PAGE);
         assertThat(editing.shown(0).getType()).isEqualTo(Material.DIAMOND);
         editing.click(NEXT);
@@ -247,12 +246,12 @@ class RemoteBagCloseSoundTest {
     @Test
     @DisplayName("sound.enabled: false keeps the close silent")
     void soundsOff() {
-        when(servers.config().isSoundEnabled()).thenReturn(false);
+        servers.config().setSoundEnabled(false);
         serverA.openAsOwner(owner, PAGE);
         escape();
         assertThat(closeSounds()).isZero();
 
-        when(servers.config().isSoundEnabled()).thenReturn(true);
+        servers.config().setSoundEnabled(true);
         serverA.openAsOwner(owner, PAGE);
         escape();
         assertThat(closeSounds()).as("control: the same steps with sounds on").isEqualTo(1);

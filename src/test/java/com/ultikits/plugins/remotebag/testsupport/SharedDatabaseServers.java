@@ -139,7 +139,7 @@ public final class SharedDatabaseServers {
         server = live.server();
         ui = live.ui();
         scheduler = live.scheduler();
-        config = UltiRemoteBagTestHelper.createDefaultConfig();
+        config = new RemoteBagConfig("config/remotebag.yml");
         this.backend = backend;
         this.sqliteFile = storeDir.resolve("shared.db");
         jsonRefunds = backend == Backend.SQLITE ? null
@@ -240,6 +240,12 @@ public final class SharedDatabaseServers {
         return server;
     }
 
+    /**
+     * The settings every server here reads: a real object with the shipped defaults, changed with its setters. It is
+     * not a mock, because the claim service reads it from its background threads: Mockito keeps the call being
+     * stubbed per mock and not per thread, so a value given to one setting could land on the one such a thread had
+     * just read.
+     */
     public RemoteBagConfig config() {
         return config;
     }
@@ -311,6 +317,14 @@ public final class SharedDatabaseServers {
         return running;
     }
 
+    /** What a test does inside a log call. */
+    public interface LogAction {
+        void run() throws Exception;
+    }
+
+    private record LogHook(String level, java.util.function.Predicate<String> line, LogAction action) {
+    }
+
     /** One server's own beans over the shared store. */
     public final class Server {
         public final String name;
@@ -337,6 +351,12 @@ public final class SharedDatabaseServers {
         private final java.util.Set<java.util.concurrent.ExecutorService> pools =
                 java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
 
+        /** What {@code plugin.getResourceFolderPath()} answers. */
+        private volatile String resourceFolder;
+        /** What {@code plugin} hands out for the claims table. */
+        private volatile DataOperator<RemoteBagEditClaim> claimStore;
+        private final List<LogHook> logHooks = new java.util.concurrent.CopyOnWriteArrayList<>();
+
         private Server(String name) throws Exception {
             this.name = name;
             this.nanos = new AtomicLong(Math.abs((long) name.hashCode()) * 1_000_000_007L);
@@ -347,8 +367,9 @@ public final class SharedDatabaseServers {
                     ? new com.ultikits.ultitools.manager.DataSourceTransactionManager(serverSource) : null;
             this.serverBags = backend == Backend.SQLITE ? openSqlite(serverSource, transactions, RemoteBagData.class) : bags;
             plugin = mock(UltiRemoteBag.class);
-            logger = mock(PluginLogger.class);
+            logger = mock(PluginLogger.class, this::logged);
             lenient().when(plugin.getLogger()).thenReturn(logger);
+            lenient().when(plugin.getResourceFolderPath()).thenAnswer(call -> resourceFolder);
             // Every string these tests assert on is a 6.x message name; the identity channel answers calls
             // with the name the call site used, so the assertions below stay the sentences they always were.
             BagText serverText = com.ultikits.plugins.remotebag.i18n.CatalogueText.identityBagText();
@@ -371,7 +392,8 @@ public final class SharedDatabaseServers {
             // What the container's plugin hands out, so the claim service's own start (init) works here.
             lenient().when(plugin.getDataOperator(RemoteBagRefund.class)).thenReturn(
                     backend == Backend.SQLITE ? openSqlite(RemoteBagRefund.class) : jsonRefunds);
-            lenient().when(plugin.getDataOperator(RemoteBagEditClaim.class)).thenReturn(serverClaims);
+            claimStore = serverClaims;
+            lenient().when(plugin.getDataOperator(RemoteBagEditClaim.class)).thenAnswer(call -> claimStore);
             UltiRemoteBagTestHelper.setField(claimService, "clock", (java.util.function.LongSupplier) wallClock::get);
             UltiRemoteBagTestHelper.setFieldIfPresent(claimService, "nanoTime", (java.util.function.LongSupplier) nanos::get);
             UltiRemoteBagTestHelper.setFieldIfPresent(claimService, "mainThread", (Executor) mainThreadTasks::add);
@@ -385,6 +407,38 @@ public final class SharedDatabaseServers {
             // only faster: a test that wants the page's write settled does not wait a second for each pass.
             startClaimService(100L);
             listener = new BagListener(bagService, lockService);
+        }
+
+        // Background threads use this server's plugin and logger mocks, so a test changes what they answer here and
+        // never stubs them again once the server runs (see SharedDatabaseServers#config).
+
+        /** The module's own folder, read when the claim service starts. */
+        public void useResourceFolder(Path folder) {
+            resourceFolder = folder.toString();
+        }
+
+        /** The claims table the claim service gets at its next start. */
+        public void useClaimStore(DataOperator<RemoteBagEditClaim> store) {
+            claimStore = store;
+        }
+
+        /**
+         * Runs {@code action} inside every {@code level} call ({@code info}, {@code warn}, {@code error}) whose only
+         * argument is a line that passes {@code line}.
+         */
+        public void onLog(String level, java.util.function.Predicate<String> line, LogAction action) {
+            logHooks.add(new LogHook(level, line, action));
+        }
+
+        private Object logged(org.mockito.invocation.InvocationOnMock call) throws Throwable {
+            if (call.getArguments().length == 1 && call.getRawArguments()[0] instanceof String) {
+                for (LogHook hook : logHooks) {
+                    if (hook.level.equals(call.getMethod().getName()) && hook.line.test(call.getArgument(0))) {
+                        hook.action.run();
+                    }
+                }
+            }
+            return org.mockito.Mockito.RETURNS_DEFAULTS.answer(call);
         }
 
         /** The framework services every page window of this server is shown and written through. */

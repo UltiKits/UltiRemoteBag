@@ -561,7 +561,7 @@ class BagStorageFailureTest {
 
     /** Two writes to two content screens; {@code armBetween} breaks the store before the second one. */
     private Window editBothScreens(Runnable armBetween) throws Exception {
-        org.mockito.Mockito.when(servers.config().getPageCapacity()).thenReturn(54);
+        servers.config().setContentRows(6);
         Window editing = serverA.openAsOwner(owner, PAGE);
         assertThat(editing.isEdit()).isTrue();
         owner.setItemOnCursor(new ItemStack(Material.EMERALD, 3));
@@ -754,7 +754,7 @@ class BagStorageFailureTest {
     @Test
     void confirmedRollbackAtStopIsShared() throws Exception {
         Path pending = Files.createDirectories(dir.resolve("pending-deposits"));
-        org.mockito.Mockito.when(serverA.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        serverA.useResourceFolder(dir);
         serverA.useProductionRenewalTick();
         StorageFaults bags = bagsOf(serverA);
         ownerEditsPage(serverA, () -> bags.set(StorageFaults.Mode.THROW));
@@ -810,7 +810,7 @@ class BagStorageFailureTest {
     void localRecoveryAndSharedRefundAreIndependent() throws Exception {
         Path pending = stopWithDeposit("rollback");
         serverB.claimService.shutdown();
-        org.mockito.Mockito.when(serverB.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        serverB.useResourceFolder(dir);
         owner.disconnect();
         serverB.startClaimService(100L);
         serverB.manualPassesOnly();
@@ -1390,7 +1390,7 @@ class BagStorageFailureTest {
         Path pending = stopWithDeposit(timing);
         // A fresh service sees the same local recovery directory and SQLite rows.
         serverB.claimService.shutdown();
-        org.mockito.Mockito.when(serverB.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        serverB.useResourceFolder(dir);
         if ("rollback".equals(timing)) {
             owner.disconnect();
         }
@@ -1419,7 +1419,7 @@ class BagStorageFailureTest {
         assumeRelational();
         Path pending = Files.createDirectories(dir.resolve("pending-deposits"));
         var service = serverA.claimService;
-        org.mockito.Mockito.when(serverA.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        serverA.useResourceFolder(dir);
         service.shutdown();
         serverA.startClaimService(100L);
         serverA.manualPassesOnly();
@@ -1471,8 +1471,8 @@ class BagStorageFailureTest {
                 dir.resolve("fallback").toString(), RemoteBagEditClaim.class);
         var other = servers.newServer("fallback");
         other.claimService.shutdown();
-        org.mockito.Mockito.when(other.plugin.getResourceFolderPath()).thenReturn(dir.toString());
-        org.mockito.Mockito.when(other.plugin.getDataOperator(RemoteBagEditClaim.class)).thenReturn(fallback);
+        other.useResourceFolder(dir);
+        other.useClaimStore(fallback);
         other.startClaimService(100L);
         servers.awaitStorageCallsSettled();
         other.runMainThread();
@@ -1484,7 +1484,7 @@ class BagStorageFailureTest {
         other.claimService.shutdown();
 
         serverB.claimService.shutdown();
-        org.mockito.Mockito.when(serverB.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        serverB.useResourceFolder(dir);
         serverB.startClaimService(100L);
         assertThat(serverB.awaitUntil("original receipt settled", () -> receiptRows() == 0)).isTrue();
         assertThat(pending).isEmptyDirectory();
@@ -1508,7 +1508,7 @@ class BagStorageFailureTest {
         byte[] original = Files.readAllBytes(unreadable);
         Files.write(unreadable, new byte[]{(byte) 0xff}); // Invalid UTF-8 fails the file read.
         serverB.claimService.shutdown();
-        org.mockito.Mockito.when(serverB.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        serverB.useResourceFolder(dir);
         serverB.startClaimService(100L);
         servers.awaitStorageCallsSettled();
         serverB.runMainThread();
@@ -1531,11 +1531,10 @@ class BagStorageFailureTest {
         Path deposit = onlyFile(pending);
         java.util.concurrent.atomic.AtomicReference<Path> during = new java.util.concurrent.atomic.AtomicReference<>();
         java.util.concurrent.atomic.AtomicReference<String> contents = new java.util.concurrent.atomic.AtomicReference<>();
-        org.mockito.Mockito.doAnswer(call -> {
+        serverB.onLog("warn", line -> line.contains("Gave back to"), () -> {
             during.set(onlyFile(pending));
             contents.set(Files.readString(during.get()));
-            return null;
-        }).when(serverB.logger).warn(contains("Gave back to"));
+        });
 
         recoverOn(serverB);
         assertThat(serverB.awaitUntil("the deposit is handed over",
@@ -1554,8 +1553,9 @@ class BagStorageFailureTest {
     void anInterruptedDepositHandOverIsKeptAndNeverRepeated() throws Exception {
         Path pending = stopWithDeposit("rollback");
         Path deposit = onlyFile(pending);
-        org.mockito.Mockito.doThrow(new IllegalStateException("broken off")).when(serverB.logger)
-                .warn(contains("Gave back to"));
+        serverB.onLog("warn", line -> line.contains("Gave back to"), () -> {
+            throw new IllegalStateException("broken off");
+        });
 
         recoverOn(serverB);
         assertThat(serverB.awaitUntil("the interrupted hand-over",
@@ -1610,14 +1610,12 @@ class BagStorageFailureTest {
         UltiRemoteBagTestHelper.setField(serverB.claimService, "bagText",
                 com.ultikits.plugins.remotebag.testsupport.BagTexts.in("en"));
         AtomicBoolean announced = new AtomicBoolean();
-        org.mockito.Mockito.doAnswer(call -> {
-            announced.set(count(owner.getInventory(), Material.EMERALD) == 0
-                    && store.getAll().getFirst().getDelivery().startsWith("due"));
-            return null;
-        }).when(serverB.logger).info(org.mockito.ArgumentMatchers.<String>argThat(line -> line != null
-                && line.contains("About to give back") && line.contains("EMERALD x1") && line.contains(record)));
-        org.mockito.Mockito.doThrow(new IllegalStateException("broken off")).when(serverB.logger)
-                .warn(contains("Gave back to"));
+        serverB.onLog("info", line -> line.contains("About to give back") && line.contains("EMERALD x1")
+                && line.contains(record), () -> announced.set(count(owner.getInventory(), Material.EMERALD) == 0
+                        && store.getAll().getFirst().getDelivery().startsWith("due")));
+        serverB.onLog("warn", line -> line.contains("Gave back to"), () -> {
+            throw new IllegalStateException("broken off");
+        });
 
         serverB.runStorageCallsInline();
         serverB.join(owner);
@@ -1648,7 +1646,7 @@ class BagStorageFailureTest {
     /** Starts {@code server}'s claim service on the shared recovery folder, with the real English log lines. */
     private void recoverOn(Server server) throws Exception {
         server.claimService.shutdown();
-        org.mockito.Mockito.when(server.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        server.useResourceFolder(dir);
         UltiRemoteBagTestHelper.setField(server.claimService, "bagText",
                 com.ultikits.plugins.remotebag.testsupport.BagTexts.in("en"));
         server.startClaimService(100L);
@@ -1684,7 +1682,7 @@ class BagStorageFailureTest {
     @DisplayName("R2-4: disable with a save still running gives nothing back; the save landing afterwards leaves one emerald")
     void disableWithASaveInFlightGivesNothingBack(boolean writable) throws Exception {
         serverA.claimService.shutdown();
-        org.mockito.Mockito.when(serverA.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        serverA.useResourceFolder(dir);
         serverA.startClaimService(100L);
         if (!writable) {
             Files.createFile(dir.resolve("pending-deposits")); // A regular file blocks directory creation.

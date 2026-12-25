@@ -1106,7 +1106,7 @@ class BagEditClaimStateMachineTest {
                 });
         java.util.concurrent.CountDownLatch enteredRefusal = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.atomic.AtomicInteger refusalLogCount = new java.util.concurrent.atomic.AtomicInteger();
-        org.mockito.Mockito.doAnswer(inv -> {
+        serverA.onLog("error", line -> line.contains("log_bag_update_failed"), () -> {
             if (refusalLogCount.incrementAndGet() == 1) {
                 assertThat(passLock.isHeldByCurrentThread()).isTrue();
                 enteredRefusal.countDown();
@@ -1117,8 +1117,7 @@ class BagEditClaimStateMachineTest {
                             return passLock.hasQueuedThread(disablingThread);
                         });
             }
-            return null;
-        }).when(serverA.logger).error(contains("log_bag_update_failed"));
+        });
 
         serverA.passesWaitForTheirCalls(SharedDatabaseServers.HEALTHY_CALL_DEADLINE_MILLIS);
         serverA.advance(TIMEOUT_MS / 3 + 1);
