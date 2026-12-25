@@ -8,6 +8,7 @@ import com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI;
 import com.ultikits.plugins.remotebag.service.BagEditClaimService;
 import com.ultikits.plugins.remotebag.service.RemoteBagService;
 import com.ultikits.plugins.remotebag.util.FrameworkCompatibility;
+import com.ultikits.plugins.remotebag.util.SoundUtil;
 import org.bukkit.Bukkit;
 import org.bukkit.plugin.Plugin;
 import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
@@ -69,6 +70,7 @@ public class UltiRemoteBag extends UltiToolsPlugin {
         // Settings removed in 6.3.0 stay in the operator's file until they delete them, so say so
         // once per boot rather than letting an edited value fail silently.
         RemovedConfigKeys.warnIfStillPresent(config, getLogger(), bagText);
+        SoundUtil.reportUnknownNamesTo(name -> getLogger().warn(bagText.log("log_sound_unknown", name)));
 
         getLogger().info(bagText.log("bag_enabled"));
         return true;

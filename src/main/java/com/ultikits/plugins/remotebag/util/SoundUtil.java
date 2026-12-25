@@ -10,6 +10,9 @@ import org.bukkit.entity.Player;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /**
  * 音效工具类 / Sound helper.
@@ -27,7 +30,8 @@ public final class SoundUtil {
 
     /**
      * Old spellings whose vanilla key is not the same words with dots: 6.x accepted them through XSeries' alias
-     * table, so they are named here. Anything else is tried as written, and as its dotted lowercase form.
+     * table, so they are named here. Anything else is tried as written, and then with dots and underscores
+     * treated as the same character.
      */
     private static final Map<String, String> LEGACY_KEYS = Map.ofEntries(
             Map.entry("CLICK", "ui.button.click"),
@@ -56,8 +60,22 @@ public final class SoundUtil {
             Map.entry("POP", "entity.item.pickup"),
             Map.entry("ENTITY_ITEM_PICKUP", "entity.item.pickup"));
 
+    /** Names already reported as unknown, so each is reported once however often it would have played. */
+    private static final Set<String> REPORTED = ConcurrentHashMap.newKeySet();
+    private static volatile Consumer<String> unknownNameReport = name -> { };
+
     private SoundUtil() {
         // 工具类禁止实例化
+    }
+
+    /**
+     * Sets who is told about a configured name that matches no sound; each name is reported once.
+     *
+     * @param report receives the name as the operator wrote it
+     */
+    public static void reportUnknownNamesTo(Consumer<String> report) {
+        REPORTED.clear();
+        unknownNameReport = report;
     }
 
     /**
@@ -79,9 +97,17 @@ public final class SoundUtil {
             return Optional.of(direct);
         }
         String legacy = LEGACY_KEYS.get(written.toUpperCase(Locale.ROOT));
-        NamespacedKey key = NamespacedKey.minecraft(legacy == null
-                ? written.toUpperCase(Locale.ROOT).replace('_', '.').toLowerCase(Locale.ROOT) : legacy);
-        return Optional.ofNullable(Registry.SOUNDS.get(key));
+        if (legacy != null) {
+            return Optional.ofNullable(Registry.SOUNDS.get(NamespacedKey.minecraft(legacy)));
+        }
+        // BLOCK_NOTE_BLOCK_PLING does not say which underscores are dots in block.note_block.pling (#122).
+        String wanted = dotted(written.indexOf(':') < 0 ? NamespacedKey.MINECRAFT + ":" + written : written);
+        return Registry.SOUNDS.keyStream().filter(key -> dotted(key.toString()).equals(wanted)).findFirst()
+                .map(Registry.SOUNDS::get);
+    }
+
+    private static String dotted(String name) {
+        return name.toLowerCase(Locale.ROOT).replace('_', '.');
     }
 
     /**
@@ -96,9 +122,12 @@ public final class SoundUtil {
         if (player == null) {
             return;
         }
-        // An unresolvable name stays silent, as it was in 6.x when XSound.matchXSound came back empty.
-        resolve(soundName).ifPresent(sound ->
-                player.playSound(player.getLocation(), sound, volume, pitch));
+        Optional<Sound> sound = resolve(soundName);
+        if (sound.isPresent()) {
+            player.playSound(player.getLocation(), sound.get(), volume, pitch);
+        } else if (soundName != null && !soundName.isBlank() && REPORTED.add(soundName)) {
+            unknownNameReport.accept(soundName);
+        }
     }
 
     /**

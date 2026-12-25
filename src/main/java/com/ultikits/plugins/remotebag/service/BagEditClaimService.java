@@ -22,7 +22,9 @@ import org.bukkit.plugin.Plugin;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -2443,6 +2445,9 @@ public class BagEditClaimService {
             if (items.isEmpty() || items.contains(null)) {
                 throw new IllegalArgumentException("Incomplete bag refund");
             }
+            // Before the row is closed: a crash after that leaves only this line to say what was owed.
+            plugin.getLogger().info(bagText.log("log_bag_return_started", player.getName(),
+                    String.valueOf(row.getPageNumber()), nameOf(owner), ItemReturns.describe(items), recordOf(row)));
             // Close collection before touching the inventory. Only a cancelled handoff can reopen
             // this token. After delivery it is a terminal receipt even if compacting it fails.
             RefundClaim claim = new RefundClaim(row, row.getDelivery(), "closed:" + UUID.randomUUID());
@@ -2471,7 +2476,22 @@ public class BagEditClaimService {
             storage().execute(() -> compactRefundReceipt(claim));
         } catch (RuntimeException error) {
             // The inventory may already have changed. Never requeue a partial handoff.
-            plugin.getLogger().warn(error, "Check inventory for bag refund " + row.getId());
+            logUnfinished(error, player.getUniqueId(), owner, row.getPageNumber(), items, recordOf(row));
+        }
+    }
+
+    private static String recordOf(RemoteBagRefund row) {
+        return "remote_bag_refunds " + row.getId();
+    }
+
+    /** A hand-over that broke off, or that a crash cut short. What the player received is not known. */
+    private void logUnfinished(Throwable error, UUID holder, UUID owner, int page, List<ItemStack> items, String record) {
+        String line = bagText.log("log_bag_return_unfinished", nameOf(holder), String.valueOf(page), nameOf(owner),
+                ItemReturns.describe(items), record);
+        if (error == null) {
+            plugin.getLogger().error(line);
+        } else {
+            plugin.getLogger().error(error, line);
         }
     }
 
@@ -2562,6 +2582,11 @@ public class BagEditClaimService {
 
     // Local to the server that took the items. Keep the file until the receipt proves a commit
     // or the holder is here to collect a proven rollback, even across another normal stop.
+    /**
+     * Added to a deposit file's name before its items are handed over. Only {@code *.yml} files are recovered, so a
+     * file still carrying it after a crash is never handed over again by itself (UltiKits/UltiRemoteBag#119).
+     */
+    private static final String DELIVERING = ".delivering";
     private final Set<Path> unreadableDeposits = ConcurrentHashMap.newKeySet();
     private final Map<Path, Deposit> recoveries = new ConcurrentHashMap<>();
 
@@ -2627,6 +2652,14 @@ public class BagEditClaimService {
         if (Files.notExists(directory)) {
             return;
         }
+        // First: a hand-over started by this run would otherwise be reported as one that was cut short.
+        try (var files = Files.newDirectoryStream(directory, "*.yml" + DELIVERING)) {
+            for (Path file : files) {
+                reportUnfinished(file);
+            }
+        } catch (IOException e) {
+            plugin.getLogger().warn(e, "Cannot read deposits in " + directory);
+        }
         try (var files = Files.newDirectoryStream(directory, "*.yml")) {
             for (Path file : files) {
                 readDeposit(file, false);
@@ -2634,6 +2667,27 @@ public class BagEditClaimService {
         } catch (IOException e) {
             plugin.getLogger().warn(e, "Cannot read deposits in " + directory);
         }
+    }
+
+    /** Names the items of a hand-over that a crash cut short. The file is left for the operator. */
+    private void reportUnfinished(Path file) {
+        String contents;
+        try {
+            contents = Files.readString(file);
+        } catch (IOException e) {
+            plugin.getLogger().warn(e, "Cannot read unfinished deposit " + file);
+            return;
+        }
+        mainThread.execute(() -> {
+            try {
+                YamlConfiguration data = new YamlConfiguration();
+                data.loadFromString(contents);
+                Deposit deposit = new Deposit(file, data);
+                logUnfinished(null, deposit.holder, deposit.owner, deposit.page, deposit.items, file.toString());
+            } catch (Exception e) {
+                plugin.getLogger().warn(e, "Cannot read unfinished deposit " + file);
+            }
+        });
     }
 
     private void readDeposit(Path file, boolean retry) {
@@ -2698,15 +2752,36 @@ public class BagEditClaimService {
         if (stopping || player == null || !player.isOnline()) {
             return;
         }
+        // Take the file out of recovery before touching the inventory, but keep what it says until the items are
+        // handed over: a crash in between loses the return rather than repeating it, and leaves the file to check.
+        Path delivering = deposit.file.resolveSibling(deposit.file.getFileName() + DELIVERING);
         try {
-            if (Files.deleteIfExists(deposit.file)) {
-                ItemReturns.giveBack(player, plugin.getLogger(), bagText, deposit.owner, deposit.page, deposit.items);
-                storage().execute(() -> forgetRecord(deposit.token));
-            }
-            recoveries.remove(deposit.file);
+            Files.move(deposit.file, delivering, StandardCopyOption.ATOMIC_MOVE);
+        } catch (NoSuchFileException e) {
+            recoveries.remove(deposit.file); // Settled by hand while the server was running.
+            return;
         } catch (IOException e) {
             log(e, "log_bag_claim_failed", deposit.owner, deposit.page);
+            return;
         }
+        recoveries.remove(deposit.file);
+        try {
+            plugin.getLogger().info(bagText.log("log_bag_return_started", player.getName(),
+                    String.valueOf(deposit.page), nameOf(deposit.owner), ItemReturns.describe(deposit.items),
+                    delivering.toString()));
+            ItemReturns.giveBack(player, plugin.getLogger(), bagText, deposit.owner, deposit.page, deposit.items);
+        } catch (RuntimeException e) {
+            // The inventory may already have changed. Never hand over again.
+            logUnfinished(e, deposit.holder, deposit.owner, deposit.page, deposit.items, delivering.toString());
+            return;
+        }
+        try {
+            Files.delete(delivering);
+        } catch (IOException e) {
+            plugin.getLogger().warn(e, bagText.log("log_bag_return_file_left", player.getName(),
+                    String.valueOf(deposit.page), nameOf(deposit.owner), delivering.toString()));
+        }
+        storage().execute(() -> forgetRecord(deposit.token));
     }
 
     /** The default {@link ItemReturner}: into the inventory of the player if they are on this server. */

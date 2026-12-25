@@ -21,7 +21,8 @@ import lombok.Setter;
 public class RemoteBagConfig extends AbstractConfigEntity {
 
     @Range(min = 1, max = 100)
-    @ConfigEntry(path = "default_pages", comment = "Default number of bag pages for new players")
+    @ConfigEntry(path = "default_pages", comment = "{remotebag.config.comment.default_pages}",
+            previousComments = {"Default number of bag pages for new players"})
     private int defaultPages = 1;
 
     @Range(min = 1, max = 100)

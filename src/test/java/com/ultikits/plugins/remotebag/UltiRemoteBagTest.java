@@ -128,6 +128,33 @@ class UltiRemoteBagTest {
         }
 
         @Test
+        @DisplayName("#122: after load, a sound name that matches nothing is one warning naming it")
+        void anUnknownSoundNameIsWarnedAbout() throws Exception {
+            MockBukkitSupport.bootstrapLiveServer();
+            try {
+                UltiRemoteBag plugin = mock(UltiRemoteBag.class);
+                PluginLogger logger = mock(PluginLogger.class);
+                when(plugin.getLogger()).thenReturn(logger);
+                BeanRegistry beans = mock(BeanRegistry.class);
+                when(plugin.getBeanRegistry()).thenReturn(beans);
+                when(beans.getBean(com.ultikits.plugins.remotebag.text.BagText.class))
+                        .thenReturn(com.ultikits.plugins.remotebag.i18n.CatalogueText.bagText("en"));
+                when(plugin.registerSelf()).thenCallRealMethod();
+                assertThat(plugin.registerSelf()).isTrue();
+
+                org.bukkit.entity.Player player = mock(org.bukkit.entity.Player.class);
+                com.ultikits.plugins.remotebag.util.SoundUtil.playSound(player, "NO_SUCH_SOUND", 1f, 1f);
+                com.ultikits.plugins.remotebag.util.SoundUtil.playSound(player, "NO_SUCH_SOUND", 1f, 1f);
+
+                verify(logger).warn("No sound is named 'NO_SUCH_SOUND', so none is played for it. "
+                        + "Check the sound.* settings in config/remotebag.yml");
+            } finally {
+                com.ultikits.plugins.remotebag.util.SoundUtil.reportUnknownNamesTo(name -> { });
+                MockBukkitSupport.safeUnmock();
+            }
+        }
+
+        @Test
         @DisplayName("Should not set lock timeout when config is null")
         void doesNotSetLockTimeoutWhenConfigNull() throws Exception {
             UltiRemoteBag plugin = mock(UltiRemoteBag.class);
