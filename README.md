@@ -641,6 +641,11 @@ new RemoteBagContentGUI(player, ownerUuid, pageNum,
 
 ## 📝 更新日志
 
+### v4.0.2 (2026-12-25)
+
+- 玩家关闭背包页时重新播放一次关闭音效；完整内容见 [CHANGELOG.md](CHANGELOG.md)。The close sound plays again, once,
+  when a player closes a bag page. See [CHANGELOG.md](CHANGELOG.md).
+
 ### v4.0.1 (2026-12-25)
 
 - 修正背包页价格、旧音效名称，以及归还物品途中崩溃时的记录；完整内容见 [CHANGELOG.md](CHANGELOG.md)。Fixes bag page
