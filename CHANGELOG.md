@@ -5,7 +5,50 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 本文件记录本项目的所有重要更改，格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 
-## [Unreleased]
+## [4.0.1] - 2026-12-25
+
+Requires UltiTools-API 7.8.0 or later. To update from 4.0.0, stop the server, replace the module JAR and start it again;
+stored bags and setting values do not change. When updating from a version before 4.0.0, first read each of these
+changelog sections that is newer than your version, in this order:
+
+1. [2.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.1/CHANGELOG.md#200---2026-10-21)
+2. [2.1.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.1/CHANGELOG.md#210---2026-11-09)
+3. [3.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.1/CHANGELOG.md#300---2026-12-07)
+4. [4.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.1/CHANGELOG.md#400---2026-12-24)
+
+需要 UltiTools-API 7.8.0 或更高版本。从 4.0.0 升级时，停止服务器、替换模块 JAR 后重新启动即可，已存的背包和设置的值不变。
+从 4.0.0 以前的版本升级时，请先按顺序阅读下列更新日志中比你当前版本新的各节：
+
+1. [2.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.1/CHANGELOG.md#200---2026-10-21)
+2. [2.1.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.1/CHANGELOG.md#210---2026-11-09)
+3. [3.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.1/CHANGELOG.md#300---2026-12-07)
+4. [4.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.1/CHANGELOG.md#400---2026-12-24)
+
+What server owners will notice after updating:
+
+- With the default price settings, bag pages 3, 4 and 5 now cost 12100, 13310 and 14641, one less than before.
+- Old sound names such as `BLOCK_NOTE_BLOCK_PLING` in the `sound` settings of `config/remotebag.yml` are recognized
+  again. A name that matches no sound is named in one console warning.
+- If the server crashes while a recovery file's items are being given back to a player, the file now stays in
+  `plugins/UltiTools/pluginConfig/UltiRemoteBag/pending-deposits/` with a name ending in `.yml.delivering`. Its items are
+  not handed out again by themselves. Every start lists the file in the log until you have settled it; the steps are in
+  [the README](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.1/README.md#items-whose-return-was-cut-short--归还中断的物品).
+- The backup advice in the README was wrong. It did not say to stop the server first, and for MySQL it named a table,
+  `ulti_remote_bag`, that does not exist. If you followed it, check that your backup holds the bags before you update.
+  [The corrected list](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.1/README.md#-faq) names every table and folder.
+  Copy the module's folder on every server, also when they share one database: each server keeps its own
+  `pending-deposits/`.
+
+升级后服主会看到的变化：
+
+- 使用默认价格设置时，第 3、4、5 页背包的价格现在是 12100、13310、14641，比之前各少 1。
+- `config/remotebag.yml` 的 `sound` 设置中，`BLOCK_NOTE_BLOCK_PLING` 这类旧音效名称恢复可用。找不到对应音效的名称会在控制台警告一次。
+- 如果服务器在把恢复文件中的物品归还给玩家的途中崩溃，该文件现在会留在
+  `plugins/UltiTools/pluginConfig/UltiRemoteBag/pending-deposits/`，文件名以 `.yml.delivering` 结尾。其中的物品不会自动再次发放。
+  在你处理之前，每次启动都会在日志中列出该文件；处理步骤见 [README](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.1/README.md#items-whose-return-was-cut-short--归还中断的物品)。
+- README 原来的备份说明有误：没有写要先停止服务器，MySQL 部分写的数据表 `ulti_remote_bag` 也并不存在。如果你照做过，
+  升级前请确认备份里确实有背包数据。[更正后的清单](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.1/README.md#-faq)列出了全部数据表和目录。
+  即使共用数据库，也要在每台服务器上复制模块目录：各服务器的 `pending-deposits/` 是各自独立的。
 
 ### Changed
 
@@ -38,6 +81,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **The README feature list no longer says that bags are saved on close** (UltiKits/UltiRemoteBag#124). Changes are
   saved as they are made.
 - **README 的功能列表不再写“关闭时保存”**（UltiKits/UltiRemoteBag#124）。改动会在发生时立即保存。
+- **The README's backup advice now says to stop the server first** and names the tables, files and folders the module
+  really uses.
+- **README 的备份说明现在写明先停止服务器**，并列出模块实际使用的数据表、文件和目录。
 
 ## [4.0.0] - 2026-12-24
 
@@ -46,19 +92,20 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Before upgrading**, stop every server that shares the database and back it up. Update UltiTools-API to 7.8.0 and
   UltiRemoteBag on all of them, then start them. A server still on 3.0.0 can create the same bag page twice.
 - **New places that hold players' items; keep and back them up:** the table `remote_bag_refunds`, the folder
-  `plugins/UltiTools/pluginConfig/UltiRemoteBag/pending-deposits/`, and the rows of `remote_bag_claims`, including
+  `plugins/UltiTools/pluginConfig/UltiRemoteBag/pending-deposits/` on every server, and the rows of `remote_bag_claims`, including
   `store:identity`. Existing bags stay as they are and nothing has to be migrated by hand.
 - **When the console says “Automatic recovery pending”, do not give the items back by hand.** Start the server again
   with the same database; the module then checks whether the deposit was stored and returns it only if it was not.
-- **Before going back to 3.0.0**, let players collect what is owed to them and make sure `pending-deposits/` is empty.
+- **Before going back to 3.0.0**, let players collect what is owed to them and make sure `pending-deposits/` is empty
+  on every server.
   3.0.0 reads neither the refund table nor that folder, so items still waiting there are not handed out.
 - **升级前**，请停止共用数据库的全部服务器并备份数据库，在每台服务器上更新 UltiTools-API 到 7.8.0 和 UltiRemoteBag，再启动。
   仍在使用 3.0.0 的服务器可能重复创建同一页背包。
-- **以下新增位置存有玩家物品，请保留并一起备份：** 数据表 `remote_bag_refunds`、目录
-  `plugins/UltiTools/pluginConfig/UltiRemoteBag/pending-deposits/`，以及 `remote_bag_claims` 中的记录（包括 `store:identity`）。
+- **以下新增位置存有玩家物品，请保留并一起备份：** 数据表 `remote_bag_refunds`、
+  每台服务器上的 `plugins/UltiTools/pluginConfig/UltiRemoteBag/pending-deposits/`，以及 `remote_bag_claims` 中的记录（包括 `store:identity`）。
   已有背包不变，无需手动迁移。
 - **控制台提示「等待自动恢复」时，请勿手动补发物品。** 使用原来的数据库重新启动服务器，模块会核对物品是否已存入，只在没有存入时归还。
-- **换回 3.0.0 之前**，请先让玩家领完待归还的物品，并确认 `pending-deposits/` 为空。3.0.0 不读取退款表和该目录，
+- **换回 3.0.0 之前**，请先让玩家领完待归还的物品，并确认每台服务器的 `pending-deposits/` 都为空。3.0.0 不读取退款表和该目录，
   留在里面的物品不会发给玩家。
 
 ### Changed
