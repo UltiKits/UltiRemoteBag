@@ -474,41 +474,64 @@ the bag tables by hand while servers are running.
 
 #### Items whose return was cut short / 归还中断的物品
 
-If the server crashes while items are being given back, the module does not try again by itself: a second try could give
-the player the same items twice. The items are kept on record so that you can check. In the log, look for:
+Once a return is recorded as started, the module does not try it again by itself: a second try could give the player the
+same items twice. The record keeps the complete items until they are handed over, so if the server crashes before that,
+you can check and settle it. After the hand-over the items are removed from the record. If the server then crashes before
+it saves the player's inventory, there is nothing left to restore: hand out what is missing by hand, using the log, which
+names only the type and amount of each item. In the log, look for:
 
-- `About to give back to <player> ...: <items>. Record: <record>`: written before anything moves.
-- `Gave back to <player> ...`: the items were handed over and the record is settled. If the server crashed right after
-  this line, still check the inventory, because the server may not have saved it.
+- `About to give back to <player> ...: <items>. Record: <record>`: written before anything moves. If no later line about
+  this return follows, go by the state of the record, not by this line: the player may have left before the hand-over, or
+  another server may have dealt with it.
+- `Gave back to <player> ...`: the items were handed over. If the server crashed right after this line, still check the
+  inventory, because the server may not have saved it.
+- `Delivered bag refund <id> once. Receipt cleanup failed ...`: the items were handed over; only clearing the row failed.
 - `Giving items back to <player> ... did not finish: <items>`: written when a return breaks off, and at every start for each
   file that is still there.
 
 The record is either a file, `plugins/UltiTools/pluginConfig/UltiRemoteBag/pending-deposits/<token>.yml.delivering`, or a
 row of the table `remote_bag_refunds`. Both hold the complete items, with names and enchantments. A row in state `due` or
-`due:<version>` is still returned automatically; leave it alone. For a `.yml.delivering` file, or a row in state
-`closed:<token>` that still has `contents`, compare the player's inventory with the items in the log:
+`due:<version>` is still returned automatically; leave it alone. A row in state `paid` is settled.
+
+For a `.yml.delivering` file, or a row in state `closed:<token>` that still has `contents`, first look for a
+`Gave back to` or `Delivered bag refund` line for this return. If there is one and the server did not crash right after
+it, the items were already handed over: follow step 1, even if the player no longer has them, because they may have moved
+them elsewhere. Otherwise compare the player's inventory with the items in the log:
 
 1. **The player has the items:** delete the file. Leave a row as it is.
 2. **The player has none of them:** stop the server and back up the folder and the database. Rename the file back by
    removing `.delivering`, so that it ends in `.yml`; for a row, run
    `UPDATE remote_bag_refunds SET delivery='due' WHERE id='<id>' AND delivery LIKE 'closed:%';`. Start the server. The
    module gives the items back when the player is online. Do this once, and do not also give the items by hand.
+   With JSON storage, start the server once after the crash and stop it normally before you edit anything. Then change
+   the value of `"delivery"` from `"closed:<token>"` to `"due"` in
+   `plugins/UltiTools/data/UltiRemoteBag/remote_bag_refunds/<id>.json` instead of running the SQL statement.
 3. **The player has some of them:** give the missing ones by hand, then delete the file or leave the row as it is.
 
-服务器在归还物品的过程中崩溃时，模块不会自行重试，因为再试一次可能让玩家得到两份。物品会保留在记录中，供您核对。请在日志中查找：
+归还一旦记录为已开始，模块就不会自行重试，因为再试一次可能让玩家得到两份。物品发放之前，记录中会保留完整的物品；服务器在此之前崩溃时，
+您可以核对并处理。发放之后，记录中的物品会被清除。如果服务器随后在保存玩家物品栏之前崩溃，就没有记录可以恢复，只能根据日志手动补发缺少的物品，
+而日志只写明每种物品的类型和数量。请在日志中查找：
 
-- `即将把放入 … 但未存储的物品归还给 <player>：<items>。记录：<record>`：在移动任何物品之前写出。
-- `已将放入 … 但未存储的物品归还给 <player>`：物品已发放，记录已了结。如果服务器在这一行之后马上崩溃，仍请核对物品栏，因为服务器可能还没有保存玩家数据。
+- `即将把放入 … 但未存储的物品归还给 <player>：<items>。记录：<record>`：在移动任何物品之前写出。如果后面没有关于这次归还的其他日志，
+  请以记录的状态为准，不要只看这一行：玩家可能在发放前离开，也可能已由另一台服务器处理。
+- `已将放入 … 但未存储的物品归还给 <player>`：物品已发放。如果服务器在这一行之后马上崩溃，仍请核对物品栏，因为服务器可能还没有保存玩家数据。
+- `Delivered bag refund <id> once. Receipt cleanup failed ...`（此行只有英文）：物品已发放，只是清理该行失败。
 - `向 <player> 归还 … 的物品时未能完成：<items>`：归还中断时写出；文件仍在时，每次启动也会写出。
 
 记录是文件 `plugins/UltiTools/pluginConfig/UltiRemoteBag/pending-deposits/<token>.yml.delivering`，或数据表 `remote_bag_refunds`
-中的一行，两者都保存完整的物品（包括名称和附魔）。状态为 `due` 或 `due:<version>` 的行仍会自动归还，请不要处理。对于
-`.yml.delivering` 文件，或状态为 `closed:<token>` 且 `contents` 仍有内容的行，请将玩家物品栏与日志中的物品对照：
+中的一行，两者都保存完整的物品（包括名称和附魔）。状态为 `due` 或 `due:<version>` 的行仍会自动归还，请不要处理。
+状态为 `paid` 的行已经了结。
+
+对于 `.yml.delivering` 文件，或状态为 `closed:<token>` 且 `contents` 仍有内容的行，请先查找这次归还的 `已将放入 …` 或
+`Delivered bag refund` 日志。如果有，并且服务器没有紧接着崩溃，说明物品已经发过：即使玩家身上已经没有这些物品，也按第 1 种处理，
+因为玩家可能已把物品移到别处。否则，请将玩家物品栏与日志中的物品对照：
 
 1. **玩家已有这些物品：** 删除该文件；数据表中的行保持不变。
 2. **玩家一件也没有：** 停止服务器，备份该目录和数据库。把文件名末尾的 `.delivering` 去掉，使其以 `.yml` 结尾；如果是数据表中的行，执行
    `UPDATE remote_bag_refunds SET delivery='due' WHERE id='<id>' AND delivery LIKE 'closed:%';`。启动服务器后，模块会在玩家在线时归还。
    只做一次，并且不要再手动补发。
+   使用 JSON 存储时，请在崩溃后先启动一次服务器并正常停止，再修改文件：不执行 SQL，而是在
+   `plugins/UltiTools/data/UltiRemoteBag/remote_bag_refunds/<id>.json` 中把 `"delivery"` 的值从 `"closed:<token>"` 改为 `"due"`。
 3. **玩家只有一部分：** 手动补发缺少的物品，然后删除该文件；数据表中的行保持不变。
 
 ## 🔧 开发者 API
