@@ -454,6 +454,7 @@ class BagEditClaimTest {
         stolen.setRenewals(stolen.getRenewals() + 1);
         servers.claimStore().updateCounted(stolen);
 
+        serverA.passesWaitForTheirCalls(SharedDatabaseServers.HEALTHY_CALL_DEADLINE_MILLIS);
         serverA.advance(TIMEOUT_MS / 3 + 1);
         serverA.renewOffMainThread();
         serverA.runMainThread();

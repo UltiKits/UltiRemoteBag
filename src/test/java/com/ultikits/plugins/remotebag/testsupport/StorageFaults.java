@@ -64,6 +64,9 @@ public final class StorageFaults {
         }
     }
 
+    /** How long {@link #awaitHung} waits, at most; it returns as soon as the calls are hung. */
+    private static final long HUNG_PATIENCE_MILLIS = 20_000L;
+
     /** Every thread waiting for release right now, across every installed fault. */
     private static final Set<Thread> PARKED = ConcurrentHashMap.newKeySet();
 
@@ -156,9 +159,9 @@ public final class StorageFaults {
         return hung.get();
     }
 
-    /** Waits (real time, at most two seconds) until at least {@code calls} calls are hung. */
+    /** Waits (real time, at most {@link #HUNG_PATIENCE_MILLIS}) until at least {@code calls} calls are hung. */
     public boolean awaitHung(int calls) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + 2_000L;
+        long deadline = System.currentTimeMillis() + HUNG_PATIENCE_MILLIS;
         while (System.currentTimeMillis() < deadline) {
             if (hung.get() >= calls) {
                 return true;

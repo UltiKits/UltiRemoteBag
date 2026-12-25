@@ -588,6 +588,17 @@ public final class SharedDatabaseServers {
         }
 
         /**
+         * Lets every pass from now on wait up to {@code millis} for the renewals and writes it starts, instead of the
+         * 100 ms of this harness's fast tick. A pass retries a kept write only once the claim's renewal has answered,
+         * and leaves the rest to the next pass; so a test that runs one pass and relies on what it did must give that
+         * pass time for a slow renewal. The pass still returns as soon as its calls have answered. The call deadline
+         * bounds the wait as well.
+         */
+        public void passesWaitForTheirCalls(long millis) throws Exception {
+            UltiRemoteBagTestHelper.setField(claimService, "renewTickMillis", millis);
+        }
+
+        /**
          * Stops the automatic periodic background ticker while keeping a single-threaded {@code renewer}
          * executor in place, for cases that verify intermediate state before an explicit manual pass runs.
          */

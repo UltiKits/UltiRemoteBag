@@ -450,7 +450,10 @@ class BagStorageFailureTest {
 
         backgroundPass(serverA);
 
-        assertThat(servers.claimRow(ownerId(), 2).getRenewals()).as("page 2's claim was renewed").isGreaterThan(pageTwoBefore);
+        // The pass gives up waiting after its deadline, so page 2's renewal may still be running when it returns.
+        assertThat(waitUntil(() -> servers.claimRow(ownerId(), 2).getRenewals() > pageTwoBefore))
+                .as("page 2's claim was renewed").isTrue();
+        assertThat(claimsA.hungCalls()).as("while page 1's renewal still hung").isPositive();
         assertThat(messagesWithin(serverA, owner, 8_000L))
                 .as("page 1's hung renewal passes its deadline: that window turns read-only")
                 .contains("bag_storage_trouble_read_only");
@@ -2131,6 +2134,7 @@ class BagStorageFailureTest {
         released.setHolderToken("");
         released.setRenewals(released.getRenewals() + 1);
         servers.claimStore().updateCounted(released);
+        serverA.passesWaitForTheirCalls(SharedDatabaseServers.HEALTHY_CALL_DEADLINE_MILLIS);
         serverA.advance(TIMEOUT_MS / 3 + 1);
         renewOffMainThread(serverA);
         assertThat(serverA.mainThreadTasks).as("precondition: the notice is queued").isNotEmpty();
