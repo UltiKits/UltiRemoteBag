@@ -2580,13 +2580,14 @@ public class BagEditClaimService {
         tellWaitingContainer(write);
     }
 
-    // Local to the server that took the items. Keep the file until the receipt proves a commit
-    // or the holder is here to collect a proven rollback, even across another normal stop.
     /**
      * Added to a deposit file's name before its items are handed over. Only {@code *.yml} files are recovered, so a
      * file still carrying it after a crash is never handed over again by itself (UltiKits/UltiRemoteBag#119).
      */
     private static final String DELIVERING = ".delivering";
+
+    // Local to the server that took the items. Keep the file until the receipt proves a commit
+    // or the holder is here to collect a proven rollback, even across another normal stop.
     private final Set<Path> unreadableDeposits = ConcurrentHashMap.newKeySet();
     private final Map<Path, Deposit> recoveries = new ConcurrentHashMap<>();
 

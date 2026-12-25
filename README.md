@@ -478,7 +478,8 @@ If the server crashes while items are being given back, the module does not try 
 the player the same items twice. The items are kept on record so that you can check. In the log, look for:
 
 - `About to give back to <player> ...: <items>. Record: <record>`: written before anything moves.
-- `Gave back to <player> ...`: the items were handed over. If this line follows, nothing is owed.
+- `Gave back to <player> ...`: the items were handed over and the record is settled. If the server crashed right after
+  this line, still check the inventory, because the server may not have saved it.
 - `Giving items back to <player> ... did not finish: <items>`: written when a return breaks off, and at every start for each
   file that is still there.
 
@@ -497,7 +498,7 @@ row of the table `remote_bag_refunds`. Both hold the complete items, with names 
 服务器在归还物品的过程中崩溃时，模块不会自行重试，因为再试一次可能让玩家得到两份。物品会保留在记录中，供您核对。请在日志中查找：
 
 - `即将把放入 … 但未存储的物品归还给 <player>：<items>。记录：<record>`：在移动任何物品之前写出。
-- `已将放入 … 但未存储的物品归还给 <player>`：物品已发放。后面有这一行，就不欠玩家物品。
+- `已将放入 … 但未存储的物品归还给 <player>`：物品已发放，记录已了结。如果服务器在这一行之后马上崩溃，仍请核对物品栏，因为服务器可能还没有保存玩家数据。
 - `向 <player> 归还 … 的物品时未能完成：<items>`：归还中断时写出；文件仍在时，每次启动也会写出。
 
 记录是文件 `plugins/UltiTools/pluginConfig/UltiRemoteBag/pending-deposits/<token>.yml.delivering`，或数据表 `remote_bag_refunds`
