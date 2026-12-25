@@ -122,6 +122,74 @@ class SoundUtilTest {
         }
     }
 
+    @Test
+    @DisplayName("#122: a name that matches nothing is reported once; known, blank and switched-off names are not")
+    void anUnknownNameIsReportedOnce() {
+        java.util.List<String> reported = new java.util.ArrayList<>();
+        SoundUtil.reportUnknownNamesTo(reported::add);
+        try {
+            when(config.isSoundEnabled()).thenReturn(false);
+            when(config.getOpenSound()).thenReturn("NO_SUCH_SOUND");
+            SoundUtil.playOpenSound(player, config);
+            assertThat(reported).as("sounds are off").isEmpty();
+
+            when(config.isSoundEnabled()).thenReturn(true);
+            SoundUtil.playOpenSound(player, config);
+            SoundUtil.playOpenSound(player, config);
+            SoundUtil.playSound(player, "NO_SUCH_SOUND", 1.0f, 1.0f);
+            SoundUtil.playSound(player, "BLOCK_NOTE_BLOCK_PLING", 1.0f, 1.0f);
+            SoundUtil.playSound(player, " ", 1.0f, 1.0f);
+            SoundUtil.playSound(player, "ANOTHER_ONE", 1.0f, 1.0f);
+            assertThat(reported).containsExactly("NO_SUCH_SOUND", "ANOTHER_ONE");
+        } finally {
+            SoundUtil.reportUnknownNamesTo(name -> { });
+        }
+    }
+
+    // ==================== resolve ====================
+
+    @Nested
+    @DisplayName("resolve: dots and underscores are the same (#122)")
+    class Resolve {
+
+        @org.junit.jupiter.params.ParameterizedTest
+        @org.junit.jupiter.params.provider.CsvSource({
+                "BLOCK_NOTE_BLOCK_PLING, block.note_block.pling",
+                "block_note_block_pling, block.note_block.pling",
+                "block.note.block.pling, block.note_block.pling",
+                "minecraft:block.note_block.pling, block.note_block.pling",
+                "minecraft:block.note.block.pling, block.note_block.pling",
+                "BLOCK_ENDER_CHEST_OPEN, block.ender_chest.open",
+                "BLOCK_IRON_DOOR_CLOSE, block.iron_door.close",
+                // The four defaults keep their sounds.
+                "BLOCK_CHEST_OPEN, block.chest.open",
+                "BLOCK_CHEST_CLOSE, block.chest.close",
+                "ENTITY_PLAYER_LEVELUP, entity.player.levelup",
+                "ENTITY_VILLAGER_NO, entity.villager.no"
+        })
+        void findsTheSound(String written, String key) {
+            Sound expected = org.bukkit.Registry.SOUNDS.get(org.bukkit.NamespacedKey.minecraft(key));
+            assertThat(expected).as("control: the registry holds " + key).isNotNull();
+            assertThat(SoundUtil.resolve(written)).contains(expected);
+        }
+
+        @Test
+        @DisplayName("every sound is found by its old enum-style name, and by no other sound's")
+        void everySoundIsFoundByItsEnumStyleName() {
+            java.util.List<org.bukkit.NamespacedKey> keys = org.bukkit.Registry.SOUNDS.keyStream().toList();
+            assertThat(keys).as("control: a full registry").hasSizeGreaterThan(1000);
+            assertThat(keys).allSatisfy(key -> assertThat(
+                    SoundUtil.resolve(key.getKey().toUpperCase(java.util.Locale.ROOT).replace('.', '_')))
+                    .contains(org.bukkit.Registry.SOUNDS.get(key)));
+        }
+
+        @org.junit.jupiter.params.ParameterizedTest
+        @org.junit.jupiter.params.provider.ValueSource(strings = {"NO_SUCH_SOUND", "no such sound!", "a:b:c"})
+        void aNameThatMatchesNothingIsEmpty(String written) {
+            assertThat(SoundUtil.resolve(written)).isEmpty();
+        }
+    }
+
     // ==================== playSound(Player, String, RemoteBagConfig) ====================
 
     @Nested

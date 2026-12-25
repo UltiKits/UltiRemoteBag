@@ -26,6 +26,8 @@ import org.yaml.snakeyaml.DumperOptions;
 
 import java.io.StringReader;
 import java.io.StringWriter;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -701,6 +703,10 @@ public class RemoteBagService {
      * 计算购买第 N 个背包的价格
      * <p>
      * 如果启用价格递增，公式为：basePrice * (1 + priceIncreaseRate)^(n-1)
+     * <p>
+     * Calculated in decimal: in binary a whole price such as 12100 comes out a tiny bit above itself, and rounding
+     * up then charges 12101 (UltiKits/UltiRemoteBag#123). Real fractions round up; the result is capped at the
+     * largest {@code int}.
      *
      * @param bagNumber 背包编号（第几个背包）
      * @return 购买价格
@@ -710,9 +716,9 @@ public class RemoteBagService {
         if (!config.isPriceIncreaseEnabled() || bagNumber <= 1) {
             return basePrice;
         }
-        double rate = config.getPriceIncreaseRate();
-        double multiplier = Math.pow(1 + rate, bagNumber - 1);
-        return (int) Math.ceil(basePrice * multiplier);
+        BigDecimal multiplier = BigDecimal.ONE.add(BigDecimal.valueOf(config.getPriceIncreaseRate())).pow(bagNumber - 1);
+        return BigDecimal.valueOf(basePrice).multiply(multiplier).setScale(0, RoundingMode.CEILING)
+                .min(BigDecimal.valueOf(Integer.MAX_VALUE)).intValue();
     }
     
     /**

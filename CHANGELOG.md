@@ -5,6 +5,40 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 本文件记录本项目的所有重要更改，格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 
+## [Unreleased]
+
+### Changed
+
+- **Items owed to a player stay on record until they are handed over** (UltiKits/UltiRemoteBag#119). Before, a crash
+  between closing the record and filling the inventory lost the items of a recovery file. The file in
+  `pending-deposits/` is now renamed to `<token>.yml.delivering` first and deleted only afterwards. A file left over
+  after a crash is named in the log at every start and is never handed out again by itself. The log also lists the
+  items before a file or a row of `remote_bag_refunds` is handed over. The README explains how to settle what is left.
+- **欠玩家的物品在发放完成前会一直保留记录**（UltiKits/UltiRemoteBag#119）。此前服务器若在关闭记录之后、放入物品栏之前崩溃，恢复文件中的物品会丢失。
+  现在会先把 `pending-deposits/` 中的文件改名为 `<token>.yml.delivering`，发放后才删除。崩溃后留下的文件会在每次启动时写入日志，
+  且不会再次自动发放。发放恢复文件或 `remote_bag_refunds` 中的行之前，日志也会先列出物品。README 说明了如何处理留下的记录。
+
+### Fixed
+
+- **Page prices that are whole numbers are no longer one too high** (UltiKits/UltiRemoteBag#123). With the default
+  settings, pages 3, 4 and 5 now cost 12100, 13310 and 14641 instead of 12101, 13311 and 14642. Real fractions still
+  round up.
+- **本应为整数的背包页价格不再多收 1**（UltiKits/UltiRemoteBag#123）。默认设置下，第 3、4、5 页现在是 12100、13310、14641，
+  此前是 12101、13311、14642。真有小数时仍向上取整。
+- **Old sound names with an underscore inside a word work again** (UltiKits/UltiRemoteBag#122), for example
+  `BLOCK_NOTE_BLOCK_PLING`. A name that matches no sound is now named in one console warning, and a name with a space or
+  other invalid character no longer causes an error when it should play.
+- **单词内部带下划线的旧音效名称恢复可用**（UltiKits/UltiRemoteBag#122），例如 `BLOCK_NOTE_BLOCK_PLING`。找不到对应音效的名称现在会在控制台
+  警告一次；带空格等无效字符的名称不再在播放时报错。
+- **The comment above `default_pages` says what the setting does** (UltiKits/UltiRemoteBag#121): it is the highest page
+  a player without a page permission may reach, not a number of pages given. The comment now follows the server language,
+  and the old one in an existing `remotebag.yml` is replaced. Values are not changed.
+- **`default_pages` 上方的注释现在与实际作用一致**（UltiKits/UltiRemoteBag#121）：它是没有页数权限的玩家最多可以使用到第几页，不是赠送的页数。
+  注释现在跟随服务器语言，已有 `remotebag.yml` 中的旧注释会被替换，设置的值不变。
+- **The README feature list no longer says that bags are saved on close** (UltiKits/UltiRemoteBag#124). Changes are
+  saved as they are made.
+- **README 的功能列表不再写“关闭时保存”**（UltiKits/UltiRemoteBag#124）。改动会在发生时立即保存。
+
 ## [4.0.0] - 2026-12-24
 
 ### Upgrade notes

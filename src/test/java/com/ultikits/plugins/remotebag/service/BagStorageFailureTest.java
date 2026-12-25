@@ -1521,6 +1521,161 @@ class BagStorageFailureTest {
         assertThat(servers.total(Material.EMERALD, ownerId(), owner)).isEqualTo(2);
     }
 
+    @Test
+    @DisplayName("#119: a proven rollback stays on disk, under a name no start reads, until the items are handed over")
+    void aDepositStaysOnDiskUntilItsItemsAreHandedOver() throws Exception {
+        Path pending = stopWithDeposit("rollback");
+        Path deposit = onlyFile(pending);
+        java.util.concurrent.atomic.AtomicReference<Path> during = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<String> contents = new java.util.concurrent.atomic.AtomicReference<>();
+        org.mockito.Mockito.doAnswer(call -> {
+            during.set(onlyFile(pending));
+            contents.set(Files.readString(during.get()));
+            return null;
+        }).when(serverB.logger).warn(contains("Gave back to"));
+
+        recoverOn(serverB);
+        assertThat(serverB.awaitUntil("the deposit is handed over",
+                () -> count(owner.getInventory(), Material.EMERALD) == 1)).isTrue();
+
+        assertThat(during.get()).isEqualTo(delivering(deposit));
+        assertThat(contents.get()).contains("emerald");
+        assertThat(pending).as("nothing is left once it is delivered").isEmptyDirectory();
+        verify(serverB.logger).info(org.mockito.ArgumentMatchers.<String>argThat(line -> line != null
+                && line.contains("About to give back") && line.contains("EMERALD x1")
+                && line.contains(delivering(deposit).toString())));
+    }
+
+    @Test
+    @DisplayName("#119: a hand-over that breaks off keeps the file, names its items, and is never repeated")
+    void anInterruptedDepositHandOverIsKeptAndNeverRepeated() throws Exception {
+        Path pending = stopWithDeposit("rollback");
+        Path deposit = onlyFile(pending);
+        org.mockito.Mockito.doThrow(new IllegalStateException("broken off")).when(serverB.logger)
+                .warn(contains("Gave back to"));
+
+        recoverOn(serverB);
+        assertThat(serverB.awaitUntil("the interrupted hand-over",
+                () -> count(owner.getInventory(), Material.EMERALD) == 1)).isTrue();
+        serverB.join(owner);
+        serverB.runMainThread();
+
+        verify(serverB.logger).error(org.mockito.ArgumentMatchers.any(Throwable.class), unfinished(deposit));
+        assertThat(onlyFile(pending)).isEqualTo(delivering(deposit));
+        assertThat(Files.readString(delivering(deposit))).contains("emerald");
+
+        // The next start reports the file and leaves it alone.
+        serverB.claimService.shutdown();
+        Server restarted = servers.newServer("restarted");
+        recoverOn(restarted);
+        assertThat(restarted.awaitUntil("the kept file is reported", () -> loggedUnfinished(restarted, deposit))).isTrue();
+        restarted.join(owner);
+        restarted.runMainThread();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("never handed out twice").isOne();
+        assertThat(onlyFile(pending)).isEqualTo(delivering(deposit));
+    }
+
+    @Test
+    @DisplayName("#119: a file left by a crash is handed out only after an operator gives it its old name back")
+    void aLeftoverDepositIsHandedOutOnlyAfterTheOperatorRenamesIt() throws Exception {
+        Path pending = stopWithDeposit("rollback");
+        Path deposit = onlyFile(pending);
+        Files.move(deposit, delivering(deposit)); // As a crash right after the rename leaves it.
+
+        recoverOn(serverB);
+        assertThat(serverB.awaitUntil("the kept file is reported", () -> loggedUnfinished(serverB, deposit))).isTrue();
+        serverB.join(owner);
+        servers.awaitStorageCallsSettled();
+        serverB.runMainThread();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("not handed out by itself").isZero();
+        serverB.claimService.shutdown();
+
+        Files.move(delivering(deposit), deposit);
+        Server restarted = servers.newServer("restarted");
+        recoverOn(restarted);
+        assertThat(restarted.awaitUntil("handed out after the operator renamed it",
+                () -> count(owner.getInventory(), Material.EMERALD) == 1)).isTrue();
+        assertThat(pending).isEmptyDirectory();
+    }
+
+    @Test
+    @DisplayName("#119: a refund row's items are in the log before the hand-over, and again if it breaks off")
+    void aRefundRowsItemsAreLoggedBeforeAndAfterABrokenHandOver() throws Exception {
+        queueOfflineRefund();
+        var store = serverB.plugin.getDataOperator(RemoteBagRefund.class);
+        String record = "remote_bag_refunds " + store.getAll().getFirst().getId();
+        UltiRemoteBagTestHelper.setField(serverB.claimService, "bagText",
+                com.ultikits.plugins.remotebag.testsupport.BagTexts.in("en"));
+        AtomicBoolean announced = new AtomicBoolean();
+        org.mockito.Mockito.doAnswer(call -> {
+            announced.set(count(owner.getInventory(), Material.EMERALD) == 0
+                    && store.getAll().getFirst().getDelivery().startsWith("due"));
+            return null;
+        }).when(serverB.logger).info(org.mockito.ArgumentMatchers.<String>argThat(line -> line != null
+                && line.contains("About to give back") && line.contains("EMERALD x1") && line.contains(record)));
+        org.mockito.Mockito.doThrow(new IllegalStateException("broken off")).when(serverB.logger)
+                .warn(contains("Gave back to"));
+
+        serverB.runStorageCallsInline();
+        serverB.join(owner);
+        serverB.runMainThread();
+
+        assertThat(announced).as("logged before the row was closed and before any item moved").isTrue();
+        verify(serverB.logger).error(org.mockito.ArgumentMatchers.any(Throwable.class),
+                org.mockito.ArgumentMatchers.<String>argThat(line -> line != null && line.contains("did not finish")
+                        && line.contains("EMERALD x1") && line.contains(record)));
+        assertThat(store.getAll().getFirst().getDelivery()).startsWith("closed:");
+        assertThat(store.getAll().getFirst().getContents()).as("the row keeps the items").contains("emerald");
+        serverB.join(owner);
+        serverB.runMainThread();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("never handed out twice").isOne();
+
+        // What the README tells an operator to do once the player is known to have received nothing.
+        owner.getInventory().clear();
+        RemoteBagRefund reopened = store.getAll().getFirst();
+        reopened.setDelivery("due");
+        store.update(reopened);
+        serverA.runStorageCallsInline();
+        serverA.join(owner);
+        serverA.runMainThread();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("handed out after the operator reopened it").isOne();
+        assertThat(store.getAll().getFirst().getDelivery()).isEqualTo("paid");
+    }
+
+    /** Starts {@code server}'s claim service on the shared recovery folder, with the real English log lines. */
+    private void recoverOn(Server server) throws Exception {
+        server.claimService.shutdown();
+        org.mockito.Mockito.when(server.plugin.getResourceFolderPath()).thenReturn(dir.toString());
+        UltiRemoteBagTestHelper.setField(server.claimService, "bagText",
+                com.ultikits.plugins.remotebag.testsupport.BagTexts.in("en"));
+        server.startClaimService(100L);
+    }
+
+    private static Path onlyFile(Path directory) throws java.io.IOException {
+        try (var files = Files.list(directory)) {
+            List<Path> all = files.toList();
+            assertThat(all).hasSize(1);
+            return all.getFirst();
+        }
+    }
+
+    private static Path delivering(Path deposit) {
+        return deposit.resolveSibling(deposit.getFileName() + ".delivering");
+    }
+
+    private static String unfinished(Path deposit) {
+        return org.mockito.ArgumentMatchers.argThat(line -> line != null && line.contains("did not finish")
+                && line.contains("EMERALD x1") && line.contains(delivering(deposit).toString()));
+    }
+
+    private static boolean loggedUnfinished(Server server, Path deposit) {
+        return org.mockito.Mockito.mockingDetails(server.logger).getInvocations().stream()
+                .filter(call -> "error".equals(call.getMethod().getName()))
+                .map(call -> String.valueOf(call.getArguments()[call.getArguments().length - 1]))
+                .anyMatch(line -> line.contains("did not finish") && line.contains("EMERALD x1")
+                        && line.contains(delivering(deposit).toString()));
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
     @DisplayName("R2-4: disable with a save still running gives nothing back; the save landing afterwards leaves one emerald")

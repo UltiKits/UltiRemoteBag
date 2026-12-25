@@ -509,11 +509,32 @@ class RemoteBagServiceTest {
             // Bag 2: 10000 * 1.1^1 = 11000
             assertThat(service.calculatePrice(2)).isEqualTo(11000);
 
-            // Bag 3: 10000 * 1.1^2 = 12100 (Math.ceil may round up due to floating point)
-            assertThat(service.calculatePrice(3)).isEqualTo(12101);
+            // Bag 3: 10000 * 1.1^2 = 12100
+            assertThat(service.calculatePrice(3)).isEqualTo(12100);
 
-            // Bag 4: 10000 * 1.1^3 = 13310 (Math.ceil may round up due to floating point)
-            assertThat(service.calculatePrice(4)).isEqualTo(13311);
+            // Bag 4: 10000 * 1.1^3 = 13310
+            assertThat(service.calculatePrice(4)).isEqualTo(13310);
+        }
+
+        @org.junit.jupiter.params.ParameterizedTest(name = "base {0}, rate {1}, page {2} costs {3}")
+        @org.junit.jupiter.params.provider.CsvSource({
+                // Default settings: whole up to page 5, real fractions after that.
+                "10000, 0.1, 1, 10000", "10000, 0.1, 2, 11000", "10000, 0.1, 3, 12100", "10000, 0.1, 4, 13310",
+                "10000, 0.1, 5, 14641", "10000, 0.1, 6, 16106", "10000, 0.1, 7, 17716", "10000, 0.1, 10, 23580",
+                "100, 0.07, 2, 107", "100, 0.07, 3, 115", "1000, 0.2, 4, 1728", "1000, 0.2, 5, 2074",
+                "100, 0.15, 2, 115", "100, 0.15, 3, 133", "200, 0.05, 2, 210", "200, 0.05, 3, 221",
+                // 1000000002.000000001: a fraction too small for a double still rounds up.
+                "1000000000, 0.000000001, 3, 1000000003",
+                // Larger than an int: capped, as before.
+                "1000000000, 10, 100, 2147483647", "0, 0.1, 5, 0"
+        })
+        @DisplayName("#123: a whole price stays that number, a real fraction rounds up")
+        void wholePricesStayWhole(int base, double rate, int page, int expected) {
+            when(config.getBasePrice()).thenReturn(base);
+            when(config.isPriceIncreaseEnabled()).thenReturn(true);
+            when(config.getPriceIncreaseRate()).thenReturn(rate);
+
+            assertThat(service.calculatePrice(page)).isEqualTo(expected);
         }
 
         @Test

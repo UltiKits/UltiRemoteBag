@@ -32,9 +32,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 @DisplayName("config/remotebag.yml comments follow the server language (UltiRemoteBag#48)")
 class RemoteBagConfigCommentsTest {
 
-    /** Thirteen translated comments adopted in #48, plus content_rows (#38); require_manual_save (#37)
+    /** Thirteen translated comments adopted in #48, plus content_rows (#38) and default_pages (#121); require_manual_save (#37)
      * is a removed key now and comments nothing. */
-    private static final int TOKEN_COMMENTS = 14;
+    private static final int TOKEN_COMMENTS = 15;
 
     @TempDir
     Path tempDir;
@@ -79,6 +79,16 @@ class RemoteBagConfigCommentsTest {
             assertThat(containsHan(e.getValue())).as("the comment of " + e.getKey()).isFalse();
         }
         assertThat(tokens).isEqualTo(TOKEN_COMMENTS);
+    }
+
+    @Test
+    @DisplayName("#121: default_pages is described as a limit, and the old wording is known so an upgraded file is corrected")
+    void defaultPagesIsDescribedAsALimit() throws Exception {
+        assertThat(RemoteBagConfig.class.getDeclaredField("defaultPages").getAnnotation(ConfigEntry.class)
+                .previousComments()).containsExactly("Default number of bag pages for new players");
+        String key = "remotebag.config.comment.default_pages";
+        assertThat(CatalogueText.entries("en").get(key)).contains("a limit", "still bought or created");
+        assertThat(CatalogueText.entries("zh").get(key)).contains("上限", "仍需购买或创建");
     }
 
     private static boolean containsHan(String text) {

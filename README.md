@@ -9,7 +9,7 @@
 ### 核心功能
 
 - 🎒 **多页背包系统** - 每个玩家可拥有多个背包页，每页默认 45 个槽位，可配置为 9–54 个槽位
-- 💾 **Save on close / 关闭时保存** - Save contents when closing a page in edit mode. 编辑模式下关闭页面时保存内容。
+- 💾 **Saved as you go / 改动即保存** - Every change in an open page is saved when it is made; closing only waits for the last one. 编辑模式下每次改动都会立即保存，关闭页面只是等待最后一次写入完成。
 - 🔐 **背包锁定机制** - 防止并发访问冲突，支持编辑/只读模式
 - 📊 **物品统计** - 在 GUI 中显示物品数量和槽位占用
 
@@ -69,7 +69,7 @@ every other removed key. `/bag save` still works on your own open page and answe
 
 ```yaml
 # 基础配置
-default_pages: 1                # Fallback page limit when no page permission matches (1-100)
+default_pages: 1                # Highest page without a page permission; a limit, pages are not given (1-100) / 没有页数权限时的页数上限，不是赠送的页数
 max_pages: 10                   # 最大背包页数 (1-100)
 content_rows: 5                 # 每页储物行数 (1-6，每行9格，默认45格)
 
@@ -99,6 +99,15 @@ lock:
   timeout_seconds: 300          # 锁超时时间（秒，10-3600）
   notify_readonly_viewers: true # 通知只读查看者
 ```
+
+### Sound names / 音效名称
+
+A `sound.*` name can be the current key (`block.note_block.pling`, with or without `minecraft:`) or the old spelling
+(`BLOCK_NOTE_BLOCK_PLING`); dots and underscores count as the same. A name that matches no sound plays nothing and is
+named in one console warning.
+
+`sound.*` 可以填写现在的键名（`block.note_block.pling`，可带 `minecraft:`），也可以填写旧写法（`BLOCK_NOTE_BLOCK_PLING`），
+点和下划线视为相同。找不到对应音效时不会播放，控制台会给出一次警告并写明该名称。
 
 ### Page capacity / 每页容量
 
@@ -173,6 +182,8 @@ back, empty the sixth row of every page on this version.
 
 默认开启 `permission_based_pages`。插件从 `max_pages` 向下查找玩家拥有的最高页数权限。
 没有匹配的权限时，页数上限取 `default_pages`（默认 1）。这不会授予 `ultibag.pages.1` 或 `ultibag.use`。
+`default_pages` 是上限，不是赠送的页数：第 1 页之后的页仍需购买或创建。
+`default_pages` is a limit, not a number of pages given: pages after the first are still bought or created.
 因此，默认配置下只需授予 `ultibag.use`，玩家即可使用第 1 页。
 
 ### 管理员权限
@@ -370,6 +381,8 @@ the bag tables by hand while servers are running.
   A committed deposit stays in the bag. If recovery proves a rollback, the original server returns the
   items when the player is online there. Shutdown can take about 13 seconds if storage does not respond.
   **Do not reimburse a pending deposit manually**, even if a player joins before the database responds.
+  A file ending in `.yml.delivering` is no longer pending: see
+  [Items whose return was cut short](#items-whose-return-was-cut-short--归还中断的物品).
 - **Crash or recovery file write failure.** A crash can lose an unsaved deposit or leave a withdrawal in both
   inventories. “Could not save the recovery file” means the module could not queue automatic recovery for that
   deposit. The database write may still have committed. Check the original database before taking action.
@@ -384,7 +397,8 @@ the bag tables by hand while servers are running.
   A closed row can retain item data if both attempts fail. Do not reimburse again because of a cleanup
   warning. Keep both closed and paid IDs so a delayed retry cannot issue the same refund again. If the database is
   unavailable during release or the server crashes during delivery, check the inventory and return logs
-  before intervening. A claim token alone does not prove that inventory delivery finished.
+  before intervening. A claim token alone does not prove that inventory delivery finished. See
+  [Items whose return was cut short](#items-whose-return-was-cut-short--归还中断的物品).
 - **A protection plugin can cancel a refund drop.** If returned items do not fit in the player's inventory and a
   third-party plugin cancels their `ItemSpawnEvent`, they may be lost; UltiRemoteBag does not bypass that protection
   (see also [UltiTools-Reborn#1215](https://github.com/UltiKits/UltiTools-Reborn/issues/1215)).
@@ -452,11 +466,73 @@ the bag tables by hand while servers are running.
 本服务器的会话且计数器仍是其最后确认的值时推进计数器，再在页面仍是窗口读取时的内容时写入页面，并记录这次保存已写入；因此在 SQLite 和 MySQL 上，
 保存只会在本服务器持有该页占用时生效，无论它多晚执行——另一台服务器接手之后，被耽搁的保存不会写入任何内容；报告了数据库错误的保存是否实际已写入，
 从这条记录中读取而不是猜测：重试和占用丢失后的放弃都只在该保存的事务结束后读取（占用行的锁保证这一顺序）；模块停止时，在先锁定占用行的事务中读取，因此会等待仍在数据库上运行的保存（MySQL 的 `socketTimeout` 可能放弃一个随后被数据库提交的保存）。在停止期限内无法判定的存入暂不归还，模块会尝试写入恢复文件。MySQL 读取得不到响应时，框架会在
-`plugins/UltiTools/config.yml` 的 `mysql.socketTimeout`（默认 30000 毫秒，修改后需重启）到期后结束这次调用，因此半开连接不会一直等到 TCP keep-alive；使用 TLS 时，关闭连接可能再等一个超时，默认设置下合计约 60 秒；不要设为 0，那会取消限制。连续两次连接失败后，框架会在 `mysql.failFastMillis`（默认 5000 毫秒）内直接拒绝新的连接请求，之后放行一次请求试探数据库是否恢复；模块停止时最后的保存重试也最多五秒，因此恰好在停服时恢复的数据库可能赶不上，这些保存按停服时未能写入的保存处理；设为 0 可关闭这段拒绝时间，此时每次请求最多等待 `mysql.connectionTimeout`；修改后需重启。保存进行中断开的连接还会让该页的占用行在数据库上保持锁定，直到数据库丢弃该会话，期间任何服务器都无法接手该页——结束这种失效会话并释放其锁的是 MySQL 的 `wait_timeout`（默认 28800 秒，即八小时），请将其设为适中的值；`innodb_lock_wait_timeout` 只限制其他服务器每次等待该锁的时长。升级无需迁移。已知限制（均为罕见情况，均会记录日志）。运维建议：让共享数据库保持响应迅速、与每台服务器之间低延迟；不要把 `mysql.socketTimeout` 设为 0，并为 MySQL 设置适中的 `wait_timeout`；共享数据库的所有服务器一起升级；服务器运行时不要手动编辑背包数据表。一、本模块以外的写入者（滚动升级期间仍运行旧版本模块的服务器、写 `remote_bags` 的其他插件、手动编辑数据表）在窗口打开时改动该页：保存被拒绝、放入的物品归还，但该会话中取出的物品可能出现两份。二、取得编辑占用时数据库非常慢：占用调用等待超过约两秒后，只有随后的页面内容读取成功才会只读打开（内容读取超时则拒绝打开）；如果这次缓慢的占用调用在玩家迅速重新打开同一页之后才完成，重新打开的窗口可能失去占用，在罕见情况下玩家从中取出的物品可能出现两份。三、某台服务器与其他服务器仍可访问的数据库断开整整一个 `lock.timeout_seconds`（或整个服务器进程冻结这么久）：另一台服务器接手该页；断开的服务器在第一次续期失败时窗口变为只读，数据库恢复后归还放入的物品，自上次保存到变为只读之间（断开后最多约半个超时）取出的物品可能出现两份。四、正常停服时如日志提示“等待自动恢复”，请保留模块的 `pending-deposits/` 目录、`remote_bag_claims` 中的 `store:identity` 和保存回执，使用原 SQLite 或 MySQL 数据库重启。切换到其他数据库或回退到 JSON 时恢复会暂停。已提交的物品留在背包中，确认未提交的物品在玩家于本服在线时归还。自动恢复完成前请勿手动补发。崩溃可能导致未保存的存入丢失或取出物品重复。若提示“无法写入恢复文件”，此次存入无法自动恢复，但仍可能已提交。补发前须核对原数据库、物品栏、待恢复文件和归还日志，确认物品丢失且没有待处理的自动归还。正常停服时，写入或释放退款最多额外等待两秒，总等待时间约 13 秒。
-五、已确认的离线退款单独存入 `remote_bag_refunds`。存储可用时，正常重启后仍可在使用同一数据库的任一服务器领取。若退款在登录检查后才写入，服务器约每十秒为在线玩家补查一次。领取操作在后台完成，若数据库响应丢失，服务器会核对本次领取的唯一令牌后再发放。若发放前玩家离线或服务器正常停止，服务器会释放未发放的退款，供再次领取。`closed:<token>` 状态禁止再次领取。发放后，服务器清除物品数据并将记录标记为 `paid`。清理失败时会重试一次并记录结果。若两次清理均失败，已关闭的记录可能保留物品数据。请勿因清理警告再次补偿，请保留已关闭和已领取的记录，以免延迟重试重复退款。释放时数据库不可用或发放期间服务器崩溃时，仅凭领取令牌无法确认玩家是否已收到物品。若停服时无法确认写入或发放报错，手动补偿前请核对背包、退款记录、发放日志和玩家物品栏。`due` 或 `due:<version>` 状态的退款仍可能自动发放。
+`plugins/UltiTools/config.yml` 的 `mysql.socketTimeout`（默认 30000 毫秒，修改后需重启）到期后结束这次调用，因此半开连接不会一直等到 TCP keep-alive；使用 TLS 时，关闭连接可能再等一个超时，默认设置下合计约 60 秒；不要设为 0，那会取消限制。连续两次连接失败后，框架会在 `mysql.failFastMillis`（默认 5000 毫秒）内直接拒绝新的连接请求，之后放行一次请求试探数据库是否恢复；模块停止时最后的保存重试也最多五秒，因此恰好在停服时恢复的数据库可能赶不上，这些保存按停服时未能写入的保存处理；设为 0 可关闭这段拒绝时间，此时每次请求最多等待 `mysql.connectionTimeout`；修改后需重启。保存进行中断开的连接还会让该页的占用行在数据库上保持锁定，直到数据库丢弃该会话，期间任何服务器都无法接手该页——结束这种失效会话并释放其锁的是 MySQL 的 `wait_timeout`（默认 28800 秒，即八小时），请将其设为适中的值；`innodb_lock_wait_timeout` 只限制其他服务器每次等待该锁的时长。升级无需迁移。已知限制（均为罕见情况，均会记录日志）。运维建议：让共享数据库保持响应迅速、与每台服务器之间低延迟；不要把 `mysql.socketTimeout` 设为 0，并为 MySQL 设置适中的 `wait_timeout`；共享数据库的所有服务器一起升级；服务器运行时不要手动编辑背包数据表。一、本模块以外的写入者（滚动升级期间仍运行旧版本模块的服务器、写 `remote_bags` 的其他插件、手动编辑数据表）在窗口打开时改动该页：保存被拒绝、放入的物品归还，但该会话中取出的物品可能出现两份。二、取得编辑占用时数据库非常慢：占用调用等待超过约两秒后，只有随后的页面内容读取成功才会只读打开（内容读取超时则拒绝打开）；如果这次缓慢的占用调用在玩家迅速重新打开同一页之后才完成，重新打开的窗口可能失去占用，在罕见情况下玩家从中取出的物品可能出现两份。三、某台服务器与其他服务器仍可访问的数据库断开整整一个 `lock.timeout_seconds`（或整个服务器进程冻结这么久）：另一台服务器接手该页；断开的服务器在第一次续期失败时窗口变为只读，数据库恢复后归还放入的物品，自上次保存到变为只读之间（断开后最多约半个超时）取出的物品可能出现两份。四、正常停服时如日志提示“等待自动恢复”，请保留模块的 `pending-deposits/` 目录、`remote_bag_claims` 中的 `store:identity` 和保存回执，使用原 SQLite 或 MySQL 数据库重启。切换到其他数据库或回退到 JSON 时恢复会暂停。已提交的物品留在背包中，确认未提交的物品在玩家于本服在线时归还。自动恢复完成前请勿手动补发。以 `.yml.delivering` 结尾的文件不再自动处理，见下文“归还中断的物品”。崩溃可能导致未保存的存入丢失或取出物品重复。若提示“无法写入恢复文件”，此次存入无法自动恢复，但仍可能已提交。补发前须核对原数据库、物品栏、待恢复文件和归还日志，确认物品丢失且没有待处理的自动归还。正常停服时，写入或释放退款最多额外等待两秒，总等待时间约 13 秒。
+五、已确认的离线退款单独存入 `remote_bag_refunds`。存储可用时，正常重启后仍可在使用同一数据库的任一服务器领取。若退款在登录检查后才写入，服务器约每十秒为在线玩家补查一次。领取操作在后台完成，若数据库响应丢失，服务器会核对本次领取的唯一令牌后再发放。若发放前玩家离线或服务器正常停止，服务器会释放未发放的退款，供再次领取。`closed:<token>` 状态禁止再次领取。发放后，服务器清除物品数据并将记录标记为 `paid`。清理失败时会重试一次并记录结果。若两次清理均失败，已关闭的记录可能保留物品数据。请勿因清理警告再次补偿，请保留已关闭和已领取的记录，以免延迟重试重复退款。释放时数据库不可用或发放期间服务器崩溃时，仅凭领取令牌无法确认玩家是否已收到物品。若停服时无法确认写入或发放报错，手动补偿前请核对背包、退款记录、发放日志和玩家物品栏，处理步骤见下文“归还中断的物品”。`due` 或 `due:<version>` 状态的退款仍可能自动发放。
 六、两条技术说明：MySQL 上页面内容的比较遵循列的排序规则（不区分大小写）；JSON 存储只属于一台服务器，其占用检查与页面写入不在同一个事务中，单台服务器上没有影响。
 七、SQLite 断电：框架默认 `sqlite.synchronous: NORMAL`，保存在服务器进程崩溃后仍然有效，但断电或操作系统崩溃可能撤销最后几次提交，刚取出或放入的物品可能出现两份或丢失。需要每次保存都先落盘时，在 `plugins/UltiTools/config.yml` 中设置 `sqlite.synchronous: FULL` 并重启。
 八、以编辑模式打开的背包页，点击窗口外不能丢出光标上的物品：框架会拒绝这次点击，物品留在光标上；该页打开期间转为只读后仍是如此。请先放回自己的物品栏，或关闭页面后再丢弃。打开时就是只读的页面不受影响。
+
+#### Items whose return was cut short / 归还中断的物品
+
+Once a return is recorded as started, the module does not try it again by itself: a second try could give the player the
+same items twice. The record keeps the complete items until they are handed over, so if the server crashes before that,
+you can check and settle it. After the hand-over the items are removed from the record. If the server then crashes before
+it saves the player's inventory, there is nothing left to restore: hand out what is missing by hand, using the log, which
+names only the type and amount of each item. In the log, look for:
+
+- `About to give back to <player> ...: <items>. Record: <record>`: written before anything moves. If no later line about
+  this return follows, go by the state of the record, not by this line: the player may have left before the hand-over, or
+  another server may have dealt with it.
+- `Gave back to <player> ...`: the items were handed over. If the server crashed right after this line, still check the
+  inventory, because the server may not have saved it.
+- `Delivered bag refund <id> once. Receipt cleanup failed ...`: the items were handed over; only clearing the row failed.
+- `Giving items back to <player> ... did not finish: <items>`: written when a return breaks off, and at every start for each
+  file that is still there.
+
+The record is either a file, `plugins/UltiTools/pluginConfig/UltiRemoteBag/pending-deposits/<token>.yml.delivering`, or a
+row of the table `remote_bag_refunds`. Both hold the complete items, with names and enchantments. A row in state `due` or
+`due:<version>` is still returned automatically; leave it alone. A row in state `paid` is settled.
+
+For a `.yml.delivering` file, or a row in state `closed:<token>` that still has `contents`, first look for a
+`Gave back to` or `Delivered bag refund` line for this return. If there is one and the server did not crash right after
+it, the items were already handed over: follow step 1, even if the player no longer has them, because they may have moved
+them elsewhere. Otherwise compare the player's inventory with the items in the log:
+
+1. **The player has the items:** delete the file. Leave a row as it is.
+2. **The player has none of them:** stop the server and back up the folder and the database. Rename the file back by
+   removing `.delivering`, so that it ends in `.yml`; for a row, run
+   `UPDATE remote_bag_refunds SET delivery='due' WHERE id='<id>' AND delivery LIKE 'closed:%';`. Start the server. The
+   module gives the items back when the player is online. Do this once, and do not also give the items by hand.
+   With JSON storage, start the server once after the crash and stop it normally before you edit anything. Then change
+   the value of `"delivery"` from `"closed:<token>"` to `"due"` in
+   `plugins/UltiTools/data/UltiRemoteBag/remote_bag_refunds/<id>.json` instead of running the SQL statement.
+3. **The player has some of them:** give the missing ones by hand, then delete the file or leave the row as it is.
+
+归还一旦记录为已开始，模块就不会自行重试，因为再试一次可能让玩家得到两份。物品发放之前，记录中会保留完整的物品；服务器在此之前崩溃时，
+您可以核对并处理。发放之后，记录中的物品会被清除。如果服务器随后在保存玩家物品栏之前崩溃，就没有记录可以恢复，只能根据日志手动补发缺少的物品，
+而日志只写明每种物品的类型和数量。请在日志中查找：
+
+- `即将把放入 … 但未存储的物品归还给 <player>：<items>。记录：<record>`：在移动任何物品之前写出。如果后面没有关于这次归还的其他日志，
+  请以记录的状态为准，不要只看这一行：玩家可能在发放前离开，也可能已由另一台服务器处理。
+- `已将放入 … 但未存储的物品归还给 <player>`：物品已发放。如果服务器在这一行之后马上崩溃，仍请核对物品栏，因为服务器可能还没有保存玩家数据。
+- `Delivered bag refund <id> once. Receipt cleanup failed ...`（此行只有英文）：物品已发放，只是清理该行失败。
+- `向 <player> 归还 … 的物品时未能完成：<items>`：归还中断时写出；文件仍在时，每次启动也会写出。
+
+记录是文件 `plugins/UltiTools/pluginConfig/UltiRemoteBag/pending-deposits/<token>.yml.delivering`，或数据表 `remote_bag_refunds`
+中的一行，两者都保存完整的物品（包括名称和附魔）。状态为 `due` 或 `due:<version>` 的行仍会自动归还，请不要处理。
+状态为 `paid` 的行已经了结。
+
+对于 `.yml.delivering` 文件，或状态为 `closed:<token>` 且 `contents` 仍有内容的行，请先查找这次归还的 `已将放入 …` 或
+`Delivered bag refund` 日志。如果有，并且服务器没有紧接着崩溃，说明物品已经发过：即使玩家身上已经没有这些物品，也按第 1 种处理，
+因为玩家可能已把物品移到别处。否则，请将玩家物品栏与日志中的物品对照：
+
+1. **玩家已有这些物品：** 删除该文件；数据表中的行保持不变。
+2. **玩家一件也没有：** 停止服务器，备份该目录和数据库。把文件名末尾的 `.delivering` 去掉，使其以 `.yml` 结尾；如果是数据表中的行，执行
+   `UPDATE remote_bag_refunds SET delivery='due' WHERE id='<id>' AND delivery LIKE 'closed:%';`。启动服务器后，模块会在玩家在线时归还。
+   只做一次，并且不要再手动补发。
+   使用 JSON 存储时，请在崩溃后先启动一次服务器并正常停止，再修改文件：不执行 SQL，而是在
+   `plugins/UltiTools/data/UltiRemoteBag/remote_bag_refunds/<id>.json` 中把 `"delivery"` 的值从 `"closed:<token>"` 改为 `"due"`。
+3. **玩家只有一部分：** 手动补发缺少的物品，然后删除该文件；数据表中的行保持不变。
 
 ## 🔧 开发者 API
 
