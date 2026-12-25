@@ -17,6 +17,7 @@ import com.ultikits.ultitools.scheduling.TaskHandle;
 import com.ultikits.ultitools.text.Text;
 import com.ultikits.ultitools.ui.Ack;
 import com.ultikits.ultitools.ui.BindingMode;
+import com.ultikits.ultitools.ui.CloseReason;
 import com.ultikits.ultitools.ui.CommitOutcome;
 import com.ultikits.ultitools.ui.ContainerChange;
 import com.ultikits.ultitools.ui.ContainerSnapshot;
@@ -638,7 +639,7 @@ public final class RemoteBagContentGUI {
         setIcon(grid, GridSlot.of(toolbar, MODE_COLUMN), modeIndicator());
         setIcon(grid, GridSlot.of(toolbar, CLOSE_COLUMN), GridItem.of(ItemSpec.builder(Material.RED_STAINED_GLASS_PANE)
                 .name(bagText.text("btn_close"))
-                .lore(List.of(bagText.text("lore_close_save"))).build(), click -> closeWindow()));
+                .lore(List.of(bagText.text("lore_close_save"))).build(), click -> closeButtonClicked()));
         return grid.build();
     }
 
@@ -811,7 +812,6 @@ public final class RemoteBagContentGUI {
             }
             if (state == AsyncWaitOutcome.WRITTEN) {
                 if (reportedOutcomeWriteIds.add(writeId)) {
-                    SoundUtil.playCloseSound(viewer, config);
                     bagText.send(viewer, "msg_bag_saved");
                 }
             } else if (state == AsyncWaitOutcome.TIMED_OUT) {
@@ -919,9 +919,26 @@ public final class RemoteBagContentGUI {
 
     // ==================== Closing ====================
 
-    /** The UI service's result for this window: whatever ended it, the window is settled once. */
+    /**
+     * The UI service's result for this window: whatever ended it, the window is settled once. The close sound plays
+     * only when the player closed the page, not when the module, another plugin, a quit or an unload ended it.
+     */
     private void sessionSettled(UiResult<Ack> result, Throwable failure) {
+        boolean closedByPlayer = !ended && result instanceof UiResult.Closed<Ack> closed
+                && closed.reason() == CloseReason.PLAYER;
         settleClose();
+        if (closedByPlayer) {
+            SoundUtil.playCloseSound(viewer, config);
+        }
+    }
+
+    /** The Close button: the player closes the page, but the UI service reports it as closed by code. */
+    private void closeButtonClicked() {
+        boolean open = !ended;
+        closeWindow();
+        if (open) {
+            SoundUtil.playCloseSound(viewer, config);
+        }
     }
 
     /**
@@ -1262,9 +1279,6 @@ public final class RemoteBagContentGUI {
             }
             if (!reportedOutcomeWriteIds.add(writeId)) {
                 return;
-            }
-            if (saveRequestedWriteIds.contains(writeId)) {
-                SoundUtil.playCloseSound(viewer, config);
             }
             bagText.send(viewer, "msg_bag_saved");
             return;
