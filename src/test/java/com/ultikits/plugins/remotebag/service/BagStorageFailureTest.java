@@ -1629,6 +1629,17 @@ class BagStorageFailureTest {
         serverB.join(owner);
         serverB.runMainThread();
         assertThat(count(owner.getInventory(), Material.EMERALD)).as("never handed out twice").isOne();
+
+        // What the README tells an operator to do once the player is known to have received nothing.
+        owner.getInventory().clear();
+        RemoteBagRefund reopened = store.getAll().getFirst();
+        reopened.setDelivery("due");
+        store.update(reopened);
+        serverA.runStorageCallsInline();
+        serverA.join(owner);
+        serverA.runMainThread();
+        assertThat(count(owner.getInventory(), Material.EMERALD)).as("handed out after the operator reopened it").isOne();
+        assertThat(store.getAll().getFirst().getDelivery()).isEqualTo("paid");
     }
 
     /** Starts {@code server}'s claim service on the shared recovery folder, with the real English log lines. */
