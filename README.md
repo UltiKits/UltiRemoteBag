@@ -109,6 +109,11 @@ named in one console warning.
 `sound.*` 可以填写现在的键名（`block.note_block.pling`，可带 `minecraft:`），也可以填写旧写法（`BLOCK_NOTE_BLOCK_PLING`），
 点和下划线视为相同。找不到对应音效时不会播放，控制台会给出一次警告并写明该名称。
 
+`sound.close` plays once when a player closes a bag page with Escape or the Close button. It does not play when Save is
+clicked, when the player turns screens or goes back to the bag list, or when the bag list is closed.
+
+玩家按 Esc 或点击关闭按钮关闭背包页时，`sound.close` 播放一次。点击保存、翻页、返回背包列表或关闭背包列表时不播放。
+
 ### Page capacity / 每页容量
 
 `content_rows` controls real storage capacity, from 1 to 6 rows (9–54 slots), default 5 (45 slots).

@@ -108,8 +108,8 @@ class RemoteBagMainGUITest {
     @CsvSource({"44,false", "45,false", "46,false", "89,false", "90,false",
                 "44,true", "45,true", "46,true", "89,true", "90,true"})
     void offerOccupiesOneGridSlot(int count, boolean paid) throws Exception {
-        when(servers.config().getMaxPages()).thenReturn(count + 1);
-        when(servers.config().isPermissionBasedPages()).thenReturn(false);
+        servers.config().setMaxPages(count + 1);
+        servers.config().setPermissionBasedPages(false);
         Plugin vault = paid ? registerVaultEconomy(mockEconomy(1_000_000_000d)) : null;
         try {
             openWithPages(count);
@@ -133,8 +133,8 @@ class RemoteBagMainGUITest {
 
     @Test
     void fullScreenAtLimitHasNoNextButton() {
-        when(servers.config().getMaxPages()).thenReturn(45);
-        when(servers.config().isPermissionBasedPages()).thenReturn(false);
+        servers.config().setMaxPages(45);
+        servers.config().setPermissionBasedPages(false);
         openWithPages(45);
         assertThat(shown(50) == null || shown(50).getType() == Material.AIR).isTrue();
     }
@@ -311,8 +311,8 @@ class RemoteBagMainGUITest {
 
     private void checkStaleOffer(boolean pageAdded) throws Exception {
         owner.addAttachment(MockBukkit.createMockPlugin("PermsQuote" + NAME_SEQ.get()), "ultibag.pages.3", true);
-        when(servers.config().isPriceIncreaseEnabled()).thenReturn(false);
-        when(servers.config().getBasePrice()).thenReturn(100);
+        servers.config().setPriceIncreaseEnabled(false);
+        servers.config().setBasePrice(100);
         Economy economy = mockEconomy(1_000d);
         Plugin vault = registerVaultEconomy(economy);
         try {
@@ -321,7 +321,7 @@ class RemoteBagMainGUITest {
             if (pageAdded) {
                 servers.seedPage(owner.getUniqueId(), 2, new ItemStack[54]);
             } else {
-                when(servers.config().getBasePrice()).thenReturn(500);
+                servers.config().setBasePrice(500);
             }
             click(1);
 

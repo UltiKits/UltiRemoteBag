@@ -21,7 +21,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockbukkit.mockbukkit.ServerMock;
 import org.mockbukkit.mockbukkit.entity.PlayerMock;
 
-import static org.mockito.Mockito.lenient;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -254,9 +253,8 @@ class ConfigurablePageCapacityTest {
 
     // ==================== Harness helpers ====================
 
-    /** The harness config is a mock: its capacity is what this stub says (rows of nine). */
     private void setCapacityRows(int rows) {
-        lenient().when(config.getPageCapacity()).thenReturn(rows * RemoteBagConfig.SLOTS_PER_ROW);
+        config.setContentRows(rows);
     }
 
     private static ItemStack[] emptyPage() {

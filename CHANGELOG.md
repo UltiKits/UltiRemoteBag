@@ -5,6 +5,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 本文件记录本项目的所有重要更改，格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 
+## [Unreleased]
+
+### Fixed
+
+- **The close sound plays again when a player closes a bag page** (UltiKits/UltiRemoteBag#120), with Escape or the Close
+  button, once per close, now also for a read-only page. Since 3.0.0 it played only after a click on Save. Save itself no
+  longer plays it, because the page stays open; the chat message still says that the bag was saved. Turning screens,
+  going back to the bag list and closing the list stay silent.
+- **玩家关闭背包页时重新播放关闭音效**（UltiKits/UltiRemoteBag#120）：按 Esc 或点击关闭按钮都会播放，每次关闭只响一次，只读页面现在也会播放。
+  从 3.0.0 起，只有点击保存后才会播放。现在点击保存不再播放，因为页面仍然开着；聊天栏仍会提示背包已保存。
+  翻页、返回背包列表和关闭列表时都不播放。
+
 ## [4.0.1] - 2026-12-25
 
 Requires UltiTools-API 7.8.0 or later. To update from 4.0.0, stop the server, replace the module JAR and start it again;

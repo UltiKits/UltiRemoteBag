@@ -255,6 +255,7 @@ class BagEditClaimStateMachineTest {
         String myToken = serverA.claimService.tokenOf(ownerId(), PAGE);
         assertThat(myToken).as("precondition: the session recorded a token").isNotNull();
 
+        serverA.passesWaitForTheirCalls(SharedDatabaseServers.HEALTHY_CALL_DEADLINE_MILLIS);
         stealClaim();
         serverA.advance(TIMEOUT_MS / 3 + 1);
         serverA.renewOffMainThread();
@@ -855,8 +856,10 @@ class BagEditClaimStateMachineTest {
     void shutdownDoesNotWaitForAPassHungOnTheDatabase() throws Exception {
         Window editing = serverA.openAsOwner(owner, PAGE);
         StorageFaults bagsA = keepAnEmeraldWrite(editing);
-        // Far longer than this test: only the interrupt of the stop can end the pass's wait.
+        // Far longer than this test: only the interrupt of the stop can end the pass's wait. A pass waits for the
+        // shorter of the two, and it must first wait for the claim's renewal before it reaches the hung write.
         UltiRemoteBagTestHelper.setField(serverA.claimService, "callDeadlineMillis", 60_000L);
+        serverA.passesWaitForTheirCalls(60_000L);
         bagsA.set(StorageFaults.Mode.HANG);
         serverA.advance(TIMEOUT_MS / 3 + 1);
         java.util.concurrent.Future<?> pass = serverA.submitManualPass();
@@ -1011,6 +1014,7 @@ class BagEditClaimStateMachineTest {
                 () -> serverA.claimService.hasKeptWrite(ownerId(), PAGE))).isTrue();
         editing.close();
         serverA.manualPassesOnly();
+        serverA.passesWaitForTheirCalls(SharedDatabaseServers.HEALTHY_CALL_DEADLINE_MILLIS);
 
         // Mark uncertain then detect stolen claim while deferring receipt decision once.
         serverA.advance(TIMEOUT_MS / 3 + 1);
@@ -1102,7 +1106,7 @@ class BagEditClaimStateMachineTest {
                 });
         java.util.concurrent.CountDownLatch enteredRefusal = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.atomic.AtomicInteger refusalLogCount = new java.util.concurrent.atomic.AtomicInteger();
-        org.mockito.Mockito.doAnswer(inv -> {
+        serverA.onLog("error", line -> line.contains("log_bag_update_failed"), () -> {
             if (refusalLogCount.incrementAndGet() == 1) {
                 assertThat(passLock.isHeldByCurrentThread()).isTrue();
                 enteredRefusal.countDown();
@@ -1113,9 +1117,9 @@ class BagEditClaimStateMachineTest {
                             return passLock.hasQueuedThread(disablingThread);
                         });
             }
-            return null;
-        }).when(serverA.logger).error(contains("log_bag_update_failed"));
+        });
 
+        serverA.passesWaitForTheirCalls(SharedDatabaseServers.HEALTHY_CALL_DEADLINE_MILLIS);
         serverA.advance(TIMEOUT_MS / 3 + 1);
         java.util.concurrent.Future<?> lingeringPass = serverA.submitManualPass();
         assertThat(enteredRefusal.await(15L, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
@@ -1301,6 +1305,7 @@ class BagEditClaimStateMachineTest {
                     .as("no pending write with a live claim keeps nothing")
                     .isNotEqualTo(BagEditClaimService.PendingWriteState.CLAIM_LOST);
             assertThat(serverA.claimService.hasKeptWrite(ownerId(), PAGE)).isFalse();
+            serverA.passesWaitForTheirCalls(SharedDatabaseServers.HEALTHY_CALL_DEADLINE_MILLIS);
             stealClaim();
             serverA.advance(TIMEOUT_MS / 3 + 1);
             serverA.renewOffMainThread();
