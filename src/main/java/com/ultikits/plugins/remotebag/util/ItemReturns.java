@@ -71,8 +71,9 @@ public final class ItemReturns {
     }
 
     /**
-     * Gives {@code items} to {@code player}: into their inventory, and what does not fit at their feet; one console
-     * line names the items, the player and the page, and the player is told. Main thread only.
+     * Gives {@code items} to {@code player}: into their inventory, and what does not fit at their feet, where only
+     * that player can pick it up and mobs cannot; a hopper still can. One console line names the items, the player and
+     * the page, and the player is told. Main thread only.
      *
      * @param player    the player the items go back to
      * @param plugin    the module, for its language file and logger
@@ -88,7 +89,11 @@ public final class ItemReturns {
         Map<Integer, ItemStack> leftOver = player.getInventory().addItem(copies(items));
         int dropped = 0;
         for (ItemStack rest : leftOver.values()) {
-            player.getWorld().dropItemNaturally(player.getLocation(), rest);
+            // Set before the item enters the world. The server saves the owner with the item, not the mob setting.
+            player.getWorld().dropItemNaturally(player.getLocation(), rest, item -> {
+                item.setOwner(player.getUniqueId());
+                item.setCanMobPickup(false);
+            });
             dropped += rest.getAmount();
         }
         // The player's name is passed as a value, so a brace sequence inside it stays as written.

@@ -575,6 +575,7 @@ public class BagEditClaimService {
             backend = com.ultikits.ultitools.UltiTools.getInstance().getDataStore().getStoreType();
             Path directory = Path.of(folder, "pending-deposits");
             storage().execute(() -> loadDeposits(directory));
+            bagService.measurePageRoom(backend, storage());
         }
     }
 
@@ -1122,7 +1123,7 @@ public class BagEditClaimService {
         if (lostFor(id, token) || claim == null || refundedTokens.contains(claim.token)) {
             return null;
         }
-        Kept record = keep(id, claim.token, holderUuid, ownerUuid, page, items, bagService.serializePage(items), base, null, null);
+        Kept record = keep(id, claim.token, holderUuid, ownerUuid, page, items, bagService.encodePage(items, base), base, null, null);
         if (record == null || !record.token.equals(claim.token)) {
             return null;
         }

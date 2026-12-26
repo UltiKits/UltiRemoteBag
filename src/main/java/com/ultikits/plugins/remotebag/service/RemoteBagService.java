@@ -73,7 +73,13 @@ public class RemoteBagService {
             Comparator.comparing(RemoteBagData::getId, Comparator.nullsLast(Comparator.naturalOrder()));
 
     /** Persisted-slot ceiling; never lowered when configuration shrinks. */
-    private static final int MAX_PAGE_SLOTS = RemoteBagConfig.MAX_ADDRESSABLE_SLOTS;
+    static final int MAX_PAGE_SLOTS = RemoteBagConfig.MAX_ADDRESSABLE_SLOTS;
+
+    /** What a MySQL {@code TEXT} column holds, in bytes. */
+    private static final int TEXT_COLUMN_BYTES = 65_535;
+
+    /** The longest page text the database takes, in bytes; {@code Integer.MAX_VALUE} when it sets no limit. Only rises. */
+    private volatile int pageRoom = Integer.MAX_VALUE;
 
     public RemoteBagService(UltiToolsPlugin plugin, RemoteBagConfig config) {
         this.plugin = plugin;
@@ -85,6 +91,93 @@ public class RemoteBagService {
      */
     public void init() {
         this.dataOperator = plugin.getDataOperator(RemoteBagData.class);
+    }
+
+    /**
+     * Sets how long a page may be. On MySQL that is what a {@code TEXT} column holds, until a check on
+     * {@code storage} shows that this column was made larger; SQLite and JSON set no limit and are not checked.
+     *
+     * @param storeType the framework's name of the store
+     * @param storage   runs the check, off the main thread
+     */
+    void measurePageRoom(String storeType, java.util.concurrent.Executor storage) {
+        if ("mysql".equalsIgnoreCase(storeType)) {
+            pageRoom = TEXT_COLUMN_BYTES;
+            storage.execute(this::checkColumn);
+        }
+    }
+
+    /** Writes a row one byte longer than a {@code TEXT} column holds, reads it back, and rolls it back. */
+    private void checkColumn() {
+        String text = "x".repeat(TEXT_COLUMN_BYTES + 1);
+        RemoteBagData row = RemoteBagData.create(new UUID(0L, 0L), 0, text);
+        row.setId("size-check:" + UUID.randomUUID());
+        try {
+            dataOperator.transaction(() -> {
+                dataOperator.insert(row);
+                RemoteBagData stored = dataOperator.getById(row.getId());
+                throw new ColumnChecked(stored != null && text.equals(stored.getContents()));
+            });
+        } catch (ColumnChecked checked) {
+            if (checked.larger) {
+                pageRoom = Integer.MAX_VALUE;
+            }
+        } catch (Exception e) {
+            // 22001 is the answer of a column that is not larger; anything else leaves the size unknown.
+            if (!(e.getCause() instanceof SQLException refused && "22001".equals(refused.getSQLState()))) {
+                // The cause, not the exception: that one's message can quote the whole row.
+                plugin.getLogger().warn(bagText.log("log.page_size_unknown",
+                        String.valueOf(e.getCause() == null ? e.getClass().getName() : e.getCause())));
+            }
+        }
+        boolean gone = false;
+        try {
+            if (dataOperator.getById(row.getId()) != null) {
+                // A table without transactions keeps the row.
+                dataOperator.delById(row.getId());
+            }
+            gone = dataOperator.getById(row.getId()) == null;
+        } catch (RuntimeException e) {
+            // Whether the row is there is unknown: the line below names it.
+        }
+        if (!gone) {
+            plugin.getLogger().error(bagText.log("log.page_size_row_left", row.getId()));
+        }
+    }
+
+    /** Ends the transaction of {@link #checkColumn} without storing anything, with what was read back. */
+    private static final class ColumnChecked extends RuntimeException {
+        private final boolean larger;
+
+        private ColumnChecked(boolean larger) {
+            super(null, null, false, false);
+            this.larger = larger;
+        }
+    }
+
+    /** The longest text that may be written over {@code read}: a stored page never has to be shorter than it is. */
+    int roomFor(PageRead read) {
+        int room = pageRoom;
+        return room == Integer.MAX_VALUE || read.contents == null ? room : Math.max(room, PageRoom.bytes(read.contents));
+    }
+
+    /**
+     * The page in the storage format, as every save writes it: {@link #serializePage}, or, when that is too long for
+     * the database, the page with its unchanged slots kept as they are stored. {@link PageRoom} says beforehand
+     * whether the result fits. Main thread only.
+     *
+     * @param items the page's items
+     * @param read  what the window read, or what its last save wrote
+     * @return the stored form
+     */
+    public String encodePage(ItemStack[] items, PageRead read) {
+        String text = serializeItems(items);
+        int room = roomFor(read);
+        if (room == Integer.MAX_VALUE || PageRoom.bytes(text) <= room) {
+            return text;
+        }
+        String kept = PageRoom.keepingStoredText(items, read);
+        return kept == null ? text : kept;
     }
 
     /**
@@ -253,7 +346,7 @@ public class RemoteBagService {
      * @return the page as now stored, for the window's next save; {@code null} if nothing was written
      */
     public PageRead savePage(UUID playerUuid, int page, ItemStack[] items, PageRead read) {
-        return write(playerUuid, page, items, serializePage(items), read, true);
+        return write(playerUuid, page, items, encodePage(items, read), read, true);
     }
 
     /**
@@ -283,7 +376,7 @@ public class RemoteBagService {
     }
 
     /**
-     * The page in the storage format, for {@link #writePage}. Run where the items may be read (the main thread).
+     * The page's items written out in full in the storage format. Run where the items may be read (the main thread).
      *
      * @param items the page's items
      * @return the stored form
@@ -300,7 +393,7 @@ public class RemoteBagService {
      * @param playerUuid the bag's owner
      * @param page       the page number
      * @param items      what the window shows (kept as the stored page's items in the result)
-     * @param contents   {@code items} in the storage format ({@link #serializePage})
+     * @param contents   {@code items} in the storage format ({@link #encodePage})
      * @param read       what the window read, or what its last save wrote
      * @return the page as now stored; {@code null} if nothing was written because the stored page is not
      *         {@code read} (or no longer exists)
@@ -452,14 +545,14 @@ public class RemoteBagService {
     }
 
     /** Whether a stack represents an empty page slot (null, air, or non-positive amount). */
-    private static boolean isEmptySlot(ItemStack item) {
+    static boolean isEmptySlot(ItemStack item) {
         return item == null || item.getType() == null || item.getType().isAir() || item.getAmount() <= 0;
     }
 
     /**
      * Serialize items to YAML string, skipping empty slots so only occupied slots take keys.
      */
-    private String serializeItems(ItemStack[] items) {
+    static String serializeItems(ItemStack[] items) {
         if (items == null) return "";
 
         YamlConfiguration yaml = new YamlConfiguration();
@@ -517,7 +610,7 @@ public class RemoteBagService {
      */
     public static final int UNPLACEABLE_SLOT = -1;
 
-    private static List<NodeTuple> slotNodes(Node root) {
+    static List<NodeTuple> slotNodes(Node root) {
         if (root == null) {
             return Collections.emptyList();
         }
