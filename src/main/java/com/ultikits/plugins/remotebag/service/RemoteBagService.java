@@ -94,11 +94,8 @@ public class RemoteBagService {
     }
 
     /**
-     * Sets how long a page may be. On MySQL that is what a {@code TEXT} column holds, until a check on
+     * Sets how long a page may be. On MySQL that is what a {@code TEXT} column holds, until a check run by
      * {@code storage} shows that this column was made larger; SQLite and JSON set no limit and are not checked.
-     *
-     * @param storeType the framework's name of the store
-     * @param storage   runs the check, off the main thread
      */
     void measurePageRoom(String storeType, java.util.concurrent.Executor storage) {
         if ("mysql".equalsIgnoreCase(storeType)) {
@@ -112,72 +109,54 @@ public class RemoteBagService {
         String text = "x".repeat(TEXT_COLUMN_BYTES + 1);
         RemoteBagData row = RemoteBagData.create(new UUID(0L, 0L), 0, text);
         row.setId("size-check:" + UUID.randomUUID());
+        boolean[] larger = new boolean[1];
         try {
             dataOperator.transaction(() -> {
                 dataOperator.insert(row);
                 RemoteBagData stored = dataOperator.getById(row.getId());
-                throw new ColumnChecked(stored != null && text.equals(stored.getContents()));
+                larger[0] = stored != null && text.equals(stored.getContents());
+                throw new java.util.concurrent.CancellationException("rolls the row back");
             });
-        } catch (ColumnChecked checked) {
-            if (checked.larger) {
-                pageRoom = Integer.MAX_VALUE;
-            }
+        } catch (java.util.concurrent.CancellationException rolledBack) {
+            pageRoom = larger[0] ? Integer.MAX_VALUE : TEXT_COLUMN_BYTES;
         } catch (Exception e) {
-            // 22001 is the answer of a column that is not larger; anything else leaves the size unknown.
+            // 22001 is the answer of a column that is not larger. Any other failure is named by its cause: the
+            // exception's own message can quote the whole row.
             if (!(e.getCause() instanceof SQLException refused && "22001".equals(refused.getSQLState()))) {
-                // The cause, not the exception: that one's message can quote the whole row.
                 plugin.getLogger().warn(bagText.log("log.page_size_unknown",
                         String.valueOf(e.getCause() == null ? e.getClass().getName() : e.getCause())));
             }
         }
-        boolean gone = false;
         try {
             if (dataOperator.getById(row.getId()) != null) {
                 // A table without transactions keeps the row.
                 dataOperator.delById(row.getId());
             }
-            gone = dataOperator.getById(row.getId()) == null;
+            if (dataOperator.getById(row.getId()) == null) {
+                return;
+            }
         } catch (RuntimeException e) {
             // Whether the row is there is unknown: the line below names it.
         }
-        if (!gone) {
-            plugin.getLogger().error(bagText.log("log.page_size_row_left", row.getId()));
-        }
+        plugin.getLogger().error(bagText.log("log.page_size_row_left", row.getId()));
     }
 
-    /** Ends the transaction of {@link #checkColumn} without storing anything, with what was read back. */
-    private static final class ColumnChecked extends RuntimeException {
-        private final boolean larger;
-
-        private ColumnChecked(boolean larger) {
-            super(null, null, false, false);
-            this.larger = larger;
-        }
-    }
-
-    /** The longest text that may be written over {@code read}: a stored page never has to be shorter than it is. */
+    /** The longest text that may be written over {@code read}: at least as long as what is stored now. */
     int roomFor(PageRead read) {
         int room = pageRoom;
         return room == Integer.MAX_VALUE || read.contents == null ? room : Math.max(room, PageRoom.bytes(read.contents));
     }
 
     /**
-     * The page in the storage format, as every save writes it: {@link #serializePage}, or, when that is too long for
-     * the database, the page with its unchanged slots kept as they are stored. {@link PageRoom} says beforehand
-     * whether the result fits. Main thread only.
+     * The page as every save writes it: {@link #serializePage}, or, when that is too long for the database, with the
+     * unchanged slots kept as they are stored. {@link PageRoom} says beforehand whether it fits. Main thread only.
      *
-     * @param items the page's items
-     * @param read  what the window read, or what its last save wrote
-     * @return the stored form
+     * @param read what the window read, or what its last save wrote
      */
     public String encodePage(ItemStack[] items, PageRead read) {
         String text = serializeItems(items);
         int room = roomFor(read);
-        if (room == Integer.MAX_VALUE || PageRoom.bytes(text) <= room) {
-            return text;
-        }
-        String kept = PageRoom.keepingStoredText(items, read);
-        return kept == null ? text : kept;
+        return room == Integer.MAX_VALUE || PageRoom.bytes(text) <= room ? text : PageRoom.keepingStoredText(items, read);
     }
 
     /**

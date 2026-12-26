@@ -7,20 +7,20 @@ import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.nodes.MappingNode;
 import org.yaml.snakeyaml.nodes.NodeTuple;
 import org.yaml.snakeyaml.nodes.ScalarNode;
-import org.yaml.snakeyaml.nodes.Tag;
 
 import java.io.StringReader;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.BitSet;
 import java.util.List;
+import java.util.function.IntFunction;
 
 /**
  * Whether what a window would show can be stored, asked before an item moves; one per window, main thread only.
  * <p>
- * It answers for exactly the text {@link RemoteBagService#encodePage} writes. A page's text is its header and the text
- * of each slot, so its size is a sum, and a slot is encoded again only when its item changed: a shift-click asks about
- * up to 45 slots in one tick.
+ * It answers for exactly the text {@link RemoteBagService#encodePage} writes, whose size is the sum of its header and its
+ * slots. A shift-click asks about up to 45 slots in one tick, so only the slot asked about is encoded; a slot is read
+ * from the window again once a change of it was allowed, whether or not the change was made.
  */
 public final class PageRoom {
 
@@ -28,100 +28,117 @@ public final class PageRoom {
     private static final String HEADER = "items:\n";
 
     private final RemoteBagService pages;
-    /** The item last measured in each slot, and the size of its text. */
-    private final ItemStack[] measured = new ItemStack[RemoteBagService.MAX_PAGE_SLOTS];
+    private final IntFunction<ItemStack> window;
+    /** The size of each slot's text, of the page they make, and the slots to read again before the next answer. */
     private final int[] sizes = new int[RemoteBagService.MAX_PAGE_SLOTS];
-    /** The slot measured last: a shift-click asks about the same item in slot after slot. */
-    private int last;
-    /** The stored slots last measured, of which stored page, and the size of their text. */
-    private BitSet keptSlots;
-    private PageRead keptOf;
-    private int keptSize;
+    private int pageSize = HEADER.length();
+    private final BitSet stale = new BitSet();
+    /** The item measured last, and the size of its text in a slot with a one-digit number. */
+    private ItemStack lastItem;
+    private int lastSize;
+    /** The stored page compared with, the slots that still hold what it has, and those measured last with their size. */
+    private PageRead stored;
+    private BitSet unchanged;
+    private BitSet measured;
+    private int measuredSize;
 
-    public PageRoom(RemoteBagService pages) {
+    /** For a window that holds in each slot what {@code window} gives. */
+    public PageRoom(RemoteBagService pages, IntFunction<ItemStack> window) {
         this.pages = pages;
+        this.window = window;
+        stale.set(0, sizes.length);
     }
 
     /**
-     * Whether a page can be stored.
+     * Whether the page can be stored with {@code after} in {@code slot} ({@code null} for nothing). The caller allows
+     * the change if so.
      *
-     * @param items the page as it would be
-     * @param read  what the window read, or what its last save wrote
-     * @return true if the text written for it fits
+     * @param read what the window read, or what its last save wrote
      */
-    public boolean holds(ItemStack[] items, PageRead read) {
+    public boolean holds(int slot, ItemStack after, PageRead read) {
         int room = pages.roomFor(read);
-        if (room == Integer.MAX_VALUE) {
-            return true;
+        boolean fits = room == Integer.MAX_VALUE;
+        if (!fits) {
+            for (int each = stale.nextSetBit(0); each >= 0; each = stale.nextSetBit(each + 1)) {
+                ItemStack item = window.apply(each);
+                pageSize -= sizes[each];
+                sizes[each] = sizeOf(each, item);
+                pageSize += sizes[each];
+                if (unchanged != null) {
+                    unchanged.set(each, isStored(each, item, stored));
+                }
+            }
+            stale.clear();
+            int size = pageSize - sizes[slot] + sizeOf(slot, after);
+            fits = size <= room || size - savedByStoredText(slot, after, read) <= room;
         }
-        int size = HEADER.length();
-        for (int slot = 0; slot < items.length; slot++) {
-            size += sizeOf(slot, items[slot]);
+        if (fits) {
+            stale.set(slot);
         }
-        if (size <= room) {
-            return true;
-        }
-        BitSet kept = unchanged(items, read);
-        if (kept.isEmpty()) {
-            return false;
-        }
-        if (read != keptOf || !kept.equals(keptSlots)) {
-            keptSize = bytes(storedText(read, kept));
-            keptSlots = kept;
-            keptOf = read;
-        }
-        size = keptSize;
-        for (int slot = kept.nextClearBit(0); slot < items.length; slot = kept.nextClearBit(slot + 1)) {
-            size += sizeOf(slot, items[slot]);
-        }
-        return size <= room;
+        return fits;
     }
 
     private int sizeOf(int slot, ItemStack item) {
         if (RemoteBagService.isEmptySlot(item)) {
             return 0;
         }
-        if (!item.equals(measured[slot])) {
-            // The slot's number is the only thing in the text that is not the item's.
-            sizes[slot] = item.equals(measured[last])
-                    ? sizes[last] + Integer.toString(slot).length() - Integer.toString(last).length()
-                    : bytes(slotText(slot, item));
-            measured[slot] = item.clone();
-            last = slot;
+        if (!item.equals(lastItem)) {
+            lastItem = item;
+            lastSize = bytes(slotText(0, item));
         }
-        return sizes[slot];
+        return slot < 10 ? lastSize : lastSize + 1;
+    }
+
+    /** How much shorter {@link #keepingStoredText} is than the page written out, with {@code after} in {@code slot}. */
+    private int savedByStoredText(int slot, ItemStack after, PageRead read) {
+        if (stored != read) {
+            stored = read;
+            unchanged = unchanged(window, read);
+            measured = null;
+        }
+        BitSet kept = (BitSet) unchanged.clone();
+        kept.set(slot, isStored(slot, after, read));
+        int writtenOut = HEADER.length();
+        for (int each = kept.nextSetBit(0); each >= 0; each = kept.nextSetBit(each + 1)) {
+            writtenOut += sizes[each];
+        }
+        if (kept.isEmpty() || writtenOut <= bytes(read.getContents())) {
+            return 0; // The stored page is not in a shorter form, so its text is not worth taking apart.
+        }
+        if (!kept.equals(measured)) {
+            measured = kept;
+            measuredSize = bytes(storedText(read, kept));
+        }
+        return writtenOut - measuredSize;
     }
 
     /**
      * The page with every slot that still holds what was stored kept as the stored text has it, and the changed slots
      * after them. A page can be stored in a shorter form than this server writes, for example with equal items written
-     * once and referred to; written out in full it could be too long even after an item was taken out.
-     *
-     * @return the text, or {@code null} if no slot can be kept
+     * once and referred to; written out it could be too long even after an item was taken out.
      */
     static String keepingStoredText(ItemStack[] items, PageRead read) {
-        BitSet kept = unchanged(items, read);
-        if (kept.isEmpty()) {
-            return null;
-        }
-        StringBuilder text = new StringBuilder(storedText(read, kept));
-        for (int slot = kept.nextClearBit(0); slot < items.length; slot = kept.nextClearBit(slot + 1)) {
-            if (!RemoteBagService.isEmptySlot(items[slot])) {
+        BitSet kept = unchanged(slot -> slot < items.length ? items[slot] : null, read);
+        StringBuilder text = new StringBuilder(kept.isEmpty() ? HEADER : storedText(read, kept));
+        for (int slot = 0; slot < items.length; slot++) {
+            if (!kept.get(slot) && !RemoteBagService.isEmptySlot(items[slot])) {
                 text.append(slotText(slot, items[slot]));
             }
         }
         return text.toString();
     }
 
-    private static BitSet unchanged(ItemStack[] items, PageRead read) {
+    private static BitSet unchanged(IntFunction<ItemStack> items, PageRead read) {
         BitSet same = new BitSet();
-        if (read.getContents() != null) {
-            ItemStack[] stored = read.getItems();
-            for (int slot = 0; slot < Math.min(items.length, stored.length); slot++) {
-                same.set(slot, !RemoteBagService.isEmptySlot(items[slot]) && items[slot].equals(stored[slot]));
-            }
+        for (int slot = 0; slot < RemoteBagService.MAX_PAGE_SLOTS; slot++) {
+            same.set(slot, isStored(slot, items.apply(slot), read));
         }
         return same;
+    }
+
+    private static boolean isStored(int slot, ItemStack item, PageRead read) {
+        return read.getContents() != null && slot < read.getItems().length && !RemoteBagService.isEmptySlot(item)
+                && item.equals(read.getItems()[slot]);
     }
 
     /** The stored text of {@code slots} alone, as a page. References between slots stay references. */
@@ -130,12 +147,11 @@ public final class PageRoom {
         options.setSplitLines(false);
         options.setWidth(Integer.MAX_VALUE);
         Yaml yaml = new Yaml(options);
-        List<NodeTuple> entries = RemoteBagService.slotNodes(yaml.compose(new StringReader(read.getContents()))).stream()
-                .filter(entry -> slots.get(Integer.parseInt(((ScalarNode) entry.getKeyNode()).getValue()))).toList();
-        ScalarNode key = new ScalarNode(Tag.STR, "items", null, null, DumperOptions.ScalarStyle.PLAIN);
-        MappingNode page = new MappingNode(Tag.MAP, entries, DumperOptions.FlowStyle.BLOCK);
+        MappingNode root = (MappingNode) yaml.compose(new StringReader(read.getContents()));
+        List<NodeTuple> entries = RemoteBagService.slotNodes(root);
+        entries.removeIf(entry -> !slots.get(Integer.parseInt(((ScalarNode) entry.getKeyNode()).getValue())));
         StringWriter text = new StringWriter();
-        yaml.serialize(new MappingNode(Tag.MAP, List.of(new NodeTuple(key, page)), DumperOptions.FlowStyle.BLOCK), text);
+        yaml.serialize(root, text);
         return text.toString();
     }
 

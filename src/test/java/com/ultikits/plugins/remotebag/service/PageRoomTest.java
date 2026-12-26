@@ -200,13 +200,9 @@ class PageRoomTest {
         ItemStack[] page = LargePageTest.nearlyFullPage();
         page[7] = big(Material.PAPER, 20_000, 7);
         PageRead read = stored(service.serializePage(page));
-        PageRoom room = new PageRoom(service);
-        ItemStack[] less = page.clone();
-        less[1] = null;
-        assertThat(room.holds(less, read)).isTrue();
-        ItemStack[] more = page.clone();
-        more[8] = new ItemStack(Material.DIRT);
-        assertThat(room.holds(more, read)).isFalse();
+        PageRoom room = new PageRoom(service, slot -> slot < page.length ? page[slot] : null);
+        assertThat(room.holds(1, null, read)).isTrue();
+        assertThat(room.holds(8, new ItemStack(Material.DIRT), read)).isFalse();
     }
 
     @Test
@@ -220,20 +216,31 @@ class PageRoomTest {
             boolean compact = round % 2 == 1;
             PageRead read = stored(compact ? compactPage(random) : service.serializePage(randomPage(random)));
             ItemStack[] page = read.getItems().clone();
-            PageRoom room = new PageRoom(service);
+            PageRoom room = new PageRoom(service, slot -> page[slot]);
             for (int step = 0; step < 25; step++) {
                 ItemStack[] next = page.clone();
-                next[random.nextInt(54)] = random.nextInt(4) == 0 ? null : randomItem(random);
-                boolean holds = room.holds(next, read);
+                int slot = random.nextInt(54);
+                next[slot] = random.nextInt(4) == 0 ? null : randomItem(random);
+                boolean holds = room.holds(slot, next[slot], read);
                 String text = service.encodePage(next, read);
-                assertThat(PageRoom.bytes(text) <= service.roomFor(read)).as("round %s step %s", round, step).isEqualTo(holds);
+                // The stored text is only considered when it is shorter than its unchanged slots written out.
+                ItemStack[] unchanged = next.clone();
+                for (int i = 0; i < 54; i++) {
+                    unchanged[i] = next[i] != null && next[i].equals(read.getItems()[i]) ? next[i] : null;
+                }
+                boolean shorter = PageRoom.bytes(read.getContents()) < PageRoom.bytes(service.serializePage(unchanged));
+                assertThat(PageRoom.bytes(shorter ? text : service.serializePage(next)) <= service.roomFor(read))
+                        .as("round %s step %s", round, step).isEqualTo(holds);
                 answers[holds ? 1 : 0]++;
                 if (!holds) {
                     continue;
                 }
                 assertThat(SharedDatabaseServers.deserialize(text)).as("round %s step %s", round, step).isEqualTo(next);
                 keptForm[0] += text.equals(service.serializePage(next)) ? 0 : 1;
-                page = next;
+                if (random.nextInt(5) == 0) {
+                    continue; // Allowed and then not made, as the first half of a swap whose second half is refused.
+                }
+                page[slot] = next[slot];
                 if (random.nextInt(3) == 0) {
                     read = service.storedRead(page, text);
                 }

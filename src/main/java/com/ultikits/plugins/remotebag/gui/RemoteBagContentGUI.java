@@ -190,7 +190,7 @@ public final class RemoteBagContentGUI {
         this.ui = ui;
         this.scheduler = scheduler;
         this.bagText = bagText;
-        this.room = new PageRoom(bagService);
+        this.room = new PageRoom(bagService, slot -> container.get(slot));
         this.configuredCapacity = config.getPageCapacity();
         this.slotsPerScreen = Math.min(configuredCapacity, SLOTS_PER_SCREEN);
         this.rows = this.slotsPerScreen / RemoteBagConfig.SLOTS_PER_ROW + 1;
@@ -595,7 +595,7 @@ public final class RemoteBagContentGUI {
             // plus one renewal tick. Putting in never needs it: that write can only add.
             return TransferDecision.refuse(bagText.text("message.take_out_unconfirmed"));
         }
-        if (!room.holds(contentsAfter(request), pageRead)) {
+        if (!room.holds(request.index(), slotAfter(request), pageRead)) {
             return TransferDecision.refuse(bagText.text(request.kind() == TransferKind.PUT_IN
                     ? "message.page_too_large_put" : "message.page_too_large_take"));
         }
@@ -603,22 +603,22 @@ public final class RemoteBagContentGUI {
     }
 
     /**
-     * The page with one transfer applied. A shift-click or a drag asks about each slot with the earlier ones applied. A
-     * swap asks about taking out and then about putting in, both before anything moved: the second answer is about the
-     * page as the swap leaves it.
+     * What a transfer leaves in its slot. A swap asks about taking out and then about putting in, both before anything
+     * moved, so putting in over another item leaves the new one.
      */
-    private ItemStack[] contentsAfter(TransferRequest request) {
-        ItemStack[] items = containerContents();
-        ItemStack there = items[request.index()];
+    private ItemStack slotAfter(TransferRequest request) {
+        ItemStack there = container.get(request.index());
         ItemStack moved = request.item();
         int amount = request.amount();
         if (request.kind() == TransferKind.TAKE_OUT) {
-            amount = there == null ? 0 : there.getAmount() - amount;
+            amount = there.getAmount() - amount;
         } else if (moved.isSimilar(there) && there.getAmount() + amount <= moved.getMaxStackSize()) {
             amount += there.getAmount();
         }
-        items[request.index()] = amount > 0 ? moved.asQuantity(amount) : null;
-        return items;
+        if (amount <= 0) {
+            return null;
+        }
+        return amount == moved.getAmount() ? moved : moved.asQuantity(amount);
     }
 
     /** Whether this window's claim is confirmed enough to let items leave the page (memory only, no storage call). */
