@@ -35,32 +35,32 @@ What server owners will notice after updating:
 - On MySQL, a player who tries to put too much data on one bag page, for example many books with a lot of writing, is
   told that the page cannot store the item, and the item stays where it was.
 - Items the module gives back that do not fit in the player's inventory can only be picked up by that player.
-- SQLite and JSON pages have no such limit, as before.
+- With SQLite and JSON the module sets no limit on the size of a page, as before.
 - A very long bag page that was stored but no longer opened, for example one with 31 full books, can be opened again.
 
 升级后服主会看到的变化：
 
 - 使用 MySQL 时，玩家往一页背包里放入太多数据（例如很多本写满字的书）会收到这一页存不下的提示，物品留在原处。
 - 模块归还的物品如果放不进玩家的物品栏，掉落在地上后只有该玩家能捡起。
-- SQLite 和 JSON 的背包页和以前一样没有这个限制。
+- 使用 SQLite 和 JSON 时，模块和以前一样不限制背包页的大小。
 - 存进去以后打不开的很长的背包页（例如放了 31 本写满字的书）现在可以重新打开。
 
 ### Changed
 
-- **A change that would make a bag page longer than the database can store is refused before any item moves.** The items
-  stay where they were, and the player is told to use another page or to take out items such as books with a lot of
+- **A change that would make a bag page longer than the database can store is refused, and the items stay where they
+  were.** The player is told to use another page or to take out items such as books with a lot of
   writing first. This covers putting in, taking out part of a stack, swapping and moving items within a page. A
   shift-click or a drag still fills the slots that fit and leaves the rest with the player. A page on MySQL may have
   65,535 bytes. If you made the `contents` column of `remote_bags` larger, the module notices at the next start and sets
-  no limit. For that it writes one test row at start and removes it again.
+  no limit of its own. For that it writes one test row at start and removes it again.
 - **A page stored in a shorter form than the module writes can be emptied stack by stack.** The slots that did not change
   keep their stored form while the page would be too long without it. If part of a stack cannot be taken out of such a
   page, the player is told to take the whole stack.
 - **Items given back that do not fit in the inventory are reserved for their player.** Other players and mobs cannot pick
   them up. A hopper still can.
-- **背包页的数据超过数据库能存的大小时，这次操作会在物品移动之前被拒绝。** 物品留在原处，并提示玩家放到另一页，或先取出写了很多字的书这类物品。
+- **背包页的数据超过数据库能存的大小时，这次操作会被拒绝，物品留在原处。** 会提示玩家放到另一页，或先取出写了很多字的书这类物品。
   放入、取出半叠、交换和在页内移动物品都是如此。Shift 点击和拖动仍会放满放得下的格子，其余留在玩家手里。
-  MySQL 上每页最多 65,535 字节。如果你放宽了 `remote_bags` 表的 `contents` 列，模块在下次启动时会发现，并且不再限制。
+  MySQL 上每页最多 65,535 字节。如果你放宽了 `remote_bags` 表的 `contents` 列，模块在下次启动时会发现，自己不再限制。
   为此模块启动时会写入一行测试数据，随后删除。
 - **以更短写法存储的背包页可以一叠一叠地取空。** 没有变化的格子在整页写全会过长时保留原来的写法。
   如果不能从这样的页中只取出一叠的一部分，会提示玩家整叠取出。

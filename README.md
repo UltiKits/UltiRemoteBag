@@ -442,9 +442,10 @@ the bag tables by hand while servers are running.
   administrative commands. A storage error while creating the page is not refunded, because whether the page was
   written is unknown; check the player's stored pages and balance.
 - **On MySQL a bag page may have 65,535 bytes.** That is what the `contents` column of `remote_bags` holds. A change that
-  would make a page longer is refused before any item moves, and the player is told to use another page. Books with a lot
-  of writing take the most room. SQLite and JSON set no limit. If you made the column larger yourself, the module finds
-  out at the next start and sets no limit.
+  would make a page longer is refused, and the items stay where they were; the player is told to use another page. Books
+  with a lot of writing take the most room. With SQLite and JSON the module sets no limit, and a stored page of any length
+  can be opened again. If you made the column larger yourself, the module finds out at the next start and sets no limit of
+  its own.
 - **A hopper can collect items given back on the ground.** What does not fit in the player's inventory drops at their feet
   and only that player can pick it up; mobs cannot while the server runs. The server does not save the setting for mobs,
   so after a restart a mob can pick up an item that is still there.
@@ -484,7 +485,7 @@ the bag tables by hand while servers are running.
 六、两条技术说明：MySQL 上页面内容的比较遵循列的排序规则（不区分大小写）；JSON 存储只属于一台服务器，其占用检查与页面写入不在同一个事务中，单台服务器上没有影响。
 七、SQLite 断电：框架默认 `sqlite.synchronous: NORMAL`，保存在服务器进程崩溃后仍然有效，但断电或操作系统崩溃可能撤销最后几次提交，刚取出或放入的物品可能出现两份或丢失。需要每次保存都先落盘时，在 `plugins/UltiTools/config.yml` 中设置 `sqlite.synchronous: FULL` 并重启。
 八、以编辑模式打开的背包页，点击窗口外不能丢出光标上的物品：框架会拒绝这次点击，物品留在光标上；该页打开期间转为只读后仍是如此。请先放回自己的物品栏，或关闭页面后再丢弃。打开时就是只读的页面不受影响。
-九、MySQL 上每个背包页最多 65,535 字节，这是 `remote_bags` 表 `contents` 列能存的大小。会让页面更长的操作在物品移动之前被拒绝，并提示玩家放到另一页；写了很多字的书最占空间。SQLite 和 JSON 没有这个限制。如果你自己放宽了这一列，模块在下次启动时会发现，并且不再限制。
+九、MySQL 上每个背包页最多 65,535 字节，这是 `remote_bags` 表 `contents` 列能存的大小。让页面超过这个大小的操作会被拒绝，物品留在原处，并提示玩家放到另一页；写了很多字的书最占空间。使用 SQLite 和 JSON 时模块不限制大小，存进去的页再长也能重新打开。如果你自己放宽了这一列，模块在下次启动时会发现，自己不再限制。
 十、归还的物品放不进物品栏时掉落在玩家脚下，只有该玩家能捡起，服务器运行期间生物也不能捡起；漏斗仍可收走。服务器不会保存对生物的设置，重启后仍在地上的物品可能被生物捡走。
 
 #### Items whose return was cut short / 归还中断的物品
@@ -652,10 +653,12 @@ new RemoteBagContentGUI(player, ownerUuid, pageNum,
 
 ### v4.0.3 (2026-12-26)
 
-- 背包页的数据超过数据库能存的大小时，这次操作会被拒绝，物品留在原处；归还时掉落的物品只有本人能捡起。完整内容见
-  [CHANGELOG.md](CHANGELOG.md)。A change that would make a bag page longer than the database can store is refused and the
-  items stay where they were; items given back on the ground are reserved for their player. See
-  [CHANGELOG.md](CHANGELOG.md).
+- 背包页的数据超过数据库能存的大小时，这次操作会被拒绝，物品留在原处。A change that would make a bag page longer than the
+  database can store is refused, and the items stay where they were.
+- 归还时掉落的物品只有本人能捡起。Items given back on the ground are reserved for their player.
+- 存进去以后打不开的很长的背包页现在可以重新打开。A very long bag page that was stored but no longer opened can be
+  opened again.
+- 完整内容见 [CHANGELOG.md](CHANGELOG.md)。See [CHANGELOG.md](CHANGELOG.md).
 
 ### v4.0.2 (2026-12-25)
 
