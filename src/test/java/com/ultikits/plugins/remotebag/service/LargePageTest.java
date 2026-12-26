@@ -191,6 +191,10 @@ class LargePageTest {
 
     /** Seven equal papers written once and referred to six times: about 11,900 bytes, seven times that written out. */
     void seedCompactPage() {
+        seedCompactPage(false);
+    }
+
+    private void seedCompactPage(boolean onOneLine) {
         ItemStack[] one = new ItemStack[SharedDatabaseServers.PAGE_SIZE];
         one[1] = new ItemStack(Material.DIAMOND, 5);
         one[2] = big(Material.PAPER, 11_000, 2);
@@ -199,7 +203,8 @@ class LargePageTest {
         for (int slot = 3; slot < 9; slot++) {
             text.append("  '").append(slot).append("': *a\n");
         }
-        servers.bagStore().insert(RemoteBagData.create(owner.getUniqueId(), PAGE, text.toString()));
+        servers.bagStore().insert(RemoteBagData.create(owner.getUniqueId(), PAGE,
+                (onOneLine ? PageRoomTest.Form.ALL_ON_ONE_LINE : PageRoomTest.Form.AS_WRITTEN_HERE).of(text.toString())));
     }
 
     void numberKey(Window window, int slot) {
@@ -517,6 +522,34 @@ class LargePageTest {
         assertThat(SharedDatabaseServers.count(page, Material.PAPER)).isEqualTo(14);
         assertThat(total(Material.DIAMOND)).isEqualTo(5);
         assertThat(total(Material.BOOK)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("A page stored on one line can be changed, and opens again after a restart")
+    void putIntoAPageOnOneLine() throws Exception {
+        startLimited();
+        seedCompactPage(true);
+        owner.getInventory().setItem(HOTBAR, big(Material.BOOK, 11_000, 99));
+        Server server = newServer("A");
+        Window window = server.openAsOwner(owner, PAGE);
+        toldPlayer();
+
+        numberKey(window, 1);
+        settle(server, window);
+        assertThat(toldPlayer()).isEmpty();
+        assertThat(servers.storedPage(owner.getUniqueId(), PAGE)[1]).isEqualTo(big(Material.BOOK, 11_000, 99));
+        Server next = restart(server, window);
+
+        assertThat(SharedDatabaseServers.count(owner.getInventory(), Material.DIAMOND)).isEqualTo(5);
+        Window again = next.openAsOwner(owner, PAGE);
+        assertThat(again.isEdit()).isTrue();
+        for (int slot = 1; slot < 9; slot++) {
+            shift(again, slot);
+            settle(next, again);
+        }
+        assertThat(SharedDatabaseServers.count(owner.getInventory(), Material.BOOK)).isEqualTo(1);
+        assertThat(SharedDatabaseServers.count(owner.getInventory(), Material.PAPER)).isEqualTo(14);
+        assertThat(servers.storedPage(owner.getUniqueId(), PAGE)).containsOnlyNulls();
     }
 
     // ==================== Stores that hold more ====================

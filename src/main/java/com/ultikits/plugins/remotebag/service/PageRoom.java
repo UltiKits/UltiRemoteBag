@@ -5,12 +5,15 @@ import org.bukkit.inventory.ItemStack;
 import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.nodes.MappingNode;
+import org.yaml.snakeyaml.nodes.Node;
 import org.yaml.snakeyaml.nodes.NodeTuple;
 import org.yaml.snakeyaml.nodes.ScalarNode;
+import org.yaml.snakeyaml.nodes.Tag;
 
 import java.io.StringReader;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
 import java.util.function.IntFunction;
@@ -144,18 +147,34 @@ public final class PageRoom {
                 && item.equals(read.getItems()[slot]);
     }
 
-    /** The stored text of {@code slots} alone, as a page. References between slots stay references. */
+    /**
+     * The stored items of {@code slots} alone, as a page. References between slots stay references. Only the items are
+     * taken from the stored page, not what is around them: the text can always be followed by {@link #slotText}, also
+     * when the page is stored on one line.
+     */
     private static String storedText(PageRead read, BitSet slots) {
         DumperOptions options = new DumperOptions();
         options.setSplitLines(false);
         options.setWidth(Integer.MAX_VALUE);
         Yaml yaml = new Yaml(options);
-        MappingNode root = (MappingNode) yaml.compose(new StringReader(read.getContents()));
-        List<NodeTuple> entries = RemoteBagService.slotNodes(root);
-        entries.removeIf(entry -> !slots.get(Integer.parseInt(((ScalarNode) entry.getKeyNode()).getValue())));
+        List<NodeTuple> kept = new ArrayList<>();
+        for (NodeTuple entry : RemoteBagService.slotNodes(yaml.compose(new StringReader(read.getContents())))) {
+            String slot = ((ScalarNode) entry.getKeyNode()).getValue();
+            if (slots.get(Integer.parseInt(slot))) {
+                kept.add(entry(slot, entry.getValueNode()));
+            }
+        }
         StringWriter text = new StringWriter();
-        yaml.serialize(root, text);
+        yaml.serialize(block(List.of(entry("items", block(kept)))), text);
         return text.toString();
+    }
+
+    private static NodeTuple entry(String key, Node value) {
+        return new NodeTuple(new ScalarNode(Tag.STR, key, null, null, DumperOptions.ScalarStyle.PLAIN), value);
+    }
+
+    private static Node block(List<NodeTuple> entries) {
+        return new MappingNode(Tag.MAP, entries, DumperOptions.FlowStyle.BLOCK);
     }
 
     /** One slot's lines, as they stand in a page this server writes. */

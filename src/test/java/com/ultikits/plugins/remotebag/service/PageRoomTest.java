@@ -7,9 +7,11 @@ import com.ultikits.plugins.remotebag.config.RemoteBagConfig;
 import com.ultikits.plugins.remotebag.entity.RemoteBagData;
 import com.ultikits.plugins.remotebag.i18n.CatalogueText;
 import com.ultikits.plugins.remotebag.service.RemoteBagService.PageRead;
+import com.ultikits.plugins.remotebag.service.RemoteBagService.PageStatus;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers;
 import com.ultikits.ultitools.exceptions.DataAccessException;
 import com.ultikits.ultitools.interfaces.DataOperator;
+import com.ultikits.ultitools.interfaces.Query;
 import com.ultikits.ultitools.interfaces.impl.logger.PluginLogger;
 
 import org.bukkit.Material;
@@ -19,20 +21,31 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockbukkit.mockbukkit.MockBukkit;
+import org.yaml.snakeyaml.DumperOptions;
+import org.yaml.snakeyaml.DumperOptions.FlowStyle;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.nodes.MappingNode;
 
+import java.io.StringReader;
+import java.io.StringWriter;
 import java.sql.SQLException;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.function.UnaryOperator;
 
 import static com.ultikits.plugins.remotebag.service.LargePageTest.big;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -60,6 +73,7 @@ class PageRoomTest {
         UltiRemoteBag plugin = mock(UltiRemoteBag.class);
         when(plugin.getLogger()).thenReturn(logger);
         store = mock(DataOperator.class);
+        when(store.query()).thenReturn(mock(Query.class, RETURNS_DEEP_STUBS));
         when(store.transaction(any(Callable.class))).thenAnswer(call -> ((Callable<?>) call.getArgument(0)).call());
         doAnswer(call -> rows.put(((RemoteBagData) call.getArgument(0)).getId(), call.getArgument(0))).when(store).insert(any());
         when(store.getById(any())).thenAnswer(call -> rows.get(call.getArgument(0)));
@@ -77,6 +91,15 @@ class PageRoomTest {
     private PageRead stored(String contents) {
         RemoteBagData row = RemoteBagData.create(OWNER, 1, contents);
         return service.storedRead(SharedDatabaseServers.deserialize(row.getContents()), contents);
+    }
+
+    /** What a window reads when the page is stored as {@code contents}; it has to be open for changes. */
+    private PageRead opened(String contents) {
+        when(store.query().where(anyString()).eq(any()).where(anyString()).eq(any()).list())
+                .thenReturn(List.of(RemoteBagData.create(OWNER, 1, contents)));
+        PageRead read = service.readPage(OWNER, 1);
+        assertThat(read.getStatus()).as(contents).isEqualTo(PageStatus.READY);
+        return read;
     }
 
     private int room() {
@@ -215,6 +238,24 @@ class PageRoomTest {
         assertThat(room.holds(8, new ItemStack(Material.DIRT), read)).isFalse();
     }
 
+    @ParameterizedTest
+    @EnumSource(Form.class)
+    @DisplayName("A shorter stored page can be changed and opened again, however it is written")
+    void anyReadableFormStaysReadable(Form form) {
+        limited();
+        String text = form.of(compactPage(new Random(5L)));
+        PageRead read = opened(text);
+        assertThat(PageRoom.bytes(service.serializePage(read.getItems()))).as("written out").isGreaterThan(LIMIT);
+        assertThat(PageRoom.bytes(text)).as("as stored").isLessThan(LIMIT);
+        for (int slot : new int[] {0, 2, 20, 30, 53}) {
+            for (ItemStack after : new ItemStack[] {new ItemStack(Material.DIAMOND, 5), null}) {
+                ItemStack[] next = read.getItems().clone();
+                next[slot] = after;
+                assertThat(opened(service.encodePage(next, read)).getItems()).as("slot %s: %s", slot, after).isEqualTo(next);
+            }
+        }
+    }
+
     @Test
     @DisplayName("What is said before a change is true of the text written for it, on usual and on shorter stored pages")
     void theAnswerIsAboutTheTextWritten() {
@@ -222,9 +263,10 @@ class PageRoomTest {
         Random random = new Random(20261226L);
         int[] answers = new int[2];
         int[] keptForm = new int[1];
-        for (int round = 0; round < 12; round++) {
+        for (int round = 0; round < 2 * Form.values().length; round++) {
             boolean compact = round % 2 == 1;
-            PageRead read = stored(compact ? compactPage(random) : service.serializePage(randomPage(random)));
+            PageRead read = compact ? opened(Form.values()[round / 2].of(compactPage(random)))
+                    : stored(service.serializePage(randomPage(random)));
             ItemStack[] page = read.getItems().clone();
             PageRoom room = new PageRoom(service, slot -> page[slot]);
             for (int step = 0; step < 25; step++) {
@@ -245,7 +287,10 @@ class PageRoomTest {
                 if (!holds) {
                     continue;
                 }
-                assertThat(SharedDatabaseServers.deserialize(text)).as("round %s step %s", round, step).isEqualTo(next);
+                if (!text.equals(read.getContents())) { // Bukkit's own reader stops at a comment after a "---".
+                    assertThat(SharedDatabaseServers.deserialize(text)).as("round %s step %s", round, step).isEqualTo(next);
+                }
+                assertThat(opened(text).getItems()).as("opened again, round %s step %s", round, step).isEqualTo(next);
                 keptForm[0] += text.equals(service.serializePage(next)) ? 0 : 1;
                 if (random.nextInt(5) == 0) {
                     continue; // Allowed and then not made, as the first half of a swap whose second half is refused.
@@ -279,6 +324,60 @@ class PageRoomTest {
             item.setItemMeta(meta);
         }
         return item;
+    }
+
+    /** The ways to write a page that a window opens for changes. */
+    enum Form {
+        AS_WRITTEN_HERE(text -> text),
+        ALL_ON_ONE_LINE(text -> written(text, FlowStyle.FLOW, FlowStyle.FLOW, 2)),
+        SLOTS_ON_ONE_LINE(text -> written(text, FlowStyle.BLOCK, FlowStyle.FLOW, 2)),
+        EACH_ITEM_ON_ONE_LINE(text -> written(text, FlowStyle.BLOCK, FlowStyle.BLOCK, 2)),
+        WIDE_INDENT(text -> written(text, FlowStyle.BLOCK, FlowStyle.BLOCK, 6)),
+        OTHER_QUOTES(text -> text.replace("items:\n", "\"items\":\n").replaceAll("(?m)^  '(\\d+)':", "  $1:")),
+        EXPLICIT_KEYS(text -> text.replace("items:\n", "? items\n:\n").replaceAll("(?m)^  '(\\d+)':", "  ? '$1'\n  :")),
+        MARKERS_TAGS_AND_COMMENTS(text -> "# page\n%YAML 1.1\n--- &page !!map # one\n\"items\": &slots !!map # two\n"
+                + text.substring("items:\n".length()) + "# end\n...\n# after\n"),
+        A_NUMBER_REFERRED_TO_AS_SLOT(text -> text.replaceFirst("count: 3\n", "count: &n 3\n") + "  *n : *a\n"),
+        ENDS_WITH_EMPTY_LINES(text -> text + """
+                  '41':
+                    ==: org.bukkit.inventory.ItemStack
+                    schema_version: 1
+                    count: 1
+                    id: minecraft:dirt
+                    DataVersion: 1
+                    components:
+                      meta-type: UNSPECIFIC
+                      minecraft:custom_name: |+
+                        "kept"
+
+
+                """);
+
+        private final UnaryOperator<String> form;
+
+        Form(UnaryOperator<String> form) {
+            this.form = form;
+        }
+
+        String of(String text) {
+            return form.apply(text);
+        }
+
+        private static String written(String text, FlowStyle page, FlowStyle slots, int indent) {
+            DumperOptions options = new DumperOptions();
+            options.setIndent(indent);
+            options.setWidth(Integer.MAX_VALUE);
+            Yaml yaml = new Yaml(options);
+            MappingNode root = (MappingNode) yaml.compose(new StringReader(text));
+            root.setFlowStyle(page);
+            MappingNode items = (MappingNode) root.getValue().get(0).getValueNode();
+            items.setFlowStyle(slots);
+            items.getValue().forEach(slot -> ((MappingNode) slot.getValueNode())
+                    .setFlowStyle(indent == 2 ? FlowStyle.FLOW : FlowStyle.BLOCK));
+            StringWriter written = new StringWriter();
+            yaml.serialize(root, written);
+            return written.toString();
+        }
     }
 
     /** One item written once and referred to from other slots, with other items between them. */
