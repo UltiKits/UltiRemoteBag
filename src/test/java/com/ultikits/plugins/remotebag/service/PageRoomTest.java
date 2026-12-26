@@ -194,6 +194,16 @@ class PageRoomTest {
     }
 
     @Test
+    @DisplayName("An unchanged page that would be too long written out keeps its text to the letter")
+    void anUnchangedPageKeepsItsText() {
+        limited();
+        String text = "# by hand\n" + compactPage(new Random(3L));
+        PageRead read = stored(text);
+        assertThat(PageRoom.bytes(service.serializePage(read.getItems()))).isGreaterThan(LIMIT);
+        assertThat(service.encodePage(read.getItems().clone(), read)).isEqualTo(text);
+    }
+
+    @Test
     @DisplayName("A stored page longer than the limit shows that the column holds it")
     void aLongerStoredPageMayStayThatLong() {
         limited();

@@ -119,6 +119,9 @@ public final class PageRoom {
      */
     static String keepingStoredText(ItemStack[] items, PageRead read) {
         BitSet kept = unchanged(slot -> slot < items.length ? items[slot] : null, read);
+        if (java.util.Arrays.equals(items, read.getItems())) {
+            return read.getContents(); // Nothing changed: the text is known to fit, because it is stored.
+        }
         StringBuilder text = new StringBuilder(kept.isEmpty() ? HEADER : storedText(read, kept));
         for (int slot = 0; slot < items.length; slot++) {
             if (!kept.get(slot) && !RemoteBagService.isEmptySlot(items[slot])) {
