@@ -441,6 +441,13 @@ the bag tables by hand while servers are running.
   and the console logs an error naming the player, page and amount — refund it through your economy provider's
   administrative commands. A storage error while creating the page is not refunded, because whether the page was
   written is unknown; check the player's stored pages and balance.
+- **On MySQL a bag page may have 65,535 bytes.** That is what the `contents` column of `remote_bags` holds. A change that
+  would make a page longer is refused before any item moves, and the player is told to use another page. Books with a lot
+  of writing take the most room. SQLite and JSON set no limit. If you made the column larger yourself, the module finds
+  out at the next start and sets no limit.
+- **A hopper can collect items given back on the ground.** What does not fit in the player's inventory drops at their feet
+  and only that player can pick it up; mobs cannot while the server runs. The server does not save the setting for mobs,
+  so after a restart a mob can pick up an item that is still there.
 - **Two small technical notes.** On MySQL, comparing a page's stored contents follows the column's collation, which
   ignores letter case. On the JSON backend, which belongs to one server, the claim check and the page write are
   not one transaction; with one server that changes nothing.
@@ -477,6 +484,8 @@ the bag tables by hand while servers are running.
 六、两条技术说明：MySQL 上页面内容的比较遵循列的排序规则（不区分大小写）；JSON 存储只属于一台服务器，其占用检查与页面写入不在同一个事务中，单台服务器上没有影响。
 七、SQLite 断电：框架默认 `sqlite.synchronous: NORMAL`，保存在服务器进程崩溃后仍然有效，但断电或操作系统崩溃可能撤销最后几次提交，刚取出或放入的物品可能出现两份或丢失。需要每次保存都先落盘时，在 `plugins/UltiTools/config.yml` 中设置 `sqlite.synchronous: FULL` 并重启。
 八、以编辑模式打开的背包页，点击窗口外不能丢出光标上的物品：框架会拒绝这次点击，物品留在光标上；该页打开期间转为只读后仍是如此。请先放回自己的物品栏，或关闭页面后再丢弃。打开时就是只读的页面不受影响。
+九、MySQL 上每个背包页最多 65,535 字节，这是 `remote_bags` 表 `contents` 列能存的大小。会让页面更长的操作在物品移动之前被拒绝，并提示玩家放到另一页；写了很多字的书最占空间。SQLite 和 JSON 没有这个限制。如果你自己放宽了这一列，模块在下次启动时会发现，并且不再限制。
+十、归还的物品放不进物品栏时掉落在玩家脚下，只有该玩家能捡起，服务器运行期间生物也不能捡起；漏斗仍可收走。服务器不会保存对生物的设置，重启后仍在地上的物品可能被生物捡走。
 
 #### Items whose return was cut short / 归还中断的物品
 
@@ -640,6 +649,13 @@ new RemoteBagContentGUI(player, ownerUuid, pageNum,
 官方语言文件（`zh.yml`、`en.yml`）归 UltiTools 所有：与本版本自带内容不同的官方文件会在每次启动和每次模块重载时被恢复，原文件保留为 `.bak`。要自定义消息或添加翻译：在同一目录中把官方文件复制为以其语言代码加连字符开头的文件（例如 `en-ja.yml`），修改或翻译副本，并在 `plugins/UltiTools/config.yml` 中设置 `language: en-ja`（整个服务器唯一的语言设置）。副本中缺少的条目使用文件名开头那种官方语言的文本；文件名为其他形式时（例如 `ja.yml`），缺少的条目显示英文，并记录一条警告（UltiKits/UltiTools-Reborn#616）。
 
 ## 📝 更新日志
+
+### v4.0.3 (2026-12-26)
+
+- 背包页的数据超过数据库能存的大小时，这次操作会被拒绝，物品留在原处；归还时掉落的物品只有本人能捡起。完整内容见
+  [CHANGELOG.md](CHANGELOG.md)。A change that would make a bag page longer than the database can store is refused and the
+  items stay where they were; items given back on the ground are reserved for their player. See
+  [CHANGELOG.md](CHANGELOG.md).
 
 ### v4.0.2 (2026-12-25)
 
