@@ -156,7 +156,7 @@ public final class PageRoom {
         DumperOptions options = new DumperOptions();
         options.setSplitLines(false);
         options.setWidth(Integer.MAX_VALUE);
-        Yaml yaml = new Yaml(options);
+        Yaml yaml = RemoteBagService.pageYaml(options);
         List<NodeTuple> kept = new ArrayList<>();
         for (NodeTuple entry : RemoteBagService.slotNodes(yaml.compose(new StringReader(read.getContents())))) {
             String slot = ((ScalarNode) entry.getKeyNode()).getValue();

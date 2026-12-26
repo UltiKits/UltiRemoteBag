@@ -98,7 +98,7 @@ class PageRoomTest {
         when(store.query().where(anyString()).eq(any()).where(anyString()).eq(any()).list())
                 .thenReturn(List.of(RemoteBagData.create(OWNER, 1, contents)));
         PageRead read = service.readPage(OWNER, 1);
-        assertThat(read.getStatus()).as(contents).isEqualTo(PageStatus.READY);
+        assertThat(read.getStatus()).as("%.2000s", contents).isEqualTo(PageStatus.READY);
         return read;
     }
 
@@ -254,6 +254,21 @@ class PageRoomTest {
                 assertThat(opened(service.encodePage(next, read)).getItems()).as("slot %s: %s", slot, after).isEqualTo(next);
             }
         }
+    }
+
+    @Test
+    @DisplayName("A shorter stored page of more than 3,145,728 characters can be read and changed")
+    void aVeryLongShorterPageCanBeChanged() {
+        limited();
+        ItemStack[] page = new ItemStack[54];
+        page[1] = new ItemStack(Material.DIAMOND, 5);
+        page[2] = LargePageTest.manyLines(Material.PAPER, 3_200_000);
+        PageRead read = opened(service.serializePage(page).replace("  '2':\n", "  '2': &a\n") + "  '3': *a\n");
+        ItemStack[] next = read.getItems().clone();
+        next[1] = null;
+        String text = service.encodePage(next, read);
+        assertThat(text).hasSizeBetween(LargePageTest.YAML_CHARACTERS, read.getContents().length());
+        assertThat(opened(text).getItems()).isEqualTo(next);
     }
 
     @Test

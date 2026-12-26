@@ -36,12 +36,14 @@ What server owners will notice after updating:
   told that the page cannot store the item, and the item stays where it was.
 - Items the module gives back that do not fit in the player's inventory can only be picked up by that player.
 - SQLite and JSON pages have no such limit, as before.
+- A very long bag page that was stored but no longer opened, for example one with 31 full books, can be opened again.
 
 升级后服主会看到的变化：
 
 - 使用 MySQL 时，玩家往一页背包里放入太多数据（例如很多本写满字的书）会收到这一页存不下的提示，物品留在原处。
 - 模块归还的物品如果放不进玩家的物品栏，掉落在地上后只有该玩家能捡起。
 - SQLite 和 JSON 的背包页和以前一样没有这个限制。
+- 存进去以后打不开的很长的背包页（例如放了 31 本写满字的书）现在可以重新打开。
 
 ### Changed
 
@@ -63,6 +65,14 @@ What server owners will notice after updating:
 - **以更短写法存储的背包页可以一叠一叠地取空。** 没有变化的格子在整页写全会过长时保留原来的写法。
   如果不能从这样的页中只取出一叠的一部分，会提示玩家整叠取出。
 - **归还的物品放不进物品栏时，掉落物只归该玩家。** 其他玩家和生物不能捡起，漏斗仍可收走。
+
+### Fixed
+
+- **A very long bag page can be opened again.** A page of more than 3,145,728 characters, for example about 31 written
+  books with 100 full pages each, was stored but could not be opened afterwards. It opens now, and everything that was
+  stored in it is still there. This was possible with SQLite, with JSON and with a `contents` column you made larger.
+- **很长的背包页可以重新打开。** 超过 3,145,728 个字符的一页（例如约 31 本写满 100 页的书）存进去以后打不开。
+  现在可以打开，存在里面的物品都还在。使用 SQLite、JSON，或放宽了 `contents` 列的 MySQL 时可能遇到。
 
 ## [4.0.2] - 2026-12-25
 

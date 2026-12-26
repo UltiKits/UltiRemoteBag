@@ -31,6 +31,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockbukkit.mockbukkit.ServerMock;
 import org.mockbukkit.mockbukkit.entity.PlayerMock;
 
@@ -587,5 +588,56 @@ class LargePageTest {
         assertThat(SharedDatabaseServers.count(owner.getInventory(), Material.BOOK)).isEqualTo(1);
         assertThat(SharedDatabaseServers.count(owner.getInventory(), Material.DIAMOND)).isEqualTo(5);
         assertThat(Arrays.stream(servers.storedPage(owner.getUniqueId(), PAGE)).filter(item -> item != null).count()).isEqualTo(5);
+    }
+
+    /** SnakeYAML reads this many characters unless told otherwise. */
+    static final int YAML_CHARACTERS = 3 * 1024 * 1024;
+
+    /** An item that takes about {@code characters} in the stored page, in lines of a book page's length. */
+    static ItemStack manyLines(Material material, int characters) {
+        ItemStack item = new ItemStack(material);
+        ItemMeta meta = item.getItemMeta();
+        meta.setLore(java.util.Collections.nCopies(characters / 1_000, "n".repeat(1_000)));
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"SQLite", "a larger MySQL column"})
+    @DisplayName("A page of more than 3,145,728 characters opens again after a restart with every item")
+    void veryLongPageOpensAgain(String where) throws Exception {
+        if ("SQLite".equals(where)) {
+            start(Backend.SQLITE);
+            reportStoreType("sqlite");
+        } else {
+            startWide();
+        }
+        ItemStack[] page = new ItemStack[SharedDatabaseServers.PAGE_SIZE];
+        page[1] = new ItemStack(Material.DIAMOND, 5);
+        page[2] = manyLines(Material.PAPER, 1_600_000);
+        servers.seedPage(owner.getUniqueId(), PAGE, page);
+        page[40] = manyLines(Material.BOOK, 1_600_000);
+        owner.getInventory().setItem(HOTBAR, page[40]);
+        Server server = newServer("A");
+        Window window = server.openAsOwner(owner, PAGE);
+        toldPlayer();
+        numberKey(window, 40);
+        settle(server, window);
+        assertThat(toldPlayer()).isEmpty();
+        assertThat(stored()).isEqualTo(SharedDatabaseServers.serialize(page)).hasSizeGreaterThan(YAML_CHARACTERS);
+        Server next = restart(server, window);
+
+        assertThat(next.bagService.readPage(owner.getUniqueId(), PAGE).getItems()).isEqualTo(Arrays.copyOf(page, 54));
+        Window again = next.openAsOwner(owner, PAGE);
+        assertThat(again.isEdit()).isTrue();
+        for (int slot : new int[] {1, 2, 40}) {
+            assertThat(again.shown(slot)).as("slot " + slot).isEqualTo(page[slot]);
+            shift(again, slot);
+            settle(next, again);
+        }
+        assertThat(servers.storedPage(owner.getUniqueId(), PAGE)).containsOnlyNulls();
+        assertThat(SharedDatabaseServers.count(owner.getInventory(), Material.DIAMOND)).isEqualTo(5);
+        assertThat(SharedDatabaseServers.count(owner.getInventory(), Material.PAPER)).isEqualTo(1);
+        assertThat(SharedDatabaseServers.count(owner.getInventory(), Material.BOOK)).isEqualTo(1);
     }
 }

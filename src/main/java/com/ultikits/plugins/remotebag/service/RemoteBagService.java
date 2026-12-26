@@ -16,12 +16,15 @@ import org.bukkit.Material;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
+import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.nodes.MappingNode;
 import org.yaml.snakeyaml.nodes.Node;
 import org.yaml.snakeyaml.nodes.NodeTuple;
 import org.yaml.snakeyaml.nodes.ScalarNode;
 import org.yaml.snakeyaml.nodes.Tag;
+import org.yaml.snakeyaml.representer.Representer;
 import org.yaml.snakeyaml.DumperOptions;
 
 import java.io.StringReader;
@@ -549,7 +552,7 @@ public class RemoteBagService {
         PageStatus status = PageStatus.READY;
         Set<Integer> damaged = new TreeSet<>();
         try {
-            Yaml yaml = new Yaml();
+            Yaml yaml = pageYaml(new DumperOptions());
             Node root = data == null ? null : yaml.compose(new StringReader(data));
             Set<String> seen = new HashSet<>();
             for (NodeTuple entry : slotNodes(root)) {
@@ -581,6 +584,13 @@ public class RemoteBagService {
             return new PageRead(new ItemStack[MAX_PAGE_SLOTS], PageStatus.UNREADABLE, data, row.getLastUpdated());
         }
         return new PageRead(items, status, data, row.getLastUpdated(), damaged);
+    }
+
+    /** Reads a stored page of any length, as Bukkit's own reader does; by default SnakeYAML stops at 3,145,728 characters. */
+    static Yaml pageYaml(DumperOptions output) {
+        LoaderOptions input = new LoaderOptions();
+        input.setCodePointLimit(Integer.MAX_VALUE);
+        return new Yaml(new SafeConstructor(input), new Representer(output), output, input);
     }
 
     /**
