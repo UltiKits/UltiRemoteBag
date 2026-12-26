@@ -6,6 +6,7 @@ import com.ultikits.plugins.remotebag.entity.BagOpenResult;
 import com.ultikits.plugins.remotebag.entity.RemoteBagEditClaim;
 import com.ultikits.plugins.remotebag.enums.LockType;
 import com.ultikits.plugins.remotebag.UltiRemoteBag;
+import com.ultikits.plugins.remotebag.testsupport.ItemDropWorld;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.FrameworkLive;
 import com.ultikits.plugins.remotebag.testsupport.SharedDatabaseServers.Server;
@@ -493,6 +494,7 @@ class BagEditClaimTest {
     @Test
     @DisplayName("Given back with a full inventory, the rest drops at the player's feet")
     void givenBackItemsThatDoNotFitDropAtTheFeet() {
+        ItemDropWorld.moveIn(owner);
         Window editing = serverA.openAsOwner(owner, PAGE);
         // 7.x writes on the spot, so the refused write is the window's own put-in after the outside rewrite.
         servers.writePageElsewhere(ownerId(), PAGE, pageWith(SLOT + 1, new ItemStack(Material.GOLD_INGOT)));

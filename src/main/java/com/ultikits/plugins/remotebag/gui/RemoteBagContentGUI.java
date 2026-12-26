@@ -6,6 +6,7 @@ import com.ultikits.plugins.remotebag.enums.AccessMode;
 import com.ultikits.plugins.remotebag.service.BagEditClaimService;
 import com.ultikits.plugins.remotebag.service.BagLockService;
 import com.ultikits.plugins.remotebag.service.BagEditClaimService.PageWrite;
+import com.ultikits.plugins.remotebag.service.PageRoom;
 import com.ultikits.plugins.remotebag.service.RemoteBagService;
 import com.ultikits.plugins.remotebag.text.BagText;
 import com.ultikits.plugins.remotebag.util.ItemReturns;
@@ -147,6 +148,8 @@ public final class RemoteBagContentGUI {
     private SlotContainer container;
     /** What this window read of the page, or what its last write stored; its next write is conditioned on it. */
     private volatile RemoteBagService.PageRead pageRead;
+    /** Whether a change of the page can be stored, asked before it is made. */
+    private final PageRoom room;
     /** The last page loaded for display, padded to the container's size for redraws. */
     private ItemStack[] shownContents;
     /** Slots the stored page holds that this server cannot read: shown as unusable, never written over. */
@@ -187,6 +190,7 @@ public final class RemoteBagContentGUI {
         this.ui = ui;
         this.scheduler = scheduler;
         this.bagText = bagText;
+        this.room = new PageRoom(bagService, slot -> container.get(slot));
         this.configuredCapacity = config.getPageCapacity();
         this.slotsPerScreen = Math.min(configuredCapacity, SLOTS_PER_SCREEN);
         this.rows = this.slotsPerScreen / RemoteBagConfig.SLOTS_PER_ROW + 1;
@@ -372,10 +376,10 @@ public final class RemoteBagContentGUI {
             return CompletableFuture.completedFuture(StoreAnswer.unknown(null));
         }
         ItemStack[] items = contentsFromArray(snapshot.contents());
-        // Encoded here, on the server thread: what is written is exactly what the container holds.
-        String contents = bagService.serializePage(items);
-        checkContributions(container.changes().putInBy());
         RemoteBagService.PageRead base = pageRead;
+        // Encoded here, on the server thread: what is written is exactly what the container holds.
+        String contents = bagService.encodePage(items, base);
+        checkContributions(container.changes().putInBy());
         BagEditClaimService claims = lockService.getClaimService();
         CompletionStage<PageWrite> settled;
         if (claims == null) {
@@ -591,7 +595,30 @@ public final class RemoteBagContentGUI {
             // plus one renewal tick. Putting in never needs it: that write can only add.
             return TransferDecision.refuse(bagText.text("message.take_out_unconfirmed"));
         }
+        if (!room.holds(request.index(), slotAfter(request), pageRead)) {
+            return TransferDecision.refuse(bagText.text(request.kind() == TransferKind.PUT_IN
+                    ? "message.page_too_large_put" : "message.page_too_large_take"));
+        }
         return TransferDecision.allow();
+    }
+
+    /**
+     * What a transfer leaves in its slot. A swap asks about taking out and then about putting in, both before anything
+     * moved, so putting in over another item leaves the new one.
+     */
+    private ItemStack slotAfter(TransferRequest request) {
+        ItemStack there = container.get(request.index());
+        ItemStack moved = request.item();
+        int amount = request.amount();
+        if (request.kind() == TransferKind.TAKE_OUT) {
+            amount = there.getAmount() - amount;
+        } else if (moved.isSimilar(there) && there.getAmount() + amount <= moved.getMaxStackSize()) {
+            amount += there.getAmount();
+        }
+        if (amount <= 0) {
+            return null;
+        }
+        return amount == moved.getAmount() ? moved : moved.asQuantity(amount);
     }
 
     /** Whether this window's claim is confirmed enough to let items leave the page (memory only, no storage call). */

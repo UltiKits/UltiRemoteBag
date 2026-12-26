@@ -88,7 +88,11 @@ public final class ItemReturns {
         Map<Integer, ItemStack> leftOver = player.getInventory().addItem(copies(items));
         int dropped = 0;
         for (ItemStack rest : leftOver.values()) {
-            player.getWorld().dropItemNaturally(player.getLocation(), rest);
+            // Only that player can pick it up, and no mob, from the moment it appears. A hopper still can.
+            player.getWorld().dropItemNaturally(player.getLocation(), rest, item -> {
+                item.setOwner(player.getUniqueId());
+                item.setCanMobPickup(false);
+            });
             dropped += rest.getAmount();
         }
         // The player's name is passed as a value, so a brace sequence inside it stays as written.

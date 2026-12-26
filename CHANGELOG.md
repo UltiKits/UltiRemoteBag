@@ -5,6 +5,75 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 本文件记录本项目的所有重要更改，格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 
+## [4.0.3] - 2026-12-26
+
+Requires UltiTools-API 7.8.0 or later. To update from 4.0.0, 4.0.1 or 4.0.2, stop the server, replace the module JAR and
+start it again; stored bags and setting values do not change. If several servers share one database, stop all of them,
+replace the JAR on each, and then start them. When updating from a version before 4.0.2, first read each of these
+changelog sections that is newer than your version, in this order:
+
+1. [2.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#200---2026-10-21)
+2. [2.1.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#210---2026-11-09)
+3. [3.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#300---2026-12-07)
+4. [4.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#400---2026-12-24)
+5. [4.0.1](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#401---2026-12-25)
+6. [4.0.2](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#402---2026-12-25)
+
+需要 UltiTools-API 7.8.0 或更高版本。从 4.0.0、4.0.1 或 4.0.2 升级时，停止服务器、替换模块 JAR 后重新启动即可，已存的背包和设置的值不变。
+多台服务器共用一个数据库时，请先停止全部服务器，逐台替换 JAR，再启动。
+从 4.0.2 以前的版本升级时，请先按顺序阅读下列更新日志中比你当前版本新的各节：
+
+1. [2.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#200---2026-10-21)
+2. [2.1.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#210---2026-11-09)
+3. [3.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#300---2026-12-07)
+4. [4.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#400---2026-12-24)
+5. [4.0.1](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#401---2026-12-25)
+6. [4.0.2](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#402---2026-12-25)
+
+What server owners will notice after updating:
+
+- On MySQL, a player who tries to put too much data on one bag page, for example many books with a lot of writing, is
+  told that the page cannot store the item, and the item stays where it was.
+- Items the module gives back that do not fit in the player's inventory can only be picked up by that player.
+- With SQLite and JSON the module sets no limit on the size of a page, as before.
+- A very long bag page that was stored but no longer opened, for example one with 31 full books, can be opened again.
+
+升级后服主会看到的变化：
+
+- 使用 MySQL 时，玩家往一页背包里放入太多数据（例如很多本写满字的书）会收到这一页存不下的提示，物品留在原处。
+- 模块归还的物品如果放不进玩家的物品栏，掉落在地上后只有该玩家能捡起。
+- 使用 SQLite 和 JSON 时，模块和以前一样不限制背包页的大小。
+- 存进去以后打不开的很长的背包页（例如放了 31 本写满字的书）现在可以重新打开。
+
+### Changed
+
+- **A change that would make a bag page longer than the database can store is refused, and the items stay where they
+  were.** The player is told to use another page or to take out items such as books with a lot of
+  writing first. This covers putting in, taking out part of a stack, swapping and moving items within a page. A
+  shift-click or a drag still fills the slots that fit and leaves the rest with the player. A page on MySQL may have
+  65,535 bytes. If you made the `contents` column of `remote_bags` larger, the module notices at the next start and sets
+  no limit of its own. For that it writes one test row at start and removes it again.
+- **A page stored in a shorter form than the module writes can be emptied stack by stack.** The slots that did not change
+  keep their stored form while the page would be too long without it. If part of a stack cannot be taken out of such a
+  page, the player is told to take the whole stack.
+- **Items given back that do not fit in the inventory are reserved for their player.** Other players and mobs cannot pick
+  them up. A hopper still can.
+- **背包页的数据超过数据库能存的大小时，这次操作会被拒绝，物品留在原处。** 会提示玩家放到另一页，或先取出写了很多字的书这类物品。
+  放入、取出半叠、交换和在页内移动物品都是如此。Shift 点击和拖动仍会放满放得下的格子，其余留在玩家手里。
+  MySQL 上每页最多 65,535 字节。如果你放宽了 `remote_bags` 表的 `contents` 列，模块在下次启动时会发现，自己不再限制。
+  为此模块启动时会写入一行测试数据，随后删除。
+- **以更短写法存储的背包页可以一叠一叠地取空。** 没有变化的格子在整页写全会过长时保留原来的写法。
+  如果不能从这样的页中只取出一叠的一部分，会提示玩家整叠取出。
+- **归还的物品放不进物品栏时，掉落物只归该玩家。** 其他玩家和生物不能捡起，漏斗仍可收走。
+
+### Fixed
+
+- **A very long bag page can be opened again.** A page of more than 3,145,728 characters, for example about 31 written
+  books with 100 full pages each, was stored but could not be opened afterwards. It opens now, and everything that was
+  stored in it is still there. This was possible with SQLite, with JSON and with a `contents` column you made larger.
+- **很长的背包页可以重新打开。** 超过 3,145,728 个字符的一页（例如约 31 本写满 100 页的书）存进去以后打不开。
+  现在可以打开，存在里面的物品都还在。使用 SQLite、JSON，或放宽了 `contents` 列的 MySQL 时可能遇到。
+
 ## [4.0.2] - 2026-12-25
 
 Requires UltiTools-API 7.8.0 or later. To update from 4.0.0 or 4.0.1, stop the server, replace the module JAR and start
