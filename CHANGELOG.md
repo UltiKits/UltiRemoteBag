@@ -10,6 +10,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Requires UltiTools-API 7.15.0 or later (previously 7.8.0). The bag list shows eight entries per dialog screen with a plain alternative. Purchases require confirmation of the page, price and balance. Bag contents still open in a chest.
 - 最低框架版本从 7.8.0 提升到 7.15.0。背包列表每屏最多 8 项，未加载材质包时显示普通对话框。购买前显示页码、价格和余额，确认后才扣款。背包内容仍在箱子中打开。
 
+- Stored pages remain accessible from the list after a limit reduction. An unreadable next-page file blocks payment. Online buyers receive the outcome even after closing the dialog. If a write cannot be confirmed, check the logged transaction before refunding.
+- 调低上限后仍可从列表打开已有页。下一页文件损坏时不会扣款。关闭窗口后，在线玩家仍会收到购买结果。若无法确认写入结果，请先核对日志中的交易信息再退款。
+
 ## [4.0.3] - 2026-12-26
 
 Requires UltiTools-API 7.8.0 or later. To update from 4.0.0, 4.0.1 or 4.0.2, stop the server, replace the module JAR and

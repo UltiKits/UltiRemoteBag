@@ -819,6 +819,12 @@ public class RemoteBagService {
         NOT_CREATED,
         /** The paid offer is stale. No money moved. */
         OFFER_CHANGED,
+        /** Another page insert for this owner is still in flight. */
+        PENDING,
+        /** An unreadable file already occupies this page ID. */
+        UNREADABLE,
+        /** The write outcome is uncertain. Never refund automatically in this case. */
+        UNKNOWN,
         /**
          * The payment was taken, then the page could not be created because another server sharing the database
          * created that page number first; the payment was given back (UltiKits/UltiRemoteBag#81).
@@ -878,6 +884,8 @@ public class RemoteBagService {
             return PurchaseResult.NOT_CREATED;
         }
 
+        if (unreadablePage(player.getUniqueId(), nextBagNum)) return PurchaseResult.UNREADABLE;
+
         // 扣款
         if (!EconomyUtils.withdraw(player, price)) {
             return PurchaseResult.NOT_CREATED;
@@ -888,6 +896,10 @@ public class RemoteBagService {
             return PurchaseResult.CREATED;
         }
         return refundLostPurchase(player, nextBagNum, price);
+    }
+
+    private boolean unreadablePage(UUID owner, int page) {
+        return dataOperator.unreadableIds().contains(owner + "_" + page);
     }
 
     private final Set<UUID> addingPage = ConcurrentHashMap.newKeySet();
@@ -901,31 +913,48 @@ public class RemoteBagService {
         UUID owner = player.getUniqueId();
         boolean paid = config.isEconomyEnabled() && EconomyUtils.isAvailable();
         if (paid != (price != null) || nextOwnerPage(player) != page || (paid && calculatePrice(page) != price)
-                || page > getPlayerMaxPages(player) || !addingPage.add(owner)) {
+                || page > getPlayerMaxPages(player)) {
             return CompletableFuture.completedFuture(PurchaseResult.OFFER_CHANGED);
         }
+        if (unreadablePage(owner, page)) return CompletableFuture.completedFuture(PurchaseResult.UNREADABLE);
+        String name = player.getName();
+        if (!addingPage.add(owner)) return CompletableFuture.completedFuture(PurchaseResult.PENDING);
+        String empty;
         try {
-            String empty = serializeItems(new ItemStack[config.getPageCapacity()]);
+            empty = serializeItems(new ItemStack[config.getPageCapacity()]);
             if (paid && !EconomyUtils.withdraw(player, price)) {
                 addingPage.remove(owner);
                 return CompletableFuture.completedFuture(PurchaseResult.NOT_CREATED);
             }
-            return scheduler.async().supply(() -> insertPage(owner, page, empty))
+        } catch (RuntimeException failure) {
+            addingPage.remove(owner);
+            throw failure;
+        }
+
+        CompletableFuture<PurchaseResult> write;
+        try {
+            write = scheduler.async().supply(() -> insertPage(owner, page, empty))
                     .thenApplyAsync(created -> {
                         bagCache.remove(owner);
                         if (created) return PurchaseResult.CREATED;
                         plugin.getLogger().warn(bagText.log("log_page_exists") + pageLocation(owner, page));
                         return paid ? refundLostPurchase(player, page, price) : PurchaseResult.NOT_CREATED;
-                    }, scheduler.global())
-                    .whenComplete((result, failure) -> addingPage.remove(owner));
+                    }, scheduler.global());
         } catch (RuntimeException failure) {
-            addingPage.remove(owner);
-            throw failure;
+            write = CompletableFuture.failedFuture(failure);
         }
+        // The dialog can expire before storage replies. Keep reconciliation independent of its lifetime.
+        return write.handle((result, failure) -> {
+            addingPage.remove(owner);
+            if (failure == null) return result;
+            plugin.getLogger().error(failure, bagText.log("log_purchase_unknown")
+                    + " player=" + name + " uuid=" + owner + " page=" + page + " amount=" + (paid ? price : 0));
+            return PurchaseResult.UNKNOWN;
+        });
     }
 
     /** The economy's text for {@code price}, or the plain number when the economy cannot format it. */
-    private static String formatAmount(int price) {
+    public static String formatAmount(int price) {
         try {
             String text = EconomyUtils.format(price);
             return text == null ? String.valueOf(price) : text;

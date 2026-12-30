@@ -30,6 +30,11 @@ import org.mockbukkit.mockbukkit.entity.PlayerMock;
 
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import com.ultikits.plugins.remotebag.entity.RemoteBagData;
+import com.ultikits.ultitools.interfaces.DataOperator;
+import com.ultikits.ultitools.interfaces.impl.data.json.SimpleJsonDataOperator;
 import com.ultikits.ultitools.testkit.ui.TestDialogs;
 import com.ultikits.ultitools.testkit.time.TestTime;
 import com.ultikits.ultitools.testkit.ui.TestLayout;
@@ -113,6 +118,7 @@ class RemoteBagMainGUITest {
                 click(next);
             }
             assertThat(targets()).anyMatch(k -> k.startsWith("add-" + (count + 1) + "-"));
+            if (count % 8 == 0) assertThat(targets().getFirst()).doesNotStartWith("add-");
             offer(paid);
             assertThat(messages(owner)).contains(paid ? "purchase_success" : "create_success");
         } finally {
@@ -404,6 +410,7 @@ class RemoteBagMainGUITest {
             advance();
             verify(economy, never()).withdrawPlayer(any(OfflinePlayer.class), anyDouble());
             assertThat(servers.storedPages(owner.getUniqueId())).doesNotContain(2);
+            if (reason.equals("revoked")) assertThat(messages(owner)).contains("remotebag.list_unavailable");
             if (reason.equals("no")) assertThat(targets()).contains("add-2-100");
             if (reason.equals("price")) assertThat(targets()).contains("add-2-200");
         } finally {
@@ -433,6 +440,96 @@ class RemoteBagMainGUITest {
             assertThat(messages(owner)).contains(refunded ? "purchase_refunded" : "purchase_refund_failed");
             assertThat(targets()).contains("bag-2");
         } finally {
+            unregisterVaultEconomy(vault);
+        }
+    }
+
+    @Test
+    void storedPageAboveLimitRemainsAccessible() {
+        servers.config().setPermissionBasedPages(false);
+        servers.config().setMaxPages(1);
+        servers.seedPage(owner.getUniqueId(), 2, new ItemStack[]{new ItemStack(Material.DIAMOND, 3)});
+        openMain();
+        assertThat(targets()).contains("bag-2").noneMatch(k -> k.startsWith("add-"));
+        click("bag-2");
+        assertThat(RemoteBagContentGUI.isPageOpenBy(owner.getUniqueId(), 2, owner.getUniqueId())).isTrue();
+    }
+
+    @Test
+    void unreadableNextPageNeverCharges() throws Exception {
+        servers.config().setDefaultPages(2);
+        Path folder = java.nio.file.Files.createDirectory(dir.resolve("broken"));
+        String id = owner.getUniqueId() + "_2";
+        java.nio.file.Files.writeString(folder.resolve(id + ".json"), "{");
+        var store = new SimpleJsonDataOperator<>(folder.toString(), RemoteBagData.class);
+        UltiRemoteBagTestHelper.setField(serverA.bagService, "dataOperator", store);
+        Economy economy = mockEconomy(100_000);
+        Plugin vault = registerVaultEconomy(economy);
+        try {
+            openMain();
+            assertThat(store.unreadableIds()).contains(id);
+            offer(true);
+            verify(economy, never()).withdrawPlayer(any(OfflinePlayer.class), anyDouble());
+            assertThat(messages(owner)).contains("remotebag.page_unreadable");
+        } finally {
+            unregisterVaultEconomy(vault);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"escape,error", "timeout,error", "escape,created", "escape,refunded"})
+    void purchaseFinishesAfterDialogCloses(String close, String outcome) throws Exception {
+        servers.config().setDefaultPages(2);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        DataOperator<RemoteBagData> store = mock(DataOperator.class,
+                org.mockito.AdditionalAnswers.delegatesTo(servers.bagStore()));
+        org.mockito.Mockito.doAnswer(call -> {
+            entered.countDown();
+            if (!release.await(20, TimeUnit.SECONDS)) throw new AssertionError("insert still held");
+            if ("error".equals(outcome)) throw new IllegalStateException("unknown write");
+            if ("refunded".equals(outcome)) {
+                throw new com.ultikits.ultitools.exceptions.DataAccessException("Insert failed",
+                        new java.sql.SQLException("Duplicate entry", "23000", 1062));
+            }
+            servers.bagStore().insert(call.getArgument(0));
+            return null;
+        }).when(store).insert(any(RemoteBagData.class));
+        UltiRemoteBagTestHelper.setField(serverA.bagService, "dataOperator", store);
+        Economy economy = mockEconomy(100_000);
+        Plugin vault = registerVaultEconomy(economy);
+        try {
+            openMain();
+            offer(true);
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+            verify(economy).withdrawPlayer(owner, 11000d);
+            if ("escape".equals(close)) {
+                dialogs.close(owner);
+                advance();
+            } else {
+                time.advance(Duration.ofSeconds(11));
+            }
+            assertThat(dialogs.current(owner)).isEmpty();
+            assertThat(serverA.bagService.acceptOffer(owner, 2, 11000, scheduler).join())
+                    .isEqualTo(com.ultikits.plugins.remotebag.service.RemoteBagService.PurchaseResult.PENDING);
+            verify(economy).withdrawPlayer(owner, 11000d);
+            release.countDown();
+            advance();
+            assertThat(dialogs.current(owner)).isEmpty();
+            if ("error".equals(outcome)) {
+                verify(serverA.logger).error(any(Throwable.class), org.mockito.ArgumentMatchers.argThat(
+                        (String line) -> line.contains(owner.getName()) && line.contains(owner.getUniqueId().toString())
+                                && line.contains("page=2") && line.contains("amount=11000")));
+                verify(economy, never()).depositPlayer(any(OfflinePlayer.class), anyDouble());
+                assertThat(messages(owner)).contains("remotebag.purchase_unknown");
+            } else if ("refunded".equals(outcome)) {
+                verify(economy).depositPlayer(owner, 11000d);
+                assertThat(messages(owner)).contains("purchase_refunded");
+            } else {
+                assertThat(messages(owner)).contains("purchase_success");
+            }
+        } finally {
+            release.countDown();
             unregisterVaultEconomy(vault);
         }
     }
@@ -531,13 +628,19 @@ class RemoteBagMainGUITest {
         var plain = (Choice<?>) layout.fallback();
         var confirm = (Confirm) page.view(new RemoteBagMainGUI.State(1, List.of(1),
                 new RemoteBagMainGUI.Add(2, 100), null));
+        servers.config().setDefaultPages(9);
+        var last = (Layout<?>) page.view(new RemoteBagMainGUI.State(2, List.of(1, 2, 3, 4, 5, 6, 7, 8), null, null));
+        var options = ((Choice<?>) last.fallback()).options();
+        assertThat(options.getFirst().value()).isEqualTo(new RemoteBagMainGUI.Move(1));
+        assertThat(options.getLast().value()).isEqualTo(new RemoteBagMainGUI.Add(9, null));
+        assertThat(page.loading().explicitTheme()).isSameAs(Theme.DARK);
         assertThat(layout.explicitTheme()).isSameAs(Theme.DARK);
         assertThat(plain.explicitTheme()).isSameAs(Theme.DARK);
         assertThat(confirm.explicitTheme()).isSameAs(Theme.DARK);
         assertThat(layout.footer()).isInstanceOf(com.ultikits.ultitools.ui.layout.PartComponent.class);
         assertThat(plain.options()).extracting(o -> o.icon())
                 .containsExactly(UiIcon.item(Material.BUNDLE), UiIcon.item(Material.EMERALD));
-        var labels = new ArrayList<>(List.of(layout.title(), plain.title(), plain.cancel(),
+        var labels = new ArrayList<>(List.of(page.loading().title(), page.loading().button(), layout.title(), plain.title(), plain.cancel(),
                 confirm.title(), confirm.yes(), confirm.no()));
         plain.options().forEach(o -> labels.add(o.label()));
         for (Text label : labels) {

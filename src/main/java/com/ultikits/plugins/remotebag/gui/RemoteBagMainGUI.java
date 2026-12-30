@@ -71,12 +71,22 @@ public final class RemoteBagMainGUI {
                 && player.hasPermission("ultibag.use");
     }
 
+    Notice loading() {
+        return Notice.builder(bagText.panel(player, bagText.text("list_loading"))).theme(Theme.DARK)
+                .button(bagText.panel(player, bagText.text("gui_close"))).build();
+    }
+
+    private boolean canAct() {
+        if (active()) return true;
+        if (session.isOpen() && player.isOnline()) bagText.send(player, "list_unavailable");
+        return false;
+    }
+
     public void open() {
         Integer last = RETURN_PAGE.remove(player);
         boolean returning = last != null && RemoteBagContentGUI.isPageOpenBy(owner, last, owner);
         RemoteBagContentGUI.closeOpenWindow(player);
-        session = ui.show(player, Notice.builder(bagText.text("list_loading"))
-                .button(bagText.text("gui_close")).build());
+        session = ui.show(player, loading());
         refresh().whenCompleteAsync((pages, failure) -> {
             if (!active()) {
                 session.close();
@@ -132,6 +142,9 @@ public final class RemoteBagMainGUI {
             cards.add(card(plain, new Open(page), "bag-" + page, Material.BUNDLE,
                     bagText.text("bag_name", page), usage));
         }
+        // On an offer-only screen the first action must still be safe.
+        boolean offerOnly = cards.isEmpty() && current > 1;
+        if (current > 1) plain.option(new Move(current - 1), bagText.panel(player, bagText.text("btn_content_previous")));
         if (offer && current == screens) {
             Integer price = paid() ? bagService.calculatePrice(next) : null;
             boolean shortfall = price != null && EconomyUtils.getBalance(player) < price;
@@ -142,14 +155,19 @@ public final class RemoteBagMainGUI {
             cards.add(card(plain, new Add(next, price), "add-" + next + "-" + price,
                     shortfall ? Material.BARRIER : Material.EMERALD, label, detail));
         }
-        if (current > 1) plain.option(new Move(current - 1), bagText.panel(player, bagText.text("btn_content_previous")));
         if (current < screens) plain.option(new Move(current + 1), bagText.panel(player, bagText.text("btn_content_next")));
         Node<Object> heading = state.status == null ? Badge.of(bagText.panel(player, status), Tone.INFO)
                 : Node.<Object>text(bagText.panel(player, status)).overflow(Overflow.ELLIPSIS);
         var exit = Controls.<Object>button(close, new Move(0)).key("close").hint(status);
+        Node<Object> body = grid(2, 3, cards);
+        Node<Object> footer = exit;
+        if (screens > 1) {
+            var pager = Controls.<Object>pages(current, screens, Move::new);
+            if (offerOnly) body = column(2, pager, body);
+            else footer = row(3, fill(pager), exit);
+        }
         return Layout.<Object>builder(title).theme(Theme.DARK).appearance(Layout.Appearance.PANEL)
-                .root(column(2, heading, grid(2, 3, cards)))
-                .footer(screens <= 1 ? exit : row(3, fill(Controls.<Object>pages(current, screens, Move::new)), exit))
+                .root(column(2, heading, body)).footer(footer)
                 .fallback(plain.build()).build();
     }
 
@@ -165,7 +183,7 @@ public final class RemoteBagMainGUI {
     }
 
     private CompletableFuture<Optional<State>> act(State state, Object action) {
-        if (!active()) return completedFuture(UiPage.end());
+        if (!canAct()) return completedFuture(UiPage.end());
         if (action instanceof Move move) {
             return completedFuture(move.screen == 0 ? UiPage.end() :
                     UiPage.next(new State(move.screen, state.pages, null, null)));
@@ -174,7 +192,7 @@ public final class RemoteBagMainGUI {
             return completedFuture(UiPage.next(new State(state.screen, state.pages, null, null)));
         }
         return refresh().thenCompose(pages -> {
-            if (!active()) return completedFuture(UiPage.end());
+            if (!canAct()) return completedFuture(UiPage.end());
             if (action instanceof Open open) return completedFuture(openPage(state.screen, pages, open.page));
             Add add = state.quote != null ? state.quote : (Add) action;
             if (add.page != RemoteBagService.nextPageNumber(pages) || add.page > bagService.getPlayerMaxPages(player)
@@ -187,8 +205,9 @@ public final class RemoteBagMainGUI {
             }
             return bagService.acceptOffer(player, add.page, add.price, scheduler)
                     .thenComposeAsync(result -> {
-                        if (!active()) return completedFuture(UiPage.end());
+                        if (!player.isOnline()) return completedFuture(UiPage.end());
                         Optional<State> response = respond(state.screen, pages, add, result);
+                        if (!active()) return completedFuture(UiPage.end());
                         return refresh().thenApply(updated -> active()
                                 ? UiPage.next(new State(state.screen, updated, null, response.orElseThrow().status))
                                 : UiPage.end());
@@ -197,12 +216,15 @@ public final class RemoteBagMainGUI {
     }
 
     private Optional<State> respond(int screen, List<Integer> pages, Add add, RemoteBagService.PurchaseResult result) {
-        String amount = add.price == null ? "" : EconomyUtils.format(add.price);
+        String amount = add.price == null ? "" : RemoteBagService.formatAmount(add.price);
         return switch (result) {
             case CREATED -> feedback(screen, pages, true,
                     add.price == null ? "create_success" : "purchase_success", add.page);
             case REFUNDED -> feedback(screen, pages, false, "purchase_refunded", amount);
             case REFUND_FAILED -> feedback(screen, pages, false, "purchase_refund_failed", amount);
+            case UNKNOWN -> feedback(screen, pages, false, add.price == null ? "create_failed" : "purchase_unknown");
+            case UNREADABLE -> feedback(screen, pages, false, "page_unreadable");
+            case PENDING -> feedback(screen, pages, false, "page_pending");
             case OFFER_CHANGED -> feedback(screen, pages, false, "bag_price_changed");
             case NOT_CREATED -> add.price == null ? feedback(screen, pages, false, "create_failed")
                     : feedback(screen, pages, false, "purchase_failed", amount);
@@ -217,8 +239,6 @@ public final class RemoteBagMainGUI {
     }
 
     private Optional<State> openPage(int screen, List<Integer> pages, int page) {
-        int max = bagService.getPlayerMaxPages(player);
-        if (page < 1 || page > max) return feedback(screen, pages, false, "page_out_of_range", page, max);
         if (!pages.contains(page)) return feedback(screen, pages, false, "bag_not_exist", page);
         RemoteBagContentGUI.closeOpenWindow(player);
         BagOpenResult result = lockService.ownerOpen(owner, page, player);
