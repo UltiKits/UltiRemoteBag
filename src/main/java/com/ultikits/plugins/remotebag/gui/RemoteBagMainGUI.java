@@ -106,28 +106,30 @@ public final class RemoteBagMainGUI {
 
     UiIntent<?> view(State state) {
         if (state.quote != null) {
-            return Confirm.builder(bagText.text("purchase_button"))
+            Text purchase = bagText.panel(player, bagText.text("purchase_button"));
+            return Confirm.builder(purchase).theme(Theme.DARK)
                     .addBody(bagText.text("bag_name", state.quote.page))
                     .addBody(bagText.text("lore_price", EconomyUtils.format(state.quote.price)))
                     .addBody(bagText.text("lore_balance", EconomyUtils.format(EconomyUtils.getBalance(player))))
-                    .yes(bagText.text("purchase_button")).yesTone(Tone.DANGER)
-                    .no(bagText.text("btn_back")).build();
+                    .yes(purchase).yesTone(Tone.DANGER)
+                    .no(bagText.panel(player, bagText.text("btn_back"))).build();
         }
         int count = state.pages.size();
         int next = RemoteBagService.nextPageNumber(state.pages);
         boolean offer = next > 0 && next <= bagService.getPlayerMaxPages(player);
         int screens = (count + (offer ? 1 : 0) + SIZE - 1) / SIZE;
         int current = Math.min(state.screen, screens);
-        Text title = bagText.text("gui_main_title", player.getName());
+        Text title = bagText.panel(player, bagText.text("gui_main_title", player.getName()));
+        Text close = bagText.panel(player, bagText.text("gui_close"));
         Text status = state.status == null ? bagText.text("list_count", count) : state.status;
-        var plain = Choice.<Object>builder(title).columns(2).addBody(status).cancel(bagText.text("gui_close"));
+        var plain = Choice.<Object>builder(title).theme(Theme.DARK).columns(2).addBody(status).cancel(close);
         List<Node<Object>> cards = new ArrayList<>();
         for (int i = (current - 1) * SIZE; i < Math.min(current * SIZE, count); i++) {
             int page = state.pages.get(i);
             int capacity = RemoteBagConfig.effectiveCapacity(config.getPageCapacity(), bagService.getBagPage(owner, page));
             Text usage = bagText.text("list_usage", bagService.getItemCount(owner, page),
                     bagService.getStackCount(owner, page), capacity);
-            cards.add(card(plain, new Open(page), "bag-" + page, Material.CHEST,
+            cards.add(card(plain, new Open(page), "bag-" + page, Material.BUNDLE,
                     bagText.text("bag_name", page), usage));
         }
         if (offer && current == screens) {
@@ -138,26 +140,28 @@ public final class RemoteBagMainGUI {
             Text detail = price == null ? bagText.text("list_free") : shortfall ?
                     bagText.text("lore_insufficient_balance") : bagText.text("lore_price", EconomyUtils.format(price));
             cards.add(card(plain, new Add(next, price), "add-" + next + "-" + price,
-                    shortfall ? Material.BARRIER : Material.MINECART, label, detail));
+                    shortfall ? Material.BARRIER : Material.EMERALD, label, detail));
         }
-        if (current > 1) plain.option(new Move(current - 1), bagText.text("btn_content_previous"));
-        if (current < screens) plain.option(new Move(current + 1), bagText.text("btn_content_next"));
-        Node<Object> heading = state.status == null ? Badge.of(status, Tone.INFO)
-                : Node.<Object>text(status).overflow(Overflow.ELLIPSIS);
-        return Layout.<Object>builder(title).appearance(Layout.Appearance.PANEL)
+        if (current > 1) plain.option(new Move(current - 1), bagText.panel(player, bagText.text("btn_content_previous")));
+        if (current < screens) plain.option(new Move(current + 1), bagText.panel(player, bagText.text("btn_content_next")));
+        Node<Object> heading = state.status == null ? Badge.of(bagText.panel(player, status), Tone.INFO)
+                : Node.<Object>text(bagText.panel(player, status)).overflow(Overflow.ELLIPSIS);
+        var exit = Controls.<Object>button(close, new Move(0)).key("close").hint(status);
+        return Layout.<Object>builder(title).theme(Theme.DARK).appearance(Layout.Appearance.PANEL)
                 .root(column(2, heading, grid(2, 3, cards)))
-                .footer(row(3, fill(Controls.<Object>pages(current, screens, Move::new)),
-                        Controls.<Object>button(bagText.text("gui_close"), new Move(0)).key("close").hint(status)))
+                .footer(screens <= 1 ? exit : row(3, fill(Controls.<Object>pages(current, screens, Move::new)), exit))
                 .fallback(plain.build()).build();
     }
 
     private Node<Object> card(Choice.Builder<Object> plain, Object action, String key,
                               Material material, Text label, Text detail) {
         UiIcon icon = UiIcon.item(material);
-        plain.option(ChoiceOption.builder(action, label).detail(detail).tooltip(detail).icon(icon).build());
-        return target(label, action, box(Style.builder().height(24).padding(2).build(),
-                row(3, icon(icon, 16), fill(column(1, text(label).overflow(Overflow.ELLIPSIS),
-                        text(detail).overflow(Overflow.ELLIPSIS)))))).key(key).hint(detail);
+        Text name = bagText.panel(player, label);
+        plain.option(ChoiceOption.builder(action, name).detail(detail).tooltip(detail).icon(icon).build());
+        return target(name, action, box(Style.builder().height(24).padding(1)
+                .fill(Theme.DARK.surface()).border(Theme.DARK.border()).build(),
+                row(3, icon(icon, 16), fill(column(1, text(name).overflow(Overflow.ELLIPSIS),
+                        text(bagText.panel(player, detail)).overflow(Overflow.ELLIPSIS)))))).key(key).hint(detail);
     }
 
     private CompletableFuture<Optional<State>> act(State state, Object action) {

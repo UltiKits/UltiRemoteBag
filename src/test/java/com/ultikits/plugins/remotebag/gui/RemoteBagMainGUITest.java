@@ -34,6 +34,12 @@ import com.ultikits.ultitools.testkit.ui.TestDialogs;
 import com.ultikits.ultitools.testkit.time.TestTime;
 import com.ultikits.ultitools.testkit.ui.TestLayout;
 import com.ultikits.ultitools.ui.Layout;
+import com.ultikits.ultitools.ui.Choice;
+import com.ultikits.ultitools.ui.Confirm;
+import com.ultikits.ultitools.ui.UiIcon;
+import com.ultikits.ultitools.ui.layout.Theme;
+import com.ultikits.ultitools.text.Text;
+import org.bukkit.Material;
 import com.ultikits.plugins.remotebag.testsupport.TestMessages;
 import java.util.ArrayList;
 import java.util.List;
@@ -513,6 +519,49 @@ class RemoteBagMainGUITest {
             dialogs.click(owner, true);
             advance();
         }
+    }
+
+    @Test
+    void darkListAndConfirmationUseThemeLabelsAndDrawableIcons() {
+        servers.config().setDefaultPages(2);
+        servers.config().setEconomyEnabled(false);
+        var page = new RemoteBagMainGUI(owner, serverA.plugin, serverA.bagService, serverA.lockService,
+                servers.config(), ui, scheduler, BagTexts.in("en"));
+        var layout = (Layout<?>) page.view(new RemoteBagMainGUI.State(1, List.of(1), null, null));
+        var plain = (Choice<?>) layout.fallback();
+        var confirm = (Confirm) page.view(new RemoteBagMainGUI.State(1, List.of(1),
+                new RemoteBagMainGUI.Add(2, 100), null));
+        assertThat(layout.explicitTheme()).isSameAs(Theme.DARK);
+        assertThat(plain.explicitTheme()).isSameAs(Theme.DARK);
+        assertThat(confirm.explicitTheme()).isSameAs(Theme.DARK);
+        assertThat(layout.footer()).isInstanceOf(com.ultikits.ultitools.ui.layout.PartComponent.class);
+        assertThat(plain.options()).extracting(o -> o.icon())
+                .containsExactly(UiIcon.item(Material.BUNDLE), UiIcon.item(Material.EMERALD));
+        var labels = new ArrayList<>(List.of(layout.title(), plain.title(), plain.cancel(),
+                confirm.title(), confirm.yes(), confirm.no()));
+        plain.options().forEach(o -> labels.add(o.label()));
+        for (Text label : labels) {
+            var component = ((Text.Literal) label).component();
+            assertThat(component.color()).isNull();
+            assertThat(component.children()).isEmpty();
+        }
+    }
+
+    @Test
+    void panelDropsLegacyDecorationsAndBreaksOnlyOnTheDrawnCopy() {
+        var messages = TestMessages.forCode("en");
+        var page = new RemoteBagMainGUI(owner, serverA.plugin, serverA.bagService, serverA.lockService,
+                servers.config(), ui, scheduler, BagTexts.with(messages));
+        String original = "&f&nOne\n&o§mTwo";
+        var layout = (Layout<?>) page.view(new RemoteBagMainGUI.State(1, List.of(1), null,
+                Text.plain(original)));
+        var locale = java.util.Locale.ENGLISH;
+        var scope = TestLayout.scope(layout, locale, text -> messages.render(text, locale));
+        var drawn = TestLayout.record(layout, scope);
+        assertThat(drawn.lines()).contains("One Two");
+        assertThat(drawn.targets()).anyMatch(t -> "close".equals(t.key()) && original.equals(t.hint()));
+        assertThat(((Choice<?>) layout.fallback()).body())
+                .containsExactly(Text.plain(original));
     }
 
     @ParameterizedTest
