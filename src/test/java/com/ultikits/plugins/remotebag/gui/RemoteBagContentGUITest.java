@@ -244,15 +244,18 @@ class RemoteBagContentGUITest {
 
     @Test
     @DisplayName("The back button gives up the page and shows the bag list")
-    void backButtonShowsTheBagList() {
+    void backButtonShowsTheBagList(com.ultikits.ultitools.testkit.ui.TestDialogs dialogs) {
+        owner.addAttachment(org.mockbukkit.mockbukkit.MockBukkit.createMockPlugin("Use" + NAME_SEQ.get()),
+                "ultibag.use", true);
         Window editing = serverA.openAsOwner(owner, PAGE);
 
         editing.click(TOOLBAR); // back
 
         assertThat(editing.isClosed()).as("the content window is closed").isTrue();
-        assertThat(editing.view().getTopInventory().getSize())
-                .as("the six-row bag list is on screen now").isEqualTo(54);
-        assertThat(shown(editing, 0).getType()).as("the list's first page chest").isEqualTo(Material.CHEST);
+        assertThat(serverA.awaitUntil("bag list", () -> dialogs.layout(owner).isPresent())).isTrue();
+        assertThat(dialogs.layout(owner).orElseThrow().clickKey("bag-1")).isEqualTo(new RemoteBagMainGUI.Open(1));
+        assertThat(serverA.lockService.isLocked(owner.getUniqueId(), PAGE)).isFalse();
+        dialogs.close(owner);
         owner.closeInventory();
         servers.live().getScheduler().performTicks(2L);
     }

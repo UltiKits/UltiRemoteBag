@@ -24,6 +24,15 @@ import java.util.List;
 @Service
 public class BagText {
 
+    private static final java.util.regex.Pattern LEGACY_STYLE =
+            java.util.regex.Pattern.compile("(?i)[&§](?:#[0-9a-f]{6}|[0-9a-fk-orx])");
+
+    /** Draw one line in the panel theme, keeping the original for hints and plain dialogs. */
+    public Text panel(Audience viewer, Text source) {
+        String line = PlainTextComponentSerializer.plainText().serialize(messages.render(source, viewer));
+        return Text.plain(LEGACY_STYLE.matcher(line).replaceAll("").replaceAll("\\R", " "));
+    }
+
     @Autowired
     private Messages messages;
 
