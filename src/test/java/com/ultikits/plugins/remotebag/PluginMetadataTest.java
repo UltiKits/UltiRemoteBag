@@ -25,7 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * repository's own records (UltiKits/UltiTools-Reborn#474, #544).
  * <ul>
  *   <li>{@code api-version} is the lowest UltiTools level this build runs on. This module is built
- *       against UltiTools 7.8.0, so it must declare {@code 780}: an older framework then refuses it at
+ *       against UltiTools 7.15.0, so it must declare {@code 71500}: an older framework then refuses it at
  *       load with a warning that names the cause.</li>
  *   <li>{@code identify-string} is the key the framework's update check and {@code /upm update} use to
  *       find this module in the UltiCloud catalogue; a module without it is skipped by both. It must
@@ -38,17 +38,17 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Files outside the test classpath are found from the project directory Surefire reports
  * ({@code basedir}), not from whatever directory the runner started in.
  */
-@DisplayName("Release metadata: api-version 780, identify-string and the README's framework floor")
+@DisplayName("Release metadata: api-version 71500, identify-string and the README's framework floor")
 class PluginMetadataTest {
 
-    /** The UltiTools level this module needs: 7.8, encoded the way {@code api-version} encodes it. */
-    private static final int REQUIRED_API_VERSION = 780;
+    /** The UltiTools level this module needs: 7.15, encoded the way {@code api-version} encodes it. */
+    private static final int REQUIRED_API_VERSION = 71500;
 
-    /** The README's UltiTools-API badge, e.g. {@code UltiTools--API-7.8.0%2B-blue}. */
+    /** The README's UltiTools-API badge, e.g. {@code UltiTools--API-7.15.0%2B-blue}. */
     private static final Pattern BADGE = Pattern.compile("UltiTools--API-(\\d+\\.\\d+\\.\\d+)(?:%2B|\\+)?-");
 
     /**
-     * A minimum-version claim in prose: {@code 7.8.0+}, {@code 7.8.0 或更高版本}, {@code 7.8.0 or later}.
+     * A minimum-version claim in prose: {@code 7.15.0+}, {@code 7.15.0 或更高版本}, {@code 7.15.0 or later}.
      * Only major versions 6 and 7 are read, which in these READMEs is always the framework (module versions
      * are 1.x to 3.x; Paper and Java are written with two components).
      */
@@ -92,11 +92,11 @@ class PluginMetadataTest {
         String[] parts = version.split("\\.");
         int major = Integer.parseInt(parts[0]);
         int minor = Integer.parseInt(parts[1]);
-        return major == apiVersion / 100 && minor == (apiVersion % 100) / 10;
+        return major == apiVersion / 10000 && minor == (apiVersion % 10000) / 100;
     }
 
     @Test
-    @DisplayName("plugin.yml declares api-version 780")
+    @DisplayName("plugin.yml declares api-version 71500")
     void declaresTheRequiredApiVersion() throws Exception {
         YamlConfiguration yml = shippedPluginYml();
         // Control: this is the module's own descriptor, not some other plugin.yml on the classpath.
@@ -129,14 +129,14 @@ class PluginMetadataTest {
     }
 
     @Test
-    @DisplayName("the README's badge and every framework minimum in its prose name UltiTools 7.8")
+    @DisplayName("the README's badge and every framework minimum in its prose name UltiTools 7.15")
     void readmeNamesTheDeclaredFloor() throws Exception {
         String text = read(projectFile("README.md"));
         Matcher badge = BADGE.matcher(text);
         // Control: the badge is really there and parsed, so the comparison below is not vacuous.
         assertThat(badge.find()).as("README carries the UltiTools-API badge").isTrue();
         assertThat(namesLevel(badge.group(1), REQUIRED_API_VERSION))
-                .as("badge %s names UltiTools 7.8", badge.group(1))
+                .as("badge %s names UltiTools 7.15", badge.group(1))
                 .isTrue();
 
         List<String> stale = new ArrayList<>();
@@ -152,18 +152,18 @@ class PluginMetadataTest {
             }
         }
         assertThat(claims).as("control: the prose states the framework minimum").isPositive();
-        assertThat(stale).as("framework minimums in the README that are not 7.8").isEmpty();
+        assertThat(stale).as("framework minimums in the README that are not 7.15").isEmpty();
     }
 
     @Test
-    @DisplayName("control: 7.8.0 and 7.8.12 name 780; 7.7.1, 7.1.0, 7.10.0 and 6.8.0 do not")
+    @DisplayName("control: 7.15.0 and 7.15.12 name 71500; 7.7.1, 7.1.0, 7.10.0 and 6.8.0 do not")
     void levelComparison() {
-        assertThat(namesLevel("7.8.0", 780)).isTrue();
-        assertThat(namesLevel("7.8.12", 780)).isTrue();
-        assertThat(namesLevel("7.7.1", 780)).isFalse();
-        assertThat(namesLevel("7.1.0", 780)).isFalse();
-        assertThat(namesLevel("7.10.0", 780)).isFalse();
-        assertThat(namesLevel("6.8.0", 780)).isFalse();
+        assertThat(namesLevel("7.15.0", 71500)).isTrue();
+        assertThat(namesLevel("7.15.12", 71500)).isTrue();
+        assertThat(namesLevel("7.7.1", 71500)).isFalse();
+        assertThat(namesLevel("7.1.0", 71500)).isFalse();
+        assertThat(namesLevel("7.10.0", 71500)).isFalse();
+        assertThat(namesLevel("6.8.0", 71500)).isFalse();
     }
 
     @Test

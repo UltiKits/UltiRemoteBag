@@ -5,6 +5,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 本文件记录本项目的所有重要更改，格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 
+## [Unreleased]
+
+- Requires UltiTools-API 7.15.0 or later (previously 7.8.0). The bag list shows eight entries per dialog screen with a plain alternative. Purchases require confirmation of the page, price and balance. Bag contents still open in a chest.
+- 最低框架版本从 7.8.0 提升到 7.15.0。背包列表每屏最多 8 项，未加载材质包时显示普通对话框。购买前显示页码、价格和余额，确认后才扣款。背包内容仍在箱子中打开。
+
 ## [4.0.3] - 2026-12-26
 
 Requires UltiTools-API 7.8.0 or later. To update from 4.0.0, 4.0.1 or 4.0.2, stop the server, replace the module JAR and

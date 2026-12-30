@@ -34,6 +34,8 @@ import java.math.RoundingMode;
 import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
+import com.ultikits.ultitools.scheduling.Scheduler;
 import java.util.function.BinaryOperator;
 import java.util.stream.Collectors;
 
@@ -189,12 +191,16 @@ public class RemoteBagService {
             return;
         }
 
+        cacheRows(playerUuid, readRows(playerUuid));
+    }
+
+    /** Fetch only storage data on the worker. Item decoding belongs on the player thread. */
+    public List<RemoteBagData> readRows(UUID playerUuid) {
+        return dataOperator.query().where("player_uuid").eq(playerUuid.toString()).list();
+    }
+
+    public void cacheRows(UUID playerUuid, List<RemoteBagData> data) {
         Map<Integer, ItemStack[]> pages = new ConcurrentHashMap<>();
-
-        List<RemoteBagData> data = dataOperator.query()
-                .where("player_uuid").eq(playerUuid.toString())
-                .list();
-
         for (RemoteBagData bagData : data.stream().collect(Collectors.toMap(
                 RemoteBagData::getPageNumber, row -> row, BinaryOperator.minBy(ROW_ORDER))).values()) {
             PageRead read = decodePage(playerUuid, bagData.getPageNumber(), bagData);
@@ -882,6 +888,40 @@ public class RemoteBagService {
             return PurchaseResult.CREATED;
         }
         return refundLostPurchase(player, nextBagNum, price);
+    }
+
+    private final Set<UUID> addingPage = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Called on the player thread immediately after caching a fresh read. Keep one outstanding
+     * insert per owner across dialog sessions. Only storage runs off-thread. A definite conflict
+     * must still be compensated if the buyer leaves while the insert is in flight.
+     */
+    public CompletableFuture<PurchaseResult> acceptOffer(Player player, int page, Integer price, Scheduler scheduler) {
+        UUID owner = player.getUniqueId();
+        boolean paid = config.isEconomyEnabled() && EconomyUtils.isAvailable();
+        if (paid != (price != null) || nextOwnerPage(player) != page || (paid && calculatePrice(page) != price)
+                || page > getPlayerMaxPages(player) || !addingPage.add(owner)) {
+            return CompletableFuture.completedFuture(PurchaseResult.OFFER_CHANGED);
+        }
+        try {
+            String empty = serializeItems(new ItemStack[config.getPageCapacity()]);
+            if (paid && !EconomyUtils.withdraw(player, price)) {
+                addingPage.remove(owner);
+                return CompletableFuture.completedFuture(PurchaseResult.NOT_CREATED);
+            }
+            return scheduler.async().supply(() -> insertPage(owner, page, empty))
+                    .thenApplyAsync(created -> {
+                        bagCache.remove(owner);
+                        if (created) return PurchaseResult.CREATED;
+                        plugin.getLogger().warn(bagText.log("log_page_exists") + pageLocation(owner, page));
+                        return paid ? refundLostPurchase(player, page, price) : PurchaseResult.NOT_CREATED;
+                    }, scheduler.global())
+                    .whenComplete((result, failure) -> addingPage.remove(owner));
+        } catch (RuntimeException failure) {
+            addingPage.remove(owner);
+            throw failure;
+        }
     }
 
     /** The economy's text for {@code price}, or the plain number when the economy cannot format it. */

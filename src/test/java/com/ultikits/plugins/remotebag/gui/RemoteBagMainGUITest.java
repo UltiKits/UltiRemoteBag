@@ -13,15 +13,9 @@ import com.ultikits.ultitools.ui.UiService;
 import net.milkbowl.vault.economy.Economy;
 import net.milkbowl.vault.economy.EconomyResponse;
 import org.bukkit.Bukkit;
-import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
-import org.bukkit.event.inventory.ClickType;
-import org.bukkit.event.inventory.InventoryAction;
-import org.bukkit.event.inventory.InventoryClickEvent;
-import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
-import org.bukkit.plugin.ServicesManager;
 import org.bukkit.plugin.ServicePriority;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +29,12 @@ import org.mockbukkit.mockbukkit.ServerMock;
 import org.mockbukkit.mockbukkit.entity.PlayerMock;
 
 import java.nio.file.Path;
+import java.time.Duration;
+import com.ultikits.ultitools.testkit.ui.TestDialogs;
+import com.ultikits.ultitools.testkit.time.TestTime;
+import com.ultikits.ultitools.testkit.ui.TestLayout;
+import com.ultikits.ultitools.ui.Layout;
+import com.ultikits.plugins.remotebag.testsupport.TestMessages;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -48,27 +48,12 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/**
- * The bag list (main GUI) on the 7.x framework UI: what it offers, and what clicking each offer
- * does -- against the real command, the real lock service and claim service, and a real framework
- * window (the {@link SharedDatabaseServers} harness), on a shared store.
- *
- * <p>6.x asserted the {@code obliviate} icon objects; 7.x draws a {@code Grid}, so what is asserted
- * here is what a player can observe: which slot holds which offer (the page chest, the cart, the
- * barrier), what a click adds to the store, and what the player is told. The 6.x file's
- * constructor/title/menu-structure cases are re-expressed as the icon-listing cases below;
- * "opening plays the configured open sound" is pinned by {@code SoundUtilTest} (the open sound is
- * one unconditional call whose semantics that suite owns), and the icon {@code lore} value facts
- * (item counts, the slot denominator from retained capacity) are pinned by
- * {@code RemoteBagServiceTest} (counts) and {@code PageCapacityConfigTest} (capacity math); this
- * file asserts the lore is drawn at all.
- */
 @DisplayName("The bag list on the 7.x UI: offers, purchases, and opening pages")
 @UltiToolsTest(UltiRemoteBag.class)
 class RemoteBagMainGUITest {
 
-    /** Main-GUI toolbar row: previous at column 3, close at 4, next at 5 (6.x's pagination layout). */
-    private static final int CLOSE_SLOT = 49;
+    private TestDialogs dialogs;
+    private TestTime time;
 
     private static final AtomicInteger NAME_SEQ = new AtomicInteger();
 
@@ -85,11 +70,15 @@ class RemoteBagMainGUITest {
     private PlayerMock owner;
 
     @BeforeEach
-    void setUp(ServerMock server) throws Exception {
+    void setUp(ServerMock server, TestDialogs dialogs) throws Exception {
+        this.dialogs = dialogs;
+        time = new TestTime(server);
         servers = SharedDatabaseServers.start(new FrameworkLive(server, ui, scheduler), dir);
         serverA = servers.newServer("A");
         serverA.healthyCallsGetAGenerousDeadline();
-        owner = servers.live().addPlayer("Owner" + NAME_SEQ.incrementAndGet());
+        NAME_SEQ.incrementAndGet();
+        owner = servers.live().addPlayer("WWWWWWWWWWWWWWWW");
+        owner.addAttachment(MockBukkit.createMockPlugin("Use" + NAME_SEQ.get()), "ultibag.use", true);
     }
 
     @AfterEach
@@ -105,24 +94,20 @@ class RemoteBagMainGUITest {
     }
 
     @ParameterizedTest
-    @CsvSource({"44,false", "45,false", "46,false", "89,false", "90,false",
-                "44,true", "45,true", "46,true", "89,true", "90,true"})
-    void offerOccupiesOneGridSlot(int count, boolean paid) throws Exception {
+    @CsvSource({"7,false", "8,false", "9,false", "15,false", "16,false",
+                "7,true", "8,true", "9,true", "15,true", "16,true"})
+    void offerOccupiesOneCard(int count, boolean paid) throws Exception {
         servers.config().setMaxPages(count + 1);
         servers.config().setPermissionBasedPages(false);
         Plugin vault = paid ? registerVaultEconomy(mockEconomy(1_000_000_000d)) : null;
         try {
             openWithPages(count);
-            for (int i = 0; i < count / 45; i++) {
-                assertThat(shown(50)).extracting(ItemStack::getType).isEqualTo(Material.ARROW);
-                if (i > 0) {
-                    // Repeated clicks on the same button need wall-clock spacing even with mock ticks.
-                    Thread.sleep(300L);
-                }
-                click(50);
+            for (int i = 0; i < count / 8; i++) {
+                var next = targets().stream().filter(k -> k.contains("NEXT")).findFirst().orElseThrow();
+                click(next);
             }
-            assertThat(shown(count % 45).getType()).isEqualTo(Material.MINECART);
-            click(count % 45);
+            assertThat(targets()).anyMatch(k -> k.startsWith("add-" + (count + 1) + "-"));
+            offer(paid);
             assertThat(messages(owner)).contains(paid ? "purchase_success" : "create_success");
         } finally {
             if (paid) {
@@ -133,10 +118,10 @@ class RemoteBagMainGUITest {
 
     @Test
     void fullScreenAtLimitHasNoNextButton() {
-        servers.config().setMaxPages(45);
+        servers.config().setMaxPages(8);
         servers.config().setPermissionBasedPages(false);
-        openWithPages(45);
-        assertThat(shown(50) == null || shown(50).getType() == Material.AIR).isTrue();
+        openWithPages(8);
+        assertThat(targets()).noneMatch(k -> k.contains("NEXT") || k.startsWith("add-"));
     }
 
     private void openWithPages(int count) {
@@ -151,12 +136,13 @@ class RemoteBagMainGUITest {
     void storedPagesAreListedAndOpenable() {
         servers.seedPage(owner.getUniqueId(), 1, new ItemStack[54]);
         servers.seedPage(owner.getUniqueId(), 2, new ItemStack[54]);
+        servers.config().setDefaultPages(2);
         openMain();
 
-        assertThat(shown(0).getType()).as("page 1").isEqualTo(Material.CHEST);
-        assertThat(shown(1).getType()).as("page 2").isEqualTo(Material.CHEST);
+        assertThat(targets()).contains("bag-1");
+        assertThat(targets()).contains("bag-2");
 
-        click(1); // page 2's chest
+        click("bag-2");
         assertThat(RemoteBagContentGUI.isPageOpenBy(owner.getUniqueId(), 2, owner.getUniqueId()))
                 .as("clicking page 2's chest opens page 2").isTrue();
     }
@@ -166,8 +152,8 @@ class RemoteBagMainGUITest {
     void pageOneIsOfferedWhenNothingIsStored() {
         openMain();
 
-        assertThat(shown(0).getType()).as("page 1 is on the list").isEqualTo(Material.CHEST);
-        click(0);
+        assertThat(targets()).contains("bag-1");
+        click("bag-1");
         assertThat(RemoteBagContentGUI.isPageOpenBy(owner.getUniqueId(), 1, owner.getUniqueId()))
                 .as("and it opens").isTrue();
     }
@@ -179,16 +165,13 @@ class RemoteBagMainGUITest {
         servers.seedPage(owner.getUniqueId(), 1, new ItemStack[54]);
         openMain();
 
-        assertThat(shown(1).getType())
-                .as("no Vault provider -> the offer is the free cart, not a priced icon")
-                .isEqualTo(Material.MINECART);
+        assertThat(targets()).anyMatch(k -> k.startsWith("add-2-"));
 
-        click(1);
+        offer(false);
 
         assertThat(servers.storedPages(owner.getUniqueId())).as("page 2 created for free").contains(2);
         assertThat(messages(owner)).contains("create_success");
-        assertThat(shown(2).getType())
-                .as("the list redraws to the next offer").isEqualTo(Material.MINECART);
+        assertThat(targets()).anyMatch(k -> k.startsWith("add-3-"));
     }
 
     @Test
@@ -198,18 +181,18 @@ class RemoteBagMainGUITest {
         var command = serverA.command();
         UltiRemoteBagTestHelper.setField(command, "bagText", BagTexts.plain("en"));
         command.openMainPage(owner);
-        servers.live().getScheduler().performTicks(2L);
+        advance();
 
         servers.seedPage(owner.getUniqueId(), 2, new ItemStack[54]);
-        click(1);
+        offer(false);
 
         assertThat(servers.storedPages(owner.getUniqueId())).containsExactlyInAnyOrder(1, 2);
         assertThat(messages(owner))
                 .contains("The next bag page has changed. Check the menu again.")
                 .noneMatch(line -> line.startsWith("Created bag #"));
-        assertThat(shown(2).getType()).isEqualTo(Material.MINECART);
+        assertThat(targets()).anyMatch(k -> k.startsWith("add-3-"));
 
-        click(2);
+        offer(false);
         assertThat(servers.storedPages(owner.getUniqueId())).contains(3);
         assertThat(messages(owner)).contains("Created bag #3!");
     }
@@ -222,15 +205,13 @@ class RemoteBagMainGUITest {
         servers.seedPage(owner.getUniqueId(), 2, new ItemStack[54]);
         openMain();
 
-        assertThat(shown(2) == null || shown(2).getType() == Material.AIR)
-                .as("the next page would be 3, above the limit of 2: no offer").isTrue();
+        assertThat(targets()).noneMatch(k -> k.startsWith("add-"));
         owner.closeInventory();
         servers.live().getScheduler().performTicks(2L);
 
         owner.addAttachment(MockBukkit.createMockPlugin("Perms2" + NAME_SEQ.get()), "ultibag.pages.3", true);
         openMain();
-        assertThat(shown(2).getType())
-                .as("control: one page below the limit, the offer is there").isEqualTo(Material.MINECART);
+        assertThat(targets()).anyMatch(k -> k.startsWith("add-3-"));
     }
 
     @Test
@@ -243,9 +224,8 @@ class RemoteBagMainGUITest {
             servers.seedPage(owner.getUniqueId(), 1, new ItemStack[54]);
             openMain();
 
-            assertThat(shown(1).getType())
-                    .as("affordant player sees the purchasable cart").isEqualTo(Material.MINECART);
-            click(1);
+            assertThat(targets()).anyMatch(k -> k.startsWith("add-2-"));
+            offer(true);
 
             assertThat(servers.storedPages(owner.getUniqueId())).as("page 2 bought").contains(2);
             assertThat(messages(owner)).contains("purchase_success");
@@ -265,8 +245,8 @@ class RemoteBagMainGUITest {
             servers.seedPage(owner.getUniqueId(), 1, new ItemStack[54]);
             openMain();
 
-            assertThat(shown(1).getType()).as("cannot afford -> barrier").isEqualTo(Material.BARRIER);
-            click(1);
+            assertThat(dialogs.layout(owner).orElseThrow().targets()).anyMatch(t -> t.key().startsWith("add-") && t.hint().contains("nsufficient"));
+            offer(true);
 
             assertThat(servers.storedPages(owner.getUniqueId())).as("no page was created").doesNotContain(2);
             assertThat(messages(owner)).contains("purchase_failed");
@@ -287,9 +267,9 @@ class RemoteBagMainGUITest {
             servers.seedPage(owner.getUniqueId(), 3, new ItemStack[54]);
             openMain();
 
-            assertThat(shown(0).getType()).isEqualTo(Material.CHEST);
-            assertThat(shown(1).getType()).as("the stored pages are listed as stored").isEqualTo(Material.CHEST);
-            click(2); // the offer icon
+            assertThat(targets()).contains("bag-1");
+            assertThat(targets()).contains("bag-3", "add-4-13310");
+            offer(true);
 
             assertThat(servers.storedPages(owner.getUniqueId())).as("page 4, not page 3, was created").contains(4);
             assertThat(messages(owner)).anySatisfy(line -> assertThat(line)
@@ -323,7 +303,7 @@ class RemoteBagMainGUITest {
             } else {
                 servers.config().setBasePrice(500);
             }
-            click(1);
+            offer(false);
 
             verify(economy, never()).withdrawPlayer(any(OfflinePlayer.class), anyDouble());
             assertThat(messages(owner)).contains("bag_price_changed");
@@ -331,7 +311,7 @@ class RemoteBagMainGUITest {
             assertThat(servers.storedPages(owner.getUniqueId())).doesNotContain(nextPage);
 
             // A second immediate left click on the same slot can be filtered as a double click.
-            click(nextPage - 1, ClickType.RIGHT, InventoryAction.PICKUP_HALF);
+            offer(true);
             verify(economy).withdrawPlayer(owner, pageAdded ? 100d : 500d);
             assertThat(servers.storedPages(owner.getUniqueId())).contains(nextPage);
         } finally {
@@ -345,13 +325,13 @@ class RemoteBagMainGUITest {
         owner.addAttachment(MockBukkit.createMockPlugin("PermsPM" + NAME_SEQ.get()), "ultibag.pages.3", true);
         servers.seedPage(owner.getUniqueId(), 1, new ItemStack[54]);
         openMain();
-        assertThat(shown(1).getType()).as("precondition: drawn free").isEqualTo(Material.MINECART);
+        assertThat(targets()).anyMatch(k -> k.startsWith("add-2-"));
 
         // The economy comes on while the window is open.
         Economy economy = mockEconomy(1_000_000d);
         Plugin vault = registerVaultEconomy(economy);
         try {
-            click(1);
+            offer(false);
 
             assertThat(messages(owner)).contains("bag_price_changed");
             assertThat(servers.storedPages(owner.getUniqueId())).as("the free icon did not buy").doesNotContain(2);
@@ -367,9 +347,9 @@ class RemoteBagMainGUITest {
         Plugin vault2 = registerVaultEconomy(priced);
         try {
             openMain();
-            assertThat(shown(1).getType()).as("precondition: drawn priced").isEqualTo(Material.MINECART);
+            assertThat(targets()).anyMatch(k -> k.startsWith("add-2-"));
             unregisterVaultEconomy(vault2); // the provider goes away while the window is open
-            click(1);
+            offer(false);
 
             assertThat(messages(owner)).contains("bag_price_changed");
             assertThat(servers.storedPages(owner.getUniqueId())).as("the priced icon did not create").doesNotContain(2);
@@ -383,36 +363,175 @@ class RemoteBagMainGUITest {
     void closeButtonClosesTheList() {
         servers.seedPage(owner.getUniqueId(), 1, new ItemStack[54]);
         openMain();
-        assertThat(shown(0).getType()).as("precondition: the list is on screen").isEqualTo(Material.CHEST);
+        assertThat(targets()).contains("bag-1");
 
-        click(CLOSE_SLOT);
-        servers.live().getScheduler().performTicks(2L);
-
-        assertThat(owner.getOpenInventory().getTopInventory())
-                .as("the framework ended the list session: no chest window is on screen any more").isNull();
+        click("close");
+        assertThat(dialogs.current(owner)).isEmpty();
     }
 
-    // ==================== Harness ====================
+    @ParameterizedTest
+    @CsvSource({"no", "escape", "dead", "offline", "revoked", "price"})
+    void confirmationRequiresLiveConsent(String reason) throws Exception {
+        servers.config().setDefaultPages(3);
+        servers.config().setBasePrice(100);
+        servers.config().setPriceIncreaseEnabled(false);
+        Economy economy = mockEconomy(500);
+        Plugin vault = registerVaultEconomy(economy);
+        try {
+            openMain();
+            offer(false);
+            verify(economy, never()).withdrawPlayer(any(OfflinePlayer.class), anyDouble());
+            switch (reason) {
+                case "no" -> dialogs.click(owner, false);
+                case "escape" -> dialogs.close(owner);
+                case "dead" -> owner.setHealth(0);
+                case "offline" -> owner.disconnect();
+                case "revoked" -> {
+                    owner.addAttachment(vault, "ultibag.use", false);
+                    dialogs.click(owner, true);
+                }
+                case "price" -> {
+                    servers.config().setBasePrice(200);
+                    dialogs.click(owner, true);
+                }
+            }
+            advance();
+            verify(economy, never()).withdrawPlayer(any(OfflinePlayer.class), anyDouble());
+            assertThat(servers.storedPages(owner.getUniqueId())).doesNotContain(2);
+            if (reason.equals("no")) assertThat(targets()).contains("add-2-100");
+            if (reason.equals("price")) assertThat(targets()).contains("add-2-200");
+        } finally {
+            unregisterVaultEconomy(vault);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void losingInsertCompensatesExactlyOnce(boolean refunded) {
+        servers.config().setDefaultPages(2);
+        Economy economy = mockEconomy(100_000);
+        when(economy.withdrawPlayer(any(OfflinePlayer.class), anyDouble())).thenAnswer(call -> {
+            servers.seedPage(owner.getUniqueId(), 2, new ItemStack[45]);
+            return new EconomyResponse(11000, 89000, EconomyResponse.ResponseType.SUCCESS, "");
+        });
+        if (!refunded) {
+            when(economy.depositPlayer(any(OfflinePlayer.class), anyDouble())).thenThrow(new IllegalStateException());
+        }
+        Plugin vault = registerVaultEconomy(economy);
+        try {
+            openMain();
+            offer(true);
+            verify(economy).withdrawPlayer(owner, 11000d);
+            verify(economy).depositPlayer(owner, 11000d);
+            assertThat(servers.storedRowCount(owner.getUniqueId(), 2)).isOne();
+            assertThat(messages(owner)).contains(refunded ? "purchase_refunded" : "purchase_refund_failed");
+            assertThat(targets()).contains("bag-2");
+        } finally {
+            unregisterVaultEconomy(vault);
+        }
+    }
+
+    @Test
+    void removedPageCannotBeOpenedFromOldList() {
+        servers.config().setDefaultPages(2);
+        openWithPages(2);
+        assertThat(serverA.bagService.deleteBagPage(owner.getUniqueId(), 2)).isTrue();
+        click("bag-2");
+        assertThat(targets()).doesNotContain("bag-2");
+        assertThat(messages(owner)).contains("bag_not_exist");
+        assertThat(serverA.lockService.isLocked(owner.getUniqueId(), 2)).isFalse();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void plainOfferAndContentUseTheSameActions(boolean paid) throws Exception {
+        Economy economy = mockEconomy(100_000);
+        Plugin vault = paid ? registerVaultEconomy(economy) : null;
+        try {
+            exercisePlainOffer(paid);
+            if (paid) verify(economy).withdrawPlayer(owner, 11000d);
+        } finally {
+            if (paid) unregisterVaultEconomy(vault);
+        }
+    }
+
+    private void exercisePlainOffer(boolean paid) throws Exception {
+        servers.config().setDefaultPages(2);
+        UiService plain = mock(UiService.class, org.mockito.AdditionalAnswers.delegatesTo(ui));
+        org.mockito.Mockito.doAnswer(call -> {
+            com.ultikits.ultitools.ui.UiPage<RemoteBagMainGUI.State,Object> page = call.getArgument(1);
+            return com.ultikits.ultitools.ui.UiPage.of(page.initial()).<Object>view(state -> {
+                var intent = page.view(state);
+                return intent instanceof Layout<?> layout ? layout.fallback() : intent;
+            }).onAsync(page::on).show(ui, owner);
+        }).when(plain).page(org.mockito.ArgumentMatchers.eq(owner), any());
+        new RemoteBagMainGUI(owner, serverA.plugin, serverA.bagService, serverA.lockService,
+                servers.config(), plain, scheduler, serverA.text).open();
+        advance();
+        assertThat(dialogs.layout(owner)).isEmpty();
+        dialogs.click(owner, new RemoteBagMainGUI.Add(2, paid ? 11000 : null));
+        advance();
+        if (paid) {
+            assertThat(servers.storedPages(owner.getUniqueId())).doesNotContain(2);
+            dialogs.click(owner, true);
+            advance();
+        }
+        assertThat(servers.storedPages(owner.getUniqueId())).contains(2);
+        dialogs.click(owner, new RemoteBagMainGUI.Open(2));
+        advance();
+        assertThat(RemoteBagContentGUI.isPageOpenBy(owner.getUniqueId(), 2, owner.getUniqueId())).isTrue();
+    }
 
     private void openMain() {
         serverA.command().openMainPage(owner);
-        servers.live().getScheduler().performTicks(2L);
+        advance();
     }
 
-    private ItemStack shown(int slot) {
-        return owner.getOpenInventory().getItem(slot);
+    private void advance() {
+        for (int tick = 0; tick < 35; tick++) {
+            time.advanceTicks(1);
+            java.util.concurrent.locks.LockSupport.parkNanos(2_000_000);
+        }
+        time.advance(Duration.ofSeconds(1));
     }
 
-    private void click(int rawSlot) {
-        click(rawSlot, ClickType.LEFT, InventoryAction.PICKUP_ALL);
+    private List<String> targets() {
+        return dialogs.layout(owner).orElseThrow(() -> new AssertionError(dialogs.current(owner)
+                .map(d -> d.title() + d.buttons()).orElse("closed"))).targets().stream()
+                .filter(TestLayout.Target::clickable).map(TestLayout.Target::key).toList();
     }
 
-    private void click(int rawSlot, ClickType type, InventoryAction action) {
-        InventoryClickEvent event = new InventoryClickEvent(owner.getOpenInventory(),
-                rawSlot < 54 ? InventoryType.SlotType.CONTAINER : InventoryType.SlotType.QUICKBAR,
-                rawSlot, type, action);
-        Bukkit.getPluginManager().callEvent(event);
-        servers.live().getScheduler().performTicks(2L);
+    private void click(String key) {
+        dialogs.clickKey(owner, key);
+        advance();
+    }
+
+    private void offer(boolean paid) {
+        click(targets().stream().filter(k -> k.startsWith("add-")).findFirst().orElseThrow());
+        if (paid) {
+            assertThat(dialogs.current(owner).orElseThrow().body()).hasSizeGreaterThanOrEqualTo(3);
+            dialogs.click(owner, true);
+            advance();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"en", "zh"})
+    void longestListFits(String code) {
+        var messages = TestMessages.forCode(code);
+        var page = new RemoteBagMainGUI(owner, serverA.plugin, serverA.bagService, serverA.lockService,
+                servers.config(), ui, scheduler, BagTexts.with(messages));
+        servers.config().setDefaultPages(10);
+        var layout = (Layout<?>) page.view(new RemoteBagMainGUI.State(1,
+                List.of(1,2,3,4,5,6,7,8,9), null, BagTexts.in(code).text("purchase_refund_failed", "123456789")));
+        var locale = java.util.Locale.forLanguageTag(code);
+        var scope = TestLayout.scope(layout, locale, text -> messages.render(text, locale));
+        var drawn = TestLayout.record(layout, scope);
+        assertThat(drawn.clickableActionIds()).hasSize(10);
+        assertThat(drawn.targets()).anyMatch(target -> "close".equals(target.key())
+                && target.hint().contains("123456789"));
+        assertThat(drawn.lines()).anyMatch(line -> line.contains("0/45"));
+        assertThat(TestLayout.plainPages(layout, scope)).isNotEmpty();
     }
 
     private static List<String> messages(PlayerMock player) {
