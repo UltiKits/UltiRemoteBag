@@ -7,7 +7,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [5.0.0] - 2026-12-31
 
-Requires UltiTools-API 7.15.0 or later (previously 7.8.0). Upgrade the framework first. Stop the server, back up the settings and bag data, replace the module JAR and restart. If servers share a database, stop them all and replace every copy before restarting any server. If you are upgrading from any version between 4.0.0 and 4.0.3 inclusive, you can keep your module settings and stored bags.
+Requires UltiTools-API 7.15.0 or later (previously 7.8.0). Stop the server, back up configuration and data, replace both the UltiTools and UltiRemoteBag JARs, then restart. If servers share a database, stop them all before backing up and replace both JARs on every server before restarting any of them. If you are upgrading from any version between 4.0.0 and 4.0.3 inclusive, you can keep your module settings and stored bags.
 
 If upgrading from before 4.0.2, including versions before 4.0.0, first read the sections newer than your version in this order:
 
@@ -16,12 +16,13 @@ If upgrading from before 4.0.2, including versions before 4.0.0, first read the 
 ### Bag pages and purchases
 
 - The bag list now shows up to eight entries per dialog screen. Before buying a new page, check the page number, price and balance and confirm the purchase. Cancel is the first option. You still deposit and withdraw items in a chest.
+- If your client cannot display dialogs, use `/bag <page>` to open an existing page within your current page limit. Browsing the list and buying new pages require dialog support.
 - The panel shows free slots, a capacity bar and the balance you would have after purchase. If funds are low, the price stays visible but the buy button is disabled. Reopen the list or switch pages after receiving funds. The plain dialog allows confirmation and checks funds at payment.
 - Lowering the page limit leaves existing pages accessible from the list. An unreadable file for the next page blocks payment. Online buyers receive the result even if they close the dialog. If the write cannot be confirmed, check the logged transaction before issuing a refund.
 
 ### Optional resource pack
 
-Players may be asked to accept a resource pack when they next join. Declining keeps the plain dialog available. To disable the panel, open `plugins/UltiTools/config.yml` and set `mode` under `dialog-panel` to `"off"`. If you upgraded from an older framework and the section is missing, add it yourself. Then run `/ul reload`.
+Once someone opens a panel or dialog for the first time on the server, players may be asked to accept the resource pack the next time they join. Declining keeps the plain dialog available. To disable the panel, open `plugins/UltiTools/config.yml` and set `mode` under `dialog-panel` to `"off"`. If you upgraded from an older framework and the section is missing, add it yourself. Then run `/ul reload`.
 
 ### Custom translations
 
@@ -40,7 +41,7 @@ All keys below use the `remotebag.` prefix. Translate the `_one` forms for singu
 
 ### 中文升级说明
 
-最低要求从 UltiTools-API 7.8.0 提升至 7.15.0。请先升级框架，再停服、备份设置和背包数据、替换模块 JAR，最后启动服务器。多台服务器共用数据库时，请全部停服，逐台替换完毕后再启动。从 4.0.0 至 4.0.3 中的任一版本升级时，无需修改模块设置或迁移已保存的背包。
+最低要求从 UltiTools-API 7.8.0 提升至 7.15.0。请先停服，备份配置和数据，再替换 UltiTools 和 UltiRemoteBag 两个 JAR，最后启动服务器。多台服务器共用数据库时，请全部停服后再备份，在每台服务器上都换好两个 JAR 后再启动。从 4.0.0 至 4.0.3 中的任一版本升级时，无需修改模块设置或迁移已保存的背包。
 
 从 4.0.2 以前的版本（包括 4.0.0 以前的版本）升级时，请先按以下顺序阅读比当前版本新的各节。
 
@@ -49,12 +50,13 @@ All keys below use the `remotebag.` prefix. Translate the `_one` forms for singu
 ### 背包列表与购买
 
 - 背包列表改用对话框，每屏最多 8 项。买新页时，先核对页码、价格和余额，确认后才扣款。确认页的第一项是取消。物品仍在箱子里存取。
+- 客户端显示不了对话框时，可用 `/bag <页码>` 直接打开当前页数上限内的已有页。浏览背包列表和购买新页需要客户端支持对话框。
 - 面板显示剩余格数、容量条和预计购买后余额。余额不足时仍显示价格，购买按钮不可用。到账后请重新打开列表或翻页。普通对话框仍允许确认，付款时会检查余额。
 - 调低页数上限后，已有页仍可从列表打开。下一页文件无法读取时不会扣款。关闭对话框后，在线玩家仍会收到购买结果。若无法确认写入结果，请先核对日志中的交易记录再退款。
 
 ### 可选材质包
 
-玩家下次进服时可能会看到材质包请求，拒绝后仍可使用普通对话框。要关闭面板，请在 `plugins/UltiTools/config.yml` 中把 `dialog-panel` 下的 `mode` 设为 `"off"`。从旧版框架升级后，如果配置里没有这一节，请手动添加。改完执行 `/ul reload`。
+服务器上第一次有人打开面板或对话框后，玩家再次进服时才可能看到材质包请求。拒绝后仍可使用普通对话框。要关闭面板，请在 `plugins/UltiTools/config.yml` 中把 `dialog-panel` 下的 `mode` 设为 `"off"`。从旧版框架升级后，如果配置里没有这一节，请手动添加。改完执行 `/ul reload`。
 
 ### 自定义翻译
 
