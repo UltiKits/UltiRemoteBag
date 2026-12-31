@@ -142,9 +142,6 @@ class ConfigurablePageCapacityTest {
             assertThat(editing.shown(50).getType()).isEqualTo(Material.ARROW);
             nextScreen(editing);
             assertThat(editing.shown(48).getType()).isEqualTo(Material.ARROW);
-            editing.click(48);
-            assertThat(editing.shown(50).getType()).isEqualTo(Material.ARROW);
-            nextScreen(editing);
             assertThat(editing.shown(8))
                     .as("slot 53 is shown on the second screen, at its real index").isEqualTo(new ItemStack(Material.EMERALD));
 
@@ -152,6 +149,8 @@ class ConfigurablePageCapacityTest {
             SharedDatabaseServers.returnCursorToInventory(owner);
             assertThat(serverA.awaitUntil("taking the emerald out is written",
                     () -> count(servers.storedPage(owner.getUniqueId(), PAGE), Material.EMERALD) == 0)).isTrue();
+            editing.click(48);
+            assertThat(editing.shown(50).getType()).isEqualTo(Material.ARROW);
         } finally {
             editing.close();
         }
