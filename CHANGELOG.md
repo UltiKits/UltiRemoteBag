@@ -5,17 +5,55 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 本文件记录本项目的所有重要更改，格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 
-## [Unreleased]
+## [5.0.0] - 2026-12-31
 
-- The remote bag panel now shows free slots, a capacity bar and the balance after purchase. When funds are insufficient, the panel locks the offer and shows its price. Reopen the list or change pages after receiving funds. The plain dialog still allows confirmation and checks funds at payment. Cancel comes first on the purchase screen.
-- 远程背包面板新增剩余格数、容量条和购买后余额。余额不足时保留报价并锁定购买入口，确认页首项为取消。
-- Panel translations use the `remotebag.` prefix. For the compact headings, move overrides from `gui_main_title` and `list_count` to `dock_title` and `dock_owned`. Slot details split `list_usage` into `dock_items`, `dock_free` and `dock_full`. Offers use `dock_create`, `dock_buy` and `dock_short` in place of `create_button`, `gui.button.purchase_yes`, `gui.button.purchase_no` and `gui.lore.insufficient_balance`. Confirmation uses `dock_purchase`, `dock_pay`, `dock_cancel` and `dock_balance` in place of `purchase_button`, `gui.button.back` and `gui.lore.balance`. Prices are shown directly instead of using `gui.lore.price`. The plain dialog retains the original keys. For singular quantities, also override the corresponding `_one` keys for `list_count`, `list_usage`, `dock_owned` and `dock_items`.
+Requires UltiTools-API 7.15.0 or later (previously 7.8.0). Upgrade the framework first. Stop the server, back up the settings and bag data, replace the module JAR and restart. If servers share a database, stop them all and replace every copy before restarting any server. Upgrades from 4.x require no changes to settings or stored bags.
 
-- Requires UltiTools-API 7.15.0 or later (previously 7.8.0). The bag list shows eight entries per dialog screen with a plain alternative. Purchases require confirmation of the page, price and balance. Bag contents still open in a chest.
-- 最低框架版本从 7.8.0 提升到 7.15.0。背包列表每屏最多 8 项，未加载材质包时显示普通对话框。购买前显示页码、价格和余额，确认后才扣款。背包内容仍在箱子中打开。
+If upgrading from before 4.0.2, including versions before 4.0.0, first read the sections newer than your version in this order:
 
-- Stored pages remain accessible from the list after a limit reduction. An unreadable next-page file blocks payment. Online buyers receive the outcome even after closing the dialog. If a write cannot be confirmed, check the logged transaction before refunding.
-- 调低上限后仍可从列表打开已有页。下一页文件损坏时不会扣款。关闭窗口后，在线玩家仍会收到购买结果。若无法确认写入结果，请先核对日志中的交易信息再退款。
+[2.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#200---2026-10-21) → [2.1.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#210---2026-11-09) → [3.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#300---2026-12-07) → [4.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#400---2026-12-24) → [4.0.1](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#401---2026-12-25) → [4.0.2](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#402---2026-12-25)
+
+### Bag pages and purchases
+
+- The bag list now shows up to eight entries per dialog screen. Before buying a new page, check the page number, price and balance and confirm the purchase. Cancel is the first option. You still deposit and withdraw items in a chest.
+- The panel shows free slots, a capacity bar and the balance you would have after purchase. If funds are low, the price stays visible but the buy button is disabled. Reopen the list or switch pages after receiving funds. The plain dialog allows confirmation and checks funds at payment.
+- Lowering the page limit leaves existing pages accessible from the list. An unreadable file for the next page blocks payment. Online buyers receive the result even if they close the dialog. If the write cannot be confirmed, check the logged transaction before issuing a refund.
+
+### Optional resource pack
+
+Players may be asked to accept a resource pack when they next join. Declining keeps the plain dialog available. To disable the panel, set `dialog-panel.mode` to `"off"` in the framework configuration.
+
+### Custom translations
+
+Panel translations use the `remotebag.` prefix. For the compact headings, move overrides from `gui_main_title` and `list_count` to `dock_title` and `dock_owned`. Slot details split `list_usage` into `dock_items`, `dock_free` and `dock_full`. Offers use `dock_create`, `dock_buy` and `dock_short` in place of `create_button`, `gui.button.purchase_yes`, `gui.button.purchase_no` and `gui.lore.insufficient_balance`. Confirmation uses `dock_purchase`, `dock_pay`, `dock_cancel` and `dock_balance` in place of `purchase_button`, `gui.button.back` and `gui.lore.balance`. Prices are shown directly instead of using `gui.lore.price`. The plain dialog retains the original keys. For singular quantities, also override the corresponding `_one` keys for `list_count`, `list_usage`, `dock_owned` and `dock_items`.
+
+### 中文升级说明
+
+最低要求从 UltiTools-API 7.8.0 提升至 7.15.0。请先升级框架，再停服、备份设置和背包数据、替换模块 JAR，最后启动服务器。多台服务器共用数据库时，请全部停服，逐台替换完毕后再启动。从 4.x 升级无需修改设置或迁移已保存的背包。
+
+从 4.0.2 以前的版本（包括 4.0.0 以前的版本）升级时，请先按以下顺序阅读比当前版本新的各节。
+
+[2.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#200---2026-10-21) → [2.1.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#210---2026-11-09) → [3.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#300---2026-12-07) → [4.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#400---2026-12-24) → [4.0.1](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#401---2026-12-25) → [4.0.2](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#402---2026-12-25)
+
+### 背包列表与购买
+
+- 背包列表改用对话框，每屏最多 8 项。买新页时，先核对页码、价格和余额，确认后才扣款。确认页的第一项是取消。物品仍在箱子里存取。
+- 面板显示剩余格数、容量条和预计购买后余额。余额不足时仍显示价格，购买按钮不可用。到账后请重新打开列表或翻页。普通对话框仍允许确认，付款时会检查余额。
+- 调低页数上限后，已有页仍可从列表打开。下一页文件无法读取时不会扣款。关闭对话框后，在线玩家仍会收到购买结果。若无法确认写入结果，请先核对日志中的交易记录再退款。
+
+### 可选材质包
+
+玩家下次进服时可能会看到材质包请求，拒绝后仍可使用普通对话框。要关闭面板，请在框架配置中将 `dialog-panel.mode` 设为 `"off"`。
+
+### 自定义翻译
+
+面板翻译键均以 `remotebag.` 开头。普通对话框沿用原键。自定义面板翻译时，请按以下分组调整。
+
+- 标题和页数从 `gui_main_title`、`list_count` 改用 `dock_title`、`dock_owned`。
+- 格子用量从 `list_usage` 拆为 `dock_items`、`dock_free`、`dock_full`。
+- 报价从 `create_button`、`gui.button.purchase_yes`、`gui.button.purchase_no`、`gui.lore.insufficient_balance` 改用 `dock_create`、`dock_buy`、`dock_short`。
+- 确认页从 `purchase_button`、`gui.button.back`、`gui.lore.balance` 改用 `dock_purchase`、`dock_pay`、`dock_cancel`、`dock_balance`。价格直接显示，不再使用 `gui.lore.price`。
+- 如需单数形式，请同时翻译 `list_count`、`list_usage`、`dock_owned`、`dock_items` 对应的 `_one` 键。
 
 ## [4.0.3] - 2026-12-26
 
