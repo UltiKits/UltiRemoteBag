@@ -515,9 +515,13 @@ class BagEditClaimTest {
 
     @Test
     @DisplayName("Pinned (maintainer decision): an item taken out during a session whose save is refused is not taken back")
-    void itemsTakenOutAreNotTakenBack() {
+    void itemsTakenOutAreNotTakenBack() throws Exception {
+        serverA.healthyCallsGetAGenerousDeadline();
         Window editing = serverA.openAsOwner(owner, PAGE);
+        assertThat(editing.isEdit()).as("precondition: owner can edit (notice: %s)", editing.result.getNotice()).isTrue();
         editing.pickUp(SLOT);
+        assertThat(owner.getItemOnCursor().getType()).isEqualTo(Material.DIAMOND);
+        assertThat(owner.getItemOnCursor().getAmount()).isOne();
         SharedDatabaseServers.returnCursorToInventory(owner);
         // A writer outside the module rewrites the page, still holding the diamond.
         servers.writePageElsewhere(ownerId(), PAGE, new ItemStack[] {new ItemStack(Material.DIAMOND), new ItemStack(Material.GOLD_INGOT)});
