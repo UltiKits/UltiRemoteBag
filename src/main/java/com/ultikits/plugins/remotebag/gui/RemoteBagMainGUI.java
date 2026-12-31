@@ -164,9 +164,9 @@ public final class RemoteBagMainGUI {
             Text cost = scope.width(price, SMALL, true) > 130 ? Text.plain(quote.price.toString()) : price;
             p.right(275, 45, cost, scope.width(cost, TITLE, true) > 130 ? SMALL : TITLE, GOLD, true);
             p.label(10, 81, p.fit(current, 125, BODY, false), BODY, MUTED, false);
-            p.right(277, 81, scope.width(before, BODY, false) > 140 ? Text.plain(Double.toString(balance)) : before, BODY, WHITE, false);
+            p.balance(81, before, balance, BODY, WHITE, false);
             p.label(10, 99, p.fit(remaining, 125, BODY, false), BODY, MUTED, false);
-            p.right(277, 99, scope.width(after, MEDIUM, true) > 140 ? Text.plain(Double.toString(balance - quote.price)) : after, MEDIUM, MINT, true);
+            p.balance(99, after, balance - quote.price, MEDIUM, MINT, true);
             p.button(0, 126, 141, cancel, false, "cancel", false, cancel);
             Text payment = scope.width(pay, SMALL, true) > 135 ? numericPay : pay;
             p.button(147, 126, 141, scope.width(payment, SMALL, true) > 135 ? cost : payment,

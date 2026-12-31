@@ -5,6 +5,7 @@ import com.ultikits.ultitools.ui.*;
 import com.ultikits.ultitools.ui.layout.*;
 import org.bukkit.Material;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -55,6 +56,16 @@ final class DockPanel<A> {
 
     void label(int x, int y, Text text, FontSize size, int color, boolean bold) {
         canvas.at(x, y, Node.<A>text(text).size(size).color(color).bold(bold));
+    }
+
+    void balance(int y, Text formatted, double amount, FontSize size, int color, boolean bold) {
+        Text value = formatted;
+        if (Double.isFinite(amount) && (scope.width(formatted, size, bold) > 140
+                || scope.plain(formatted).equals(Double.toString(amount)) && Double.toString(amount).contains("E"))) {
+            value = Text.plain(BigDecimal.valueOf(amount).toPlainString());
+        }
+        if (scope.width(value, size, bold) > 140) size = SMALL;
+        right(277, y, fit(value, 140, size, bold), size, color, bold);
     }
 
     void right(int edge, int y, Text text, FontSize size, int color, boolean bold) {

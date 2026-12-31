@@ -716,6 +716,26 @@ class RemoteBagMainGUITest {
         }
     }
 
+    @Test
+    void wideCurrencyKeepsDecimalBalancesAndFullPrice() {
+        var economy = mockEconomy(12_345_678_900.25);
+        when(economy.format(anyDouble())).thenAnswer(call -> "Very long currency name ".repeat(4) + number(call, 0));
+        Plugin vault = registerVaultEconomy(economy);
+        try {
+            var messages = TestMessages.forCode("en");
+            var page = new RemoteBagMainGUI(owner, serverA.plugin, serverA.bagService, serverA.lockService,
+                    servers.config(), ui, scheduler, BagTexts.with(messages));
+            var layout = (Layout<?>) page.view(new RemoteBagMainGUI.State(1, List.of(1),
+                    new RemoteBagMainGUI.Add(2, Integer.MAX_VALUE), null));
+            var locale = java.util.Locale.ENGLISH;
+            var scope = TestLayout.scope(layout, locale, text -> messages.render(text, locale));
+            assertThat(TestLayout.record(layout, scope).lines())
+                    .contains("12345678900.25", "10198195253.25", "2147483647", "Pay 2147483647");
+        } finally {
+            unregisterVaultEconomy(vault);
+        }
+    }
+
     @ParameterizedTest
     @CsvSource({"en", "zh"})
     void quoteUsesVaultAmounts(String code) {
