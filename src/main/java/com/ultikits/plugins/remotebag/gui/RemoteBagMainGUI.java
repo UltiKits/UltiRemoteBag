@@ -26,6 +26,8 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 import static com.ultikits.ultitools.ui.layout.Node.*;
+import static com.ultikits.ultitools.ui.layout.FontSize.*;
+import static com.ultikits.plugins.remotebag.gui.DockPanel.*;
 import static java.util.concurrent.CompletableFuture.completedFuture;
 
 /** The owner's page selector. The content window still owns the edit lock. */
@@ -86,7 +88,14 @@ public final class RemoteBagMainGUI {
         Integer last = RETURN_PAGE.remove(player);
         boolean returning = last != null && RemoteBagContentGUI.isPageOpenBy(owner, last, owner);
         RemoteBagContentGUI.closeOpenWindow(player);
-        session = ui.show(player, loading());
+        Notice notice = loading();
+        Text heading = label("dock_title");
+        session = ui.show(player, DockPanel.page(notice.title(), notice, scope -> {
+            var p = new DockPanel<Ack>(scope, 288, 72);
+            p.header(heading, notice.title());
+            p.button(0, 54, 98, notice.button(), false, "close", Ack.ACK, notice.title());
+            return p.canvas.build();
+        }));
         refresh().whenCompleteAsync((pages, failure) -> {
             if (!active()) {
                 session.close();
@@ -114,72 +123,149 @@ public final class RemoteBagMainGUI {
         return config.isEconomyEnabled() && EconomyUtils.isAvailable();
     }
 
+    private Text label(String key, Object... args) {
+        return bagText.panel(player, bagText.text(key, args));
+    }
+
+    private Text money(double amount) {
+        return bagText.panel(player, Text.plain(EconomyUtils.format(amount)));
+    }
+
+    private Layout<Object> confirmation(Add quote) {
+        double balance = EconomyUtils.getBalance(player);
+        Text purchase = label("purchase_button");
+        String formatted = RemoteBagService.formatAmount(quote.price);
+        Text price = bagText.panel(player, Text.plain(formatted));
+        Text before = money(balance), after = money(balance - quote.price);
+        Text bag = label("bag_name", quote.page), slots = label("dock_new", config.getPageCapacity());
+        Text cancel = label("dock_cancel"), pay = label("dock_pay", formatted);
+        Text numericPay = label("dock_pay", quote.price);
+        Text title = label("dock_purchase"), current = label("dock_balance"), remaining = label("dock_after");
+        var plain = Choice.<Object>builder(purchase).theme(Theme.DARK).columns(2)
+                .addBody(bagText.text("bag_name", quote.page))
+                .addBody(bagText.text("lore_price", formatted))
+                .addBody(bagText.text("lore_balance", EconomyUtils.format(balance)))
+                .option(false, label("btn_back")).option(true, purchase).build();
+        return DockPanel.page(purchase, plain, scope -> {
+            var p = new DockPanel<Object>(scope, 288, 144);
+            p.header(title, bag);
+            p.tile(0, 31, 288, 40, 0x223a41);
+            p.tile(8, 40, 22, 22, 0x0e1321);
+            p.rect(10, 61, 18, 1, 0x4d5970);
+            p.canvas.at(11, 43, icon(UiIcon.item(Material.BUNDLE), 16));
+            p.label(39, 45, bag, MEDIUM, WHITE, true);
+            p.label(39, 54, slots, SMALL, MUTED, false);
+            p.right(275, 45, price, scope.width(price, TITLE, true) > 150 ? SMALL : TITLE, GOLD, true);
+            p.label(10, 81, current, BODY, MUTED, false);
+            p.right(277, 81, before, BODY, WHITE, false);
+            p.label(10, 99, remaining, BODY, MUTED, false);
+            p.right(277, 99, after, MEDIUM, MINT, true);
+            p.button(0, 126, 141, cancel, false, "cancel", false, cancel);
+            p.button(147, 126, 141, scope.width(pay, SMALL, true) > 135 ? numericPay : pay,
+                    true, "pay", true, pay);
+            return p.canvas.build();
+        });
+    }
+
     UiIntent<?> view(State state) {
-        if (state.quote != null) {
-            Text purchase = bagText.panel(player, bagText.text("purchase_button"));
-            return Confirm.builder(purchase).theme(Theme.DARK)
-                    .addBody(bagText.text("bag_name", state.quote.page))
-                    .addBody(bagText.text("lore_price", EconomyUtils.format(state.quote.price)))
-                    .addBody(bagText.text("lore_balance", EconomyUtils.format(EconomyUtils.getBalance(player))))
-                    .yes(purchase).yesTone(Tone.DANGER)
-                    .no(bagText.panel(player, bagText.text("btn_back"))).build();
-        }
+        if (state.quote != null) return confirmation(state.quote);
         int count = state.pages.size();
         int next = RemoteBagService.nextPageNumber(state.pages);
         boolean offer = next > 0 && next <= bagService.getPlayerMaxPages(player);
         int screens = (count + (offer ? 1 : 0) + SIZE - 1) / SIZE;
         int current = Math.min(state.screen, screens);
-        Text title = bagText.panel(player, bagText.text("gui_main_title", player.getName()));
-        Text close = bagText.panel(player, bagText.text("gui_close"));
+        int start = (current - 1) * SIZE;
+        boolean offerOnly = start == count;
+        boolean compact = count - start + (offer ? 1 : 0) > 4;
+        int width = compact ? 142 : 288;
+        Text title = label("gui_main_title", player.getName()), close = label("gui_close");
         Text status = state.status == null ? bagText.text("list_count", count) : state.status;
         var plain = Choice.<Object>builder(title).theme(Theme.DARK).columns(2).addBody(status).cancel(close);
-        List<Node<Object>> cards = new ArrayList<>();
-        for (int i = (current - 1) * SIZE; i < Math.min(current * SIZE, count); i++) {
+        List<UiComponent<Object>> cards = new ArrayList<>();
+        for (int i = start; i < Math.min(current * SIZE, count); i++) {
             int page = state.pages.get(i);
             int capacity = RemoteBagConfig.effectiveCapacity(config.getPageCapacity(), bagService.getBagPage(owner, page));
-            Text usage = bagText.text("list_usage", bagService.getItemCount(owner, page),
-                    bagService.getStackCount(owner, page), capacity);
-            cards.add(card(plain, new Open(page), "bag-" + page, Material.BUNDLE,
-                    bagText.text("bag_name", page), usage));
+            int items = bagService.getItemCount(owner, page), used = bagService.getStackCount(owner, page);
+            Text usage = bagText.text("list_usage", items, used, capacity);
+            Text name = label("bag_name", page), quantity = label("dock_items", items);
+            Text free = used == capacity ? label("dock_full") : label("dock_free", capacity - used);
+            var action = new Open(page);
+            plain.option(ChoiceOption.builder((Object) action, name).detail(usage).tooltip(usage)
+                    .icon(UiIcon.item(Material.BUNDLE)).build());
+            cards.add(scope -> {
+                var c = new DockPanel<Object>(scope, width, 24);
+                c.tile(0, 0, width, 24, CARD);
+                c.canvas.at(compact ? 3 : 7, 4, icon(UiIcon.item(Material.BUNDLE), 16));
+                int left = compact ? 21 : 31, right = compact ? 138 : 266;
+                boolean tight = compact && scope.width(name, BODY, true) > 42;
+                c.label(left, 4, name, tight ? SMALL : BODY, WHITE, true);
+                c.label(left, 13, quantity, SMALL, MUTED, false);
+                if (!tight && (!compact || scope.width(quantity, SMALL, false) <= 42)) {
+                    c.capacity(compact, used, capacity);
+                }
+                c.right(right, 4, Text.plain(used + " / " + capacity), compact ? SMALL : BODY, WHITE, false);
+                c.right(right, 13, free, SMALL, used == capacity ? GOLD : MUTED, false);
+                if (!compact) c.arrow(276, 8, true, MINT);
+                return target(name, (Object) action, c.canvas.build()).key("bag-" + page).hint(usage);
+            });
         }
-        // On an offer-only screen the first action must still be safe.
-        boolean offerOnly = cards.isEmpty() && current > 1;
-        if (current > 1) plain.option(new Move(current - 1), bagText.panel(player, bagText.text("btn_content_previous")));
+        Text previous = label("btn_content_previous"), forward = label("btn_content_next");
+        if (current > 1) plain.option(new Move(current - 1), previous);
         if (offer && current == screens) {
             Integer price = paid() ? bagService.calculatePrice(next) : null;
             boolean shortfall = price != null && EconomyUtils.getBalance(player) < price;
-            Text label = price == null ? bagText.text("create_button") :
-                    bagText.text(shortfall ? "gui.button.purchase_no" : "gui.button.purchase_yes", next);
+            Text name = price == null ? label("create_button") :
+                    label(shortfall ? "gui.button.purchase_no" : "gui.button.purchase_yes", next);
             Text detail = price == null ? bagText.text("list_free") : shortfall ?
                     bagText.text("lore_insufficient_balance") : bagText.text("lore_price", EconomyUtils.format(price));
-            cards.add(card(plain, new Add(next, price), "add-" + next + "-" + price,
-                    shortfall ? Material.BARRIER : Material.EMERALD, label, detail));
+            var action = new Add(next, price);
+            plain.option(ChoiceOption.builder((Object) action, name).detail(detail).tooltip(detail)
+                    .icon(UiIcon.item(shortfall ? Material.BARRIER : Material.EMERALD)).build());
+            Text amount = price == null ? label("list_free") : money(price);
+            Text description = shortfall ? label("dock_short") : label("dock_new", config.getPageCapacity());
+            Text heading = label(price == null ? "dock_create" : "dock_buy", next);
+            cards.add(scope -> {
+                var c = new DockPanel<Object>(scope, width, offerOnly ? 33 : 23);
+                c.tile(0, 0, width, offerOnly ? 33 : 23, shortfall ? 0x423040 : 0x1f4044);
+                c.canvas.at(compact ? 2 : 7, offerOnly ? 8 : 4, icon(UiIcon.item(Material.EMERALD), 16));
+                int left = compact ? 20 : 31;
+                c.label(left, 4, heading, compact ? SMALL : BODY, WHITE, true);
+                c.label(left, offerOnly ? 22 : 13, description, SMALL, shortfall ? RED : MINT, false);
+                int edge = width - (compact ? 10 : 20);
+                int room = edge - left - scope.width(heading, compact ? SMALL : BODY, true) - 3;
+                Text shown = price != null && scope.width(amount, SMALL, true) > room
+                        ? Text.plain(price.toString()) : amount;
+                c.right(edge, 4, shown, compact || scope.width(shown, MEDIUM, true) > room ? SMALL : MEDIUM,
+                        shortfall ? MUTED : GOLD, true);
+                if (shortfall) {
+                    c.lock(width - (compact ? 7 : 13));
+                    return c.canvas.build();
+                }
+                c.arrow(width - (compact ? 6 : 13), 7, true, MINT);
+                return target(heading, (Object) action, c.canvas.build()).key("add-" + next + "-" + price).hint(detail);
+            });
         }
-        if (current < screens) plain.option(new Move(current + 1), bagText.panel(player, bagText.text("btn_content_next")));
-        Node<Object> heading = state.status == null ? Badge.of(bagText.panel(player, status), Tone.INFO)
-                : Node.<Object>text(bagText.panel(player, status)).overflow(Overflow.ELLIPSIS);
-        var exit = Controls.<Object>button(close, new Move(0)).key("close").hint(status);
-        Node<Object> body = grid(2, 3, cards);
-        Node<Object> footer = exit;
-        if (screens > 1) {
-            var pager = Controls.<Object>pages(current, screens, Move::new);
-            if (offerOnly) body = column(2, pager, body);
-            else footer = row(3, fill(pager), exit);
-        }
-        return Layout.<Object>builder(title).theme(Theme.DARK).appearance(Layout.Appearance.PANEL)
-                .root(column(2, heading, body)).footer(footer)
-                .fallback(plain.build()).build();
-    }
-
-    private Node<Object> card(Choice.Builder<Object> plain, Object action, String key,
-                              Material material, Text label, Text detail) {
-        UiIcon icon = UiIcon.item(material);
-        Text name = bagText.panel(player, label);
-        plain.option(ChoiceOption.builder(action, name).detail(detail).tooltip(detail).icon(icon).build());
-        return target(name, action, box(Style.builder().height(24).padding(1)
-                .fill(Theme.DARK.surface()).border(Theme.DARK.border()).build(),
-                row(3, icon(icon, 16), fill(column(1, text(name).overflow(Overflow.ELLIPSIS),
-                        text(bagText.panel(player, detail)).overflow(Overflow.ELLIPSIS)))))).key(key).hint(detail);
+        if (current < screens) plain.option(new Move(current + 1), forward);
+        Text heading = label("dock_title"), saved = label("dock_saved"), owned = label("dock_owned", count);
+        Text info = state.status == null ? owned : bagText.panel(player, status);
+        return DockPanel.page(title, plain.build(), scope -> {
+            int height = offerOnly ? 108 : 162;
+            var p = new DockPanel<Object>(scope, 288, height);
+            if (scope.width(info, BODY, false) > 175) p.feedback(info);
+            else p.header(heading, info);
+            if (screens > 1) {
+                p.pageKey(height - 22, false, previous, current > 1 ? new Move(current - 1) : null);
+                Text index = Text.plain(current + " / " + screens);
+                p.label(235 - scope.width(index, BODY, false) / 2, height - 18, index, BODY, WHITE, false);
+                p.pageKey(height - 22, true, forward, current < screens ? new Move(current + 1) : null);
+            } else p.right(282, height - 18, saved, SMALL, MUTED, false);
+            for (int i = 0; i < cards.size(); i++) {
+                p.canvas.at(compact ? i % 2 * 146 : 0, offerOnly ? 41 : 32 + (compact ? i / 2 : i) * 27,
+                        cards.get(i).build(scope));
+            }
+            p.button(0, height - 18, 98, close, false, "close", new Move(0), status);
+            return p.canvas.build();
+        });
     }
 
     private CompletableFuture<Optional<State>> act(State state, Object action) {

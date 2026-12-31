@@ -7,6 +7,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- The remote bag panel now shows free slots, a capacity bar and the balance after purchase. Unaffordable offers show their price and a lock. Cancel comes first on the purchase screen.
+- 远程背包面板新增剩余格数、容量条和购买后余额。余额不足时保留报价并锁定购买入口，确认页首项为取消。
+
 - Requires UltiTools-API 7.15.0 or later (previously 7.8.0). The bag list shows eight entries per dialog screen with a plain alternative. Purchases require confirmation of the page, price and balance. Bag contents still open in a chest.
 - 最低框架版本从 7.8.0 提升到 7.15.0。背包列表每屏最多 8 项，未加载材质包时显示普通对话框。购买前显示页码、价格和余额，确认后才扣款。背包内容仍在箱子中打开。
 
