@@ -172,7 +172,7 @@ therefore needs both `ultibag.use` and the specific admin permission for each ac
 
 ## Lifecycle Hooks
 
-The framework checks the module's declared API level (780, UltiTools 7.8.0) before startup.
+The framework checks the module's declared API level (71500, UltiTools 7.15.0) before startup.
 The separate version check inside `registerSelf()` refuses Minecraft below 1.21 combined with
 UltiTools below 6.4.0. Exercising that branch requires a fixture because a stock 6.3.0 loader
 cannot load this module. A numeric `-SNAPSHOT` version is accepted for comparison.

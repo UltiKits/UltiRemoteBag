@@ -645,11 +645,16 @@ new RemoteBagContentGUI(player, ownerUuid, pageNum,
 - 🇨🇳 简体中文 (zh)
 - 🇺🇸 English (en)
 
-语言文件位置：`plugins/UltiTools/pluginConfig/UltiRemoteBag/lang/`
+自定义翻译时，只把要覆盖的条目写入 `plugins/UltiTools/pluginConfig/UltiRemoteBag/messages/<语言>.yml`，例如 `zh.yml`。使用 UTF-8 编码，保留模块[内置翻译](src/main/resources/messages/zh.yml)中的完整键名和占位符。保存后执行 `/ul reload UltiRemoteBag`。
 
-官方语言文件（`zh.yml`、`en.yml`）归 UltiTools 所有：与本版本自带内容不同的官方文件会在每次启动和每次模块重载时被恢复，原文件保留为 `.bak`。要自定义消息或添加翻译：在同一目录中把官方文件复制为以其语言代码加连字符开头的文件（例如 `en-ja.yml`），修改或翻译副本，并在 `plugins/UltiTools/config.yml` 中设置 `language: en-ja`（整个服务器唯一的语言设置）。副本中缺少的条目使用文件名开头那种官方语言的文本；文件名为其他形式时（例如 `ja.yml`），缺少的条目显示英文，并记录一条警告（UltiKits/UltiTools-Reborn#616）。
+框架只读取这些文件，不会写入或覆盖它们。旧版 6.x 的翻译不会自动迁移，请按当前键名和 MiniMessage 语法重新填写需要的条目。
 
 ## 📝 更新日志
+
+### v5.0.0 (2026-12-31)
+
+- 需要 UltiTools-API 7.15.0 或更高版本。背包列表改用对话框，购买新页前需核对页码、价格和余额并确认。物品仍在箱子里存取。详见[更新日志](CHANGELOG.md#500---2026-12-31)。
+- Requires UltiTools-API 7.15.0 or later. The bag list now opens in a dialog. Confirm the page number, price and balance before buying a new page. You still store and retrieve items in a chest. See the [release notes](CHANGELOG.md#500---2026-12-31).
 
 ### v4.0.3 (2026-12-26)
 
