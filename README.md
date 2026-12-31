@@ -124,8 +124,11 @@ file is not repaired or overwritten. The removed `rows_per_page` key remains ign
 old values do not activate the new feature.
 
 The last window row is always buttons, never storage. Up to five content rows fit above it. At six
-content rows, use **Next content screen** and **Previous content screen** (toolbar columns 7 and 1)
-to move between slots 0–44 and 45–53 of the SAME bag page. Navigation keeps unsaved edits and the same
+content rows, use **Next content screen** and **Previous content screen** (zero-based toolbar columns 5 and 3)
+to move between slots 0–44 and 45–53 of the SAME bag page.
+The last row has Back on the left, Close in the third slot and Save on the right.
+A feather in the center means you can edit. A book and a read-only title mean you can only view the page.
+Navigation keeps unsaved edits and the same
 edit reservation; Save, close, `/bag save`, quit and module disable all save the whole page, not just
 its current screen. Unused cells on a final screen are protected fillers, not storage.
 
@@ -142,7 +145,7 @@ so items in slots 45–53 would not be shown there and its next save of that pag
 back, empty the sixth row of every page on this version.
 
 `content_rows` 设置真实容量（1–6 行，每行 9 格，默认 5 行）。重载后只影响新打开的窗口，已打开的窗口不会被截断。
-底行始终是工具栏，超过单屏的内容用工具栏第 2、8 格的箭头切换，仍是同一个背包页，不另收费。
+底行始终是工具栏，超过单屏的内容用工具栏左起第 4、6 格的箭头切换，仍是同一个背包页，不另收费。
 缩容时保留已有物品所在的额外行，聊天会说明原因，主页分母显示实际保留容量；取出额外行的物品后关闭再打开才缩容。
 旧的 `rows_per_page` 仍无效，不会覆盖或迁移你写的配置。
 **使用过第 6 行后不要降级到 2.0.0**：2.0.0 只显示并保存 0–44 号槽位，45–53 号槽位的物品在 2.0.0 中不会显示，并会在其下一次保存该页时丢失；回退前请先在本版本中清空每页的第 6 行。

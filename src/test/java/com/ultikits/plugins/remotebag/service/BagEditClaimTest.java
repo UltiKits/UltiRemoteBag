@@ -76,7 +76,7 @@ class BagEditClaimTest {
     private static final int OTHER_SLOT = 5;
     private static final long TIMEOUT_MS = 300_000L;
     /** Bottom row slot 3 -- the Refresh icon of a read-only page. */
-    private static final int REFRESH_SLOT = 48;
+    private static final int REFRESH_SLOT = 51;
 
     /** The framework's own UI service and scheduler: what every page window here is shown through. */
     @Autowired

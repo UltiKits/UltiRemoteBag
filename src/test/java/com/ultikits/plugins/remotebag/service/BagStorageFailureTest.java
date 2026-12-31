@@ -567,7 +567,7 @@ class BagStorageFailureTest {
         owner.setItemOnCursor(new ItemStack(Material.EMERALD, 3));
         editing.place(44);
         awaitWriteSettled(serverA, editing);
-        editing.click(52);
+        editing.click(50);
         if (armBetween != null) {
             armBetween.run();
         }

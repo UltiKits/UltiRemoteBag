@@ -106,13 +106,13 @@ class ConfigurablePageCapacityTest {
             assertThat(small.view().getTopInventory().getSize())
                     .as("one content row plus the toolbar row").isEqualTo(18);
             // The 6.x toolbar followed the window's real size; so does the 7.x grid: save is the
-            // middle column of THIS window's last row.
-            assertThat(small.shown(13).getType())
+            // last column of THIS window's last row.
+            assertThat(small.shown(17).getType())
                     .as("save icon at the small window's toolbar row").isEqualTo(Material.EMERALD);
             assertThat(small.shown(9).getType())
-                    .as("back icon at the small window's toolbar row").isEqualTo(Material.YELLOW_STAINED_GLASS_PANE);
-            assertThat(small.shown(17).getType())
-                    .as("close icon at the small window's toolbar row").isEqualTo(Material.RED_STAINED_GLASS_PANE);
+                    .as("back icon at the small window's toolbar row").isEqualTo(Material.ARROW);
+            assertThat(small.shown(11).getType())
+                    .as("close icon at the small window's toolbar row").isEqualTo(Material.BARRIER);
             // The ninth slot of the row is the last content slot: the row after it is the toolbar,
             // and nothing binds past the configured capacity.
             owner.setItemOnCursor(new ItemStack(Material.DIAMOND));
@@ -138,7 +138,10 @@ class ConfigurablePageCapacityTest {
                     .contains("msg_capacity_retained");
             assertThat(editing.view().getTopInventory().getSize())
                     .as("the configured five rows of content; the retained row is the second screen").isEqualTo(54);
+            assertThat(editing.shown(45).getType()).isEqualTo(Material.OAK_DOOR);
+            assertThat(editing.shown(50).getType()).isEqualTo(Material.ARROW);
             nextScreen(editing);
+            assertThat(editing.shown(48).getType()).isEqualTo(Material.ARROW);
             assertThat(editing.shown(8))
                     .as("slot 53 is shown on the second screen, at its real index").isEqualTo(new ItemStack(Material.EMERALD));
 
@@ -146,6 +149,8 @@ class ConfigurablePageCapacityTest {
             SharedDatabaseServers.returnCursorToInventory(owner);
             assertThat(serverA.awaitUntil("taking the emerald out is written",
                     () -> count(servers.storedPage(owner.getUniqueId(), PAGE), Material.EMERALD) == 0)).isTrue();
+            editing.click(48);
+            assertThat(editing.shown(50).getType()).isEqualTo(Material.ARROW);
         } finally {
             editing.close();
         }
@@ -154,7 +159,7 @@ class ConfigurablePageCapacityTest {
         try {
             // The 7.x window is (configured rows + 1 toolbar row) tall whatever is stored; what the
             // retained row adds is the SECOND content screen. Shrinking means that screen goes away.
-            assertThat(after.view().getTopInventory().getItem(52).getType())
+            assertThat(after.view().getTopInventory().getItem(50).getType())
                     .as("the Next-screen button is gone once the retained row is empty")
                     .isEqualTo(Material.GRAY_STAINED_GLASS_PANE);
         } finally {
@@ -261,10 +266,10 @@ class ConfigurablePageCapacityTest {
         return new ItemStack[RemoteBagConfig.MAX_ADDRESSABLE_SLOTS];
     }
 
-    /** Clicks this window's Next-screen button (toolbar column 7 of its last row). */
+    /** Clicks this window's Next-screen button (toolbar column 5 of its last row). */
     private void nextScreen(Window window) {
         int lastRow = window.view().getTopInventory().getSize() / 9 - 1;
-        window.click(lastRow * 9 + 7);
+        window.click(lastRow * 9 + 5);
     }
 
     /** Every message the player has been sent and not yet read, without colour codes. */
