@@ -5,17 +5,73 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 本文件记录本项目的所有重要更改，格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 
-## [Unreleased]
+## [5.0.0] - 2026-12-31
 
-- The remote bag panel now shows free slots, a capacity bar and the balance after purchase. When funds are insufficient, the panel locks the offer and shows its price. Reopen the list or change pages after receiving funds. The plain dialog still allows confirmation and checks funds at payment. Cancel comes first on the purchase screen.
-- 远程背包面板新增剩余格数、容量条和购买后余额。余额不足时保留报价并锁定购买入口，确认页首项为取消。
-- Panel translations use the `remotebag.` prefix. For the compact headings, move overrides from `gui_main_title` and `list_count` to `dock_title` and `dock_owned`. Slot details split `list_usage` into `dock_items`, `dock_free` and `dock_full`. Offers use `dock_create`, `dock_buy` and `dock_short` in place of `create_button`, `gui.button.purchase_yes`, `gui.button.purchase_no` and `gui.lore.insufficient_balance`. Confirmation uses `dock_purchase`, `dock_pay`, `dock_cancel` and `dock_balance` in place of `purchase_button`, `gui.button.back` and `gui.lore.balance`. Prices are shown directly instead of using `gui.lore.price`. The plain dialog retains the original keys. For singular quantities, also override the corresponding `_one` keys for `list_count`, `list_usage`, `dock_owned` and `dock_items`.
+Requires UltiTools-API 7.15.0 or later (previously 7.8.0). Stop the server, back up configuration and data, replace both the UltiTools and UltiRemoteBag JARs, then restart. If servers share a database, stop them all before backing up and replace both JARs on every server before restarting any of them. If you are upgrading from any version between 4.0.0 and 4.0.3 inclusive, you can keep your module settings and stored bags.
 
-- Requires UltiTools-API 7.15.0 or later (previously 7.8.0). The bag list shows eight entries per dialog screen with a plain alternative. Purchases require confirmation of the page, price and balance. Bag contents still open in a chest.
-- 最低框架版本从 7.8.0 提升到 7.15.0。背包列表每屏最多 8 项，未加载材质包时显示普通对话框。购买前显示页码、价格和余额，确认后才扣款。背包内容仍在箱子中打开。
+If upgrading from before 4.0.2, including versions before 4.0.0, first read the sections newer than your version in this order:
 
-- Stored pages remain accessible from the list after a limit reduction. An unreadable next-page file blocks payment. Online buyers receive the outcome even after closing the dialog. If a write cannot be confirmed, check the logged transaction before refunding.
-- 调低上限后仍可从列表打开已有页。下一页文件损坏时不会扣款。关闭窗口后，在线玩家仍会收到购买结果。若无法确认写入结果，请先核对日志中的交易信息再退款。
+[2.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#200---2026-10-21) → [2.1.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#210---2026-11-09) → [3.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#300---2026-12-07) → [4.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#400---2026-12-24) → [4.0.1](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#401---2026-12-25) → [4.0.2](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#402---2026-12-25)
+
+### Bag pages and purchases
+
+- The bag list now shows up to eight entries per dialog screen. Before buying a new page, check the page number, price and balance and confirm the purchase. Cancel is the first option. You still deposit and withdraw items in a chest.
+- If your client cannot display dialogs, use `/bag <page>` to open an existing page within your current page limit. Browsing the list and buying new pages require dialog support.
+- The panel shows free slots, a capacity bar and the balance you would have after purchase. If funds are low, the price stays visible but the buy button is disabled. Reopen the list or switch pages after receiving funds. The plain dialog allows confirmation and checks funds at payment.
+- Lowering the page limit leaves existing pages accessible from the list. An unreadable file for the next page blocks payment. Online buyers receive the result even if they close the dialog. If the write cannot be confirmed, check the logged transaction before issuing a refund.
+
+### Optional resource pack
+
+Once someone opens a panel or dialog for the first time on the server, players may be asked to accept the resource pack the next time they join. Declining keeps the plain dialog available. To disable the panel, open `plugins/UltiTools/config.yml` and set `mode` under `dialog-panel` to `"off"`. If you upgraded from an older framework and the section is missing, add it yourself. Then run `/ul reload`.
+
+### Custom translations
+
+All keys below use the `remotebag.` prefix. Translate the `_one` forms for singular quantities.
+
+- New list counts and slot usage — `list_count`, `list_count_one`, `list_usage`, `list_usage_one`.
+- New list status and free offer — `list_loading`, `list_error`, `list_unavailable`, `list_free`.
+- New page and payment messages — `page_pending`, `page_unreadable`, `purchase_unknown`, `log_purchase_unknown`.
+- New panel heading and save status — `dock_title`, `dock_owned`, `dock_owned_one`, `dock_saved`.
+- New panel capacity details — `dock_items`, `dock_items_one`, `dock_free`, `dock_full`, `dock_new`.
+- New panel offers — `dock_create`, `dock_buy`, `dock_short`.
+- New panel confirmation — `dock_purchase`, `dock_balance`, `dock_after`, `dock_pay`, `dock_cancel`.
+- Updated purchase buttons in the plain dialog (include `<page>`) — `gui.button.purchase_yes`, `gui.button.purchase_no`.
+- The plain dialog uses `gui_main_title`, `create_button`, `purchase_button`, `gui.button.back`, `gui.lore.balance`, `gui.lore.insufficient_balance` and `gui.lore.price`. The panel shows prices directly.
+- Removed chest list hints — `gui.lore.click_create`, `gui.lore.click_open`, `gui.lore.click_purchase`, `gui.lore.item_count`, `gui.lore.slot_usage`.
+
+### 中文升级说明
+
+最低要求从 UltiTools-API 7.8.0 提升至 7.15.0。请先停服，备份配置和数据，再替换 UltiTools 和 UltiRemoteBag 两个 JAR，最后启动服务器。多台服务器共用数据库时，请全部停服后再备份，在每台服务器上都换好两个 JAR 后再启动。从 4.0.0 至 4.0.3 中的任一版本升级时，无需修改模块设置或迁移已保存的背包。
+
+从 4.0.2 以前的版本（包括 4.0.0 以前的版本）升级时，请先按以下顺序阅读比当前版本新的各节。
+
+[2.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#200---2026-10-21) → [2.1.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#210---2026-11-09) → [3.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#300---2026-12-07) → [4.0.0](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#400---2026-12-24) → [4.0.1](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#401---2026-12-25) → [4.0.2](https://github.com/UltiKits/UltiRemoteBag/blob/v4.0.3/CHANGELOG.md#402---2026-12-25)
+
+### 背包列表与购买
+
+- 背包列表改用对话框，每屏最多 8 项。买新页时，先核对页码、价格和余额，确认后才扣款。确认页的第一项是取消。物品仍在箱子里存取。
+- 客户端显示不了对话框时，可用 `/bag <页码>` 直接打开当前页数上限内的已有页。浏览背包列表和购买新页需要客户端支持对话框。
+- 面板显示剩余格数、容量条和预计购买后余额。余额不足时仍显示价格，购买按钮不可用。到账后请重新打开列表或翻页。普通对话框仍允许确认，付款时会检查余额。
+- 调低页数上限后，已有页仍可从列表打开。下一页文件无法读取时不会扣款。关闭对话框后，在线玩家仍会收到购买结果。若无法确认写入结果，请先核对日志中的交易记录再退款。
+
+### 可选材质包
+
+服务器上第一次有人打开面板或对话框后，玩家再次进服时才可能看到材质包请求。拒绝后仍可使用普通对话框。要关闭面板，请在 `plugins/UltiTools/config.yml` 中把 `dialog-panel` 下的 `mode` 设为 `"off"`。从旧版框架升级后，如果配置里没有这一节，请手动添加。改完执行 `/ul reload`。
+
+### 自定义翻译
+
+以下键均以 `remotebag.` 开头。请同时翻译表示单数的 `_one` 键。
+
+- 新增列表数量和格子用量 — `list_count`、`list_count_one`、`list_usage`、`list_usage_one`。
+- 新增列表状态和免费报价 — `list_loading`、`list_error`、`list_unavailable`、`list_free`。
+- 新增背包页和付款提示 — `page_pending`、`page_unreadable`、`purchase_unknown`、`log_purchase_unknown`。
+- 新增面板标题和保存状态 — `dock_title`、`dock_owned`、`dock_owned_one`、`dock_saved`。
+- 新增面板容量信息 — `dock_items`、`dock_items_one`、`dock_free`、`dock_full`、`dock_new`。
+- 新增面板报价 — `dock_create`、`dock_buy`、`dock_short`。
+- 新增面板确认页 — `dock_purchase`、`dock_balance`、`dock_after`、`dock_pay`、`dock_cancel`。
+- 普通对话框购买按钮有变动（请加入 `<page>`） — `gui.button.purchase_yes`、`gui.button.purchase_no`。
+- 普通对话框使用 `gui_main_title`、`create_button`、`purchase_button`、`gui.button.back`、`gui.lore.balance`、`gui.lore.insufficient_balance` 和 `gui.lore.price`。面板直接显示价格。
+- 已删除的箱子列表提示 — `gui.lore.click_create`、`gui.lore.click_open`、`gui.lore.click_purchase`、`gui.lore.item_count`、`gui.lore.slot_usage`。
 
 ## [4.0.3] - 2026-12-26
 
