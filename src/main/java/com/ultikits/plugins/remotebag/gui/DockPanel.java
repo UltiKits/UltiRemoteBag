@@ -80,7 +80,7 @@ final class DockPanel<A> {
             if (end < rest.length()) {
                 int space = rest.lastIndexOf(' ', end);
                 if (space > 0 && rest.charAt(end) < 128 && rest.charAt(end - 1) < 128) end = space;
-                else if (end > 1 && "，。！？、".indexOf(rest.charAt(end)) >= 0) end--;
+                else if (end > 1 && Character.getType(rest.charAt(end)) == Character.OTHER_PUNCTUATION) end--;
             }
             label(7, y, Text.plain(rest.substring(0, end)), SMALL, WHITE, false);
             rest = rest.substring(end).stripLeading();
