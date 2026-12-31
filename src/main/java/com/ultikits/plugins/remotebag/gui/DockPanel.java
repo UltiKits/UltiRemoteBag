@@ -5,6 +5,9 @@ import com.ultikits.ultitools.ui.*;
 import com.ultikits.ultitools.ui.layout.*;
 import org.bukkit.Material;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import static com.ultikits.ultitools.ui.layout.FontSize.*;
 
 /** Coordinates are panel pixels. Text baselines share the nine-pixel grid. */
@@ -36,6 +39,20 @@ final class DockPanel<A> {
         canvas.at(x, y, Shape.rectangle().width(w).height(h).radius(1).fill(color).build());
     }
 
+    // Measure before positioning. A custom translation must never move a node outside its canvas.
+    Text fit(Text text, int width, FontSize size, boolean bold) {
+        if (scope.width(text, size, bold) <= width) return text;
+        String value = scope.plain(text);
+        int low = 0, high = value.codePointCount(0, value.length());
+        while (low < high) {
+            int mid = (low + high + 1) / 2;
+            Text candidate = Text.plain(value.substring(0, value.offsetByCodePoints(0, mid)) + "…");
+            if (scope.width(candidate, size, bold) <= width) low = mid;
+            else high = mid - 1;
+        }
+        return Text.plain(value.substring(0, value.offsetByCodePoints(0, low)) + "…");
+    }
+
     void label(int x, int y, Text text, FontSize size, int color, boolean bold) {
         canvas.at(x, y, Node.<A>text(text).size(size).color(color).bold(bold));
     }
@@ -48,6 +65,7 @@ final class DockPanel<A> {
     void header(Text title, Text info) {
         tile(0, 0, 288, 26, 0x1c424d);
         FontSize size = scope.width(info, BODY, false) + scope.width(title, TITLE, true) > 250 ? SMALL : BODY;
+        info = fit(info, 175, size, false);
         int end = 281 - scope.width(info, size, false);
         if (end >= 185 && scope.width(title, TITLE, true) <= 80) {
             canvas.at(108, 0, (Node<A>) LANDSCAPE);
@@ -55,7 +73,7 @@ final class DockPanel<A> {
         rect(1, 25, 286, 1, MINT);
         rect(1, 24, 38, 1, MINT);
         canvas.at(6, 5, Node.icon(UiIcon.item(Material.BUNDLE), 16));
-        label(27, 9, title, TITLE, WHITE, true);
+        label(27, 9, fit(title, end - 31, TITLE, true), TITLE, WHITE, true);
         label(end, 9, info, size, MINT, false);
     }
 
@@ -66,25 +84,36 @@ final class DockPanel<A> {
         b.rect(2, 0, width - 4, 1, primary ? 0xa4fffb : 0x57647d);
         b.rect(1, 15, width - 2, 1, primary ? 0x63a698 : 0x283041);
         var size = scope.width(title, BODY, primary) > width - 6 ? SMALL : BODY;
-        b.label((width - scope.width(title, size, primary)) / 2, 5, title, size, primary ? INK : WHITE, primary);
-        canvas.at(x, y - 5, Node.target(title, action, b.canvas.build()).key(key).hint(hint));
+        Text visible = fit(title, width - 6, size, primary);
+        b.label((width - scope.width(visible, size, primary)) / 2, 5, visible, size, primary ? INK : WHITE, primary);
+        canvas.at(x, y - 5, Node.target(visible, action, b.canvas.build()).key(key).hint(hint));
     }
 
-    // A long result gets all three lines of the header. Close retains the original as a hint.
-    void feedback(Text text) {
-        tile(0, 0, 288, 29, 0x1c424d);
-        String rest = scope.plain(text);
-        for (int y = 1; y <= 19 && !rest.isEmpty(); y += 9) {
-            int end = rest.length();
-            while (end > 1 && scope.width(Text.plain(rest.substring(0, end)), SMALL, false) > 274) end--;
-            if (end < rest.length()) {
-                int space = rest.lastIndexOf(' ', end);
-                if (space > 0 && rest.charAt(end) < 128 && rest.charAt(end - 1) < 128) end = space;
-                else if (end > 1 && Character.getType(rest.charAt(end)) == Character.OTHER_PUNCTUATION) end--;
+    List<Text> wrap(Text text) {
+        String value = scope.plain(text);
+        var lines = new ArrayList<Text>();
+        for (int start = 0; start < value.length();) {
+            int end = start;
+            while (end < value.length()) {
+                int next = value.offsetByCodePoints(end, 1);
+                if (scope.width(Text.plain(value.substring(start, next)), SMALL, false) > 274) break;
+                end = next;
             }
-            label(7, y, Text.plain(rest.substring(0, end)), SMALL, WHITE, false);
-            rest = rest.substring(end).stripLeading();
+            if (end < value.length()) {
+                int space = value.lastIndexOf(' ', end - 1);
+                if (space > start && value.charAt(end) < 128 && value.charAt(end - 1) < 128) end = space + 1;
+                else if (Character.getType(value.codePointAt(end)) == Character.OTHER_PUNCTUATION)
+                    end = value.offsetByCodePoints(end, -1);
+            }
+            lines.add(Text.plain(value.substring(start, end)));
+            start = end;
         }
+        return lines;
+    }
+
+    void feedback(List<Text> lines) {
+        tile(0, 0, 288, 2 + 9 * lines.size(), 0x1c424d);
+        for (int i = 0; i < lines.size(); i++) label(7, 1 + i * 9, lines.get(i), SMALL, WHITE, false);
     }
 
     void capacity(boolean compact, int used, int total) {
@@ -120,7 +149,8 @@ final class DockPanel<A> {
         b.tile(0, 0, 27, 16, action == null ? CARD : 0x30394f);
         b.arrow(12, 6, next, action == null ? 0xafbcd4 : MINT);
         Node<A> button = b.canvas.build();
-        if (action != null) button = Node.target(label, action, button).key(next ? "pager.NEXT" : "pager.PREVIOUS");
+        if (action != null) button = Node.target(fit(label, 140, BODY, false), action, button)
+                .key(next ? "pager.NEXT" : "pager.PREVIOUS").hint(label);
         canvas.at(next ? 261 : 182, y, button);
     }
 

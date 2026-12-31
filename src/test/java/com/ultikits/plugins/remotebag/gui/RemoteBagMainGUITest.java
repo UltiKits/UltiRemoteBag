@@ -736,6 +736,71 @@ class RemoteBagMainGUITest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"en", "zh"})
+    void completeResults(String code) {
+        var messages = TestMessages.forCode(code);
+        var texts = BagTexts.with(messages);
+        var page = new RemoteBagMainGUI(owner, serverA.plugin, serverA.bagService, serverA.lockService,
+                servers.config(), ui, scheduler, texts);
+        var locale = java.util.Locale.forLanguageTag(code);
+        for (Text result : List.of(texts.text("purchase_success", 4), texts.text("purchase_failed", "13310.00"),
+                texts.text("purchase_refunded", "13310.00"), texts.text("purchase_refund_failed", "13310.00"),
+                texts.text("purchase_unknown"), texts.text("create_success", 4), texts.text("create_failed"),
+                texts.text("create_page_changed"), texts.text("bag_price_changed"), texts.text("page_pending"),
+                texts.text("page_unreadable"), texts.text("bag_not_exist", 4), texts.text("dock_short"),
+                Text.plain("Custom payment notice ".repeat(16) + "Contact an administrator."))) {
+            var layout = (Layout<?>) page.view(new RemoteBagMainGUI.State(1, List.of(1), null, result));
+            var scope = TestLayout.scope(layout, locale, text -> messages.render(text, locale));
+            String expected = scope.plain(texts.panel(owner, result));
+            assertThat(String.join("", TestLayout.record(layout, scope).lines())).contains(expected);
+        }
+    }
+
+    @Test
+    void longResultCanBeReadAcrossScreens() {
+        var messages = TestMessages.forCode("en");
+        var page = new RemoteBagMainGUI(owner, serverA.plugin, serverA.bagService, serverA.lockService,
+                servers.config(), ui, scheduler, BagTexts.with(messages));
+        var locale = java.util.Locale.ENGLISH;
+        String notice = "Payment reference ".repeat(110) + "Tell an administrator.";
+        var visible = new StringBuilder();
+        for (int line = 0; line < 140; line += 14) {
+            var layout = (Layout<?>) page.view(new RemoteBagMainGUI.State(1, List.of(1), null, Text.plain(notice), line));
+            var scope = TestLayout.scope(layout, locale, text -> messages.render(text, locale));
+            var drawn = TestLayout.record(layout, scope);
+            assertThat(drawn.lines()).endsWith("Back");
+            drawn.lines().stream().filter(value -> !value.equals("Back")).forEach(visible::append);
+            if (drawn.targets().stream().noneMatch(t -> "pager.NEXT".equals(t.key()))) break;
+        }
+        assertThat(visible.toString()).isEqualTo(notice);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void longCatalogueKeepsPanelActionsAndQuote() throws Exception {
+        var messages = TestMessages.forCode("en");
+        var catalogue = (java.util.Map<String, String>) UltiRemoteBagTestHelper.getField(messages, "catalogue");
+        catalogue.replaceAll((key, value) -> "Long custom wording ".repeat(15) + value);
+        var page = new RemoteBagMainGUI(owner, serverA.plugin, serverA.bagService, serverA.lockService,
+                servers.config(), ui, scheduler, BagTexts.with(messages));
+        servers.config().setDefaultPages(10);
+        var locale = java.util.Locale.ENGLISH;
+        var pages = List.of(1,2,3,4,5,6,7);
+        for (var state : List.of(new RemoteBagMainGUI.State(1, pages, null, null),
+                new RemoteBagMainGUI.State(1, pages, new RemoteBagMainGUI.Add(8, 13310), null))) {
+            var layout = (Layout<?>) page.view(state);
+            var scope = TestLayout.scope(layout, locale, text -> messages.render(text, locale));
+            var drawn = TestLayout.record(layout, scope);
+            assertThat(drawn.clickableActionIds()).hasSize(state.quote() == null ? 9 : 2);
+            assertThat(drawn.lines()).anyMatch(line -> line.contains("…"));
+            if (state.quote() != null) {
+                assertThat(drawn.lines()).contains("#8").anyMatch(line -> line.contains("13310"));
+            }
+            checkSize(layout, scope, "custom");
+        }
+    }
+
     private static Node.Stack<?> canvas(Layout<?> layout, BuildScope scope) {
         return (Node.Stack<?>) (layout.root() instanceof UiComponent<?> component
                 ? component.build(scope) : layout.root());
