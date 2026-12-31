@@ -5,12 +5,25 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 本文件记录本项目的所有重要更改，格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 
-## [Unreleased]
+## [5.1.0] - 2027-01-01
 
-### Changed
+Requires UltiTools-API 7.15.0 or later. To upgrade from 5.0.0, stop the server, back up your configuration and data, replace the UltiRemoteBag JAR and restart. Keep your settings and saved bags as they are. For earlier versions, read the 5.0.0 section first.
 
-- Darkened default bag titles and removed colored accents from plain dialog text. Close is now third from the left and Save is at the far right. Screen arrows flank the edit feather or read-only book.
-- 背包默认标题改用深色，普通对话框文字统一为白色。关闭移至左起第三格，保存移至最右侧，翻屏箭头分列编辑羽毛或只读书本两侧。
+### Bag controls and titles
+
+- Close is now the third button from the left on the bottom row, and Save is at the far right. The center icon shows a feather for editing or a book for read-only access. On pages with two screens, the arrows sit on either side of that icon.
+- Default bag titles now use darker colors for better contrast. Your custom title translations and colors are preserved.
+- The bag list and purchase confirmation now use white text without colored accents in plain dialogs.
+
+### 中文
+
+需要 UltiTools-API 7.15.0 或更高版本。从 5.0.0 升级时，请先停服，备份配置和数据，替换 UltiRemoteBag JAR 后启动。设置和已保存的背包无需改动。从更早版本升级请先阅读 5.0.0 一节。
+
+### 背包按钮与标题
+
+- 底栏的「关闭」移至左起第三格，「保存」移至最右侧。中间的羽毛表示可编辑，书本表示只读。背包页分两屏显示时，翻屏箭头分列图标两侧。
+- 背包默认标题改用深色，方便阅读。服主自定义的标题文字和颜色不会被覆盖。
+- 普通对话框中的背包列表和购买确认正文统一使用白色，去掉了彩色强调。
 
 ## [5.0.0] - 2026-12-31
 
