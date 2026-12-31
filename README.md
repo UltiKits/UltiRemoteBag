@@ -654,6 +654,11 @@ new RemoteBagContentGUI(player, ownerUuid, pageNum,
 
 ## 📝 更新日志
 
+### v5.1.0 (2027-01-01)
+
+- 背包底栏的「关闭」移至左起第三格，「保存」移至最右侧。背包默认标题改用深色。详见[更新日志](CHANGELOG.md#510---2027-01-01)。
+- On the bottom row of each bag, Close is now third from the left and Save is at the far right. Default bag titles use darker colors. See the [release notes](CHANGELOG.md#510---2027-01-01).
+
 ### v5.0.0 (2026-12-31)
 
 - 需要 UltiTools-API 7.15.0 或更高版本。背包列表改用对话框，购买新页前需核对页码、价格和余额并确认。物品仍在箱子里存取。详见[更新日志](CHANGELOG.md#500---2026-12-31)。
