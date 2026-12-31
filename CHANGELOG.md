@@ -7,7 +7,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [5.0.0] - 2026-12-31
 
-Requires UltiTools-API 7.15.0 or later (previously 7.8.0). Upgrade the framework first. Stop the server, back up the settings and bag data, replace the module JAR and restart. If servers share a database, stop them all and replace every copy before restarting any server. Upgrades from 4.x require no changes to settings or stored bags.
+Requires UltiTools-API 7.15.0 or later (previously 7.8.0). Upgrade the framework first. Stop the server, back up the settings and bag data, replace the module JAR and restart. If servers share a database, stop them all and replace every copy before restarting any server. If you are upgrading from any version between 4.0.0 and 4.0.3 inclusive, you can keep your module settings and stored bags.
 
 If upgrading from before 4.0.2, including versions before 4.0.0, first read the sections newer than your version in this order:
 
@@ -21,15 +21,26 @@ If upgrading from before 4.0.2, including versions before 4.0.0, first read the 
 
 ### Optional resource pack
 
-Players may be asked to accept a resource pack when they next join. Declining keeps the plain dialog available. To disable the panel, set `dialog-panel.mode` to `"off"` in the framework configuration.
+Players may be asked to accept a resource pack when they next join. Declining keeps the plain dialog available. To disable the panel, open `plugins/UltiTools/config.yml` and set `mode` under `dialog-panel` to `"off"`. If you upgraded from an older framework and the section is missing, add it yourself. Then run `/ul reload`.
 
 ### Custom translations
 
-Panel translations use the `remotebag.` prefix. For the compact headings, move overrides from `gui_main_title` and `list_count` to `dock_title` and `dock_owned`. Slot details split `list_usage` into `dock_items`, `dock_free` and `dock_full`. Offers use `dock_create`, `dock_buy` and `dock_short` in place of `create_button`, `gui.button.purchase_yes`, `gui.button.purchase_no` and `gui.lore.insufficient_balance`. Confirmation uses `dock_purchase`, `dock_pay`, `dock_cancel` and `dock_balance` in place of `purchase_button`, `gui.button.back` and `gui.lore.balance`. Prices are shown directly instead of using `gui.lore.price`. The plain dialog retains the original keys. For singular quantities, also override the corresponding `_one` keys for `list_count`, `list_usage`, `dock_owned` and `dock_items`.
+All keys below use the `remotebag.` prefix. Translate the `_one` forms for singular quantities.
+
+- New list counts and slot usage — `list_count`, `list_count_one`, `list_usage`, `list_usage_one`.
+- New list status and free offer — `list_loading`, `list_error`, `list_unavailable`, `list_free`.
+- New page and payment messages — `page_pending`, `page_unreadable`, `purchase_unknown`, `log_purchase_unknown`.
+- New panel heading and save status — `dock_title`, `dock_owned`, `dock_owned_one`, `dock_saved`.
+- New panel capacity details — `dock_items`, `dock_items_one`, `dock_free`, `dock_full`, `dock_new`.
+- New panel offers — `dock_create`, `dock_buy`, `dock_short`.
+- New panel confirmation — `dock_purchase`, `dock_balance`, `dock_after`, `dock_pay`, `dock_cancel`.
+- Updated purchase buttons in the plain dialog (include `<page>`) — `gui.button.purchase_yes`, `gui.button.purchase_no`.
+- The plain dialog uses `gui_main_title`, `create_button`, `purchase_button`, `gui.button.back`, `gui.lore.balance`, `gui.lore.insufficient_balance` and `gui.lore.price`. The panel shows prices directly.
+- Removed chest list hints — `gui.lore.click_create`, `gui.lore.click_open`, `gui.lore.click_purchase`, `gui.lore.item_count`, `gui.lore.slot_usage`.
 
 ### 中文升级说明
 
-最低要求从 UltiTools-API 7.8.0 提升至 7.15.0。请先升级框架，再停服、备份设置和背包数据、替换模块 JAR，最后启动服务器。多台服务器共用数据库时，请全部停服，逐台替换完毕后再启动。从 4.x 升级无需修改设置或迁移已保存的背包。
+最低要求从 UltiTools-API 7.8.0 提升至 7.15.0。请先升级框架，再停服、备份设置和背包数据、替换模块 JAR，最后启动服务器。多台服务器共用数据库时，请全部停服，逐台替换完毕后再启动。从 4.0.0 至 4.0.3 中的任一版本升级时，无需修改模块设置或迁移已保存的背包。
 
 从 4.0.2 以前的版本（包括 4.0.0 以前的版本）升级时，请先按以下顺序阅读比当前版本新的各节。
 
@@ -43,17 +54,22 @@ Panel translations use the `remotebag.` prefix. For the compact headings, move o
 
 ### 可选材质包
 
-玩家下次进服时可能会看到材质包请求，拒绝后仍可使用普通对话框。要关闭面板，请在框架配置中将 `dialog-panel.mode` 设为 `"off"`。
+玩家下次进服时可能会看到材质包请求，拒绝后仍可使用普通对话框。要关闭面板，请在 `plugins/UltiTools/config.yml` 中把 `dialog-panel` 下的 `mode` 设为 `"off"`。从旧版框架升级后，如果配置里没有这一节，请手动添加。改完执行 `/ul reload`。
 
 ### 自定义翻译
 
-面板翻译键均以 `remotebag.` 开头。普通对话框沿用原键。自定义面板翻译时，请按以下分组调整。
+以下键均以 `remotebag.` 开头。请同时翻译表示单数的 `_one` 键。
 
-- 标题和页数从 `gui_main_title`、`list_count` 改用 `dock_title`、`dock_owned`。
-- 格子用量从 `list_usage` 拆为 `dock_items`、`dock_free`、`dock_full`。
-- 报价从 `create_button`、`gui.button.purchase_yes`、`gui.button.purchase_no`、`gui.lore.insufficient_balance` 改用 `dock_create`、`dock_buy`、`dock_short`。
-- 确认页从 `purchase_button`、`gui.button.back`、`gui.lore.balance` 改用 `dock_purchase`、`dock_pay`、`dock_cancel`、`dock_balance`。价格直接显示，不再使用 `gui.lore.price`。
-- 如需单数形式，请同时翻译 `list_count`、`list_usage`、`dock_owned`、`dock_items` 对应的 `_one` 键。
+- 新增列表数量和格子用量 — `list_count`、`list_count_one`、`list_usage`、`list_usage_one`。
+- 新增列表状态和免费报价 — `list_loading`、`list_error`、`list_unavailable`、`list_free`。
+- 新增背包页和付款提示 — `page_pending`、`page_unreadable`、`purchase_unknown`、`log_purchase_unknown`。
+- 新增面板标题和保存状态 — `dock_title`、`dock_owned`、`dock_owned_one`、`dock_saved`。
+- 新增面板容量信息 — `dock_items`、`dock_items_one`、`dock_free`、`dock_full`、`dock_new`。
+- 新增面板报价 — `dock_create`、`dock_buy`、`dock_short`。
+- 新增面板确认页 — `dock_purchase`、`dock_balance`、`dock_after`、`dock_pay`、`dock_cancel`。
+- 普通对话框购买按钮有变动（请加入 `<page>`） — `gui.button.purchase_yes`、`gui.button.purchase_no`。
+- 普通对话框使用 `gui_main_title`、`create_button`、`purchase_button`、`gui.button.back`、`gui.lore.balance`、`gui.lore.insufficient_balance` 和 `gui.lore.price`。面板直接显示价格。
+- 已删除的箱子列表提示 — `gui.lore.click_create`、`gui.lore.click_open`、`gui.lore.click_purchase`、`gui.lore.item_count`、`gui.lore.slot_usage`。
 
 ## [4.0.3] - 2026-12-26
 
