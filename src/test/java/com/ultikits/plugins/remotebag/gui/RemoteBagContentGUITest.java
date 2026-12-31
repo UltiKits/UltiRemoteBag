@@ -252,7 +252,9 @@ class RemoteBagContentGUITest {
         editing.click(TOOLBAR); // back
 
         assertThat(editing.isClosed()).as("the content window is closed").isTrue();
-        assertThat(serverA.awaitUntil("bag list", () -> dialogs.layout(owner).isPresent())).isTrue();
+        assertThat(serverA.awaitUntil("bag list", () -> dialogs.layout(owner)
+                .filter(layout -> layout.targets().stream().anyMatch(t -> t.clickable() && "bag-1".equals(t.key())))
+                .isPresent())).isTrue();
         assertThat(dialogs.layout(owner).orElseThrow().clickKey("bag-1")).isEqualTo(new RemoteBagMainGUI.Open(1));
         assertThat(serverA.lockService.isLocked(owner.getUniqueId(), PAGE)).isFalse();
         dialogs.close(owner);

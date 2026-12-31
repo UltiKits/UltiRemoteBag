@@ -40,9 +40,8 @@ import com.ultikits.ultitools.testkit.time.TestTime;
 import com.ultikits.ultitools.testkit.ui.TestLayout;
 import com.ultikits.ultitools.ui.Layout;
 import com.ultikits.ultitools.ui.Choice;
-import com.ultikits.ultitools.ui.Confirm;
+import com.ultikits.ultitools.ui.layout.*;
 import com.ultikits.ultitools.ui.UiIcon;
-import com.ultikits.ultitools.ui.layout.Theme;
 import com.ultikits.ultitools.text.Text;
 import org.bukkit.Material;
 import com.ultikits.plugins.remotebag.testsupport.TestMessages;
@@ -248,7 +247,7 @@ class RemoteBagMainGUITest {
     }
 
     @Test
-    @DisplayName("A player who cannot afford the page sees the barrier and a click says so without creating the page")
+    @DisplayName("An unaffordable offer shows the price without a purchase target")
     void pricedOfferWithoutTheMoney() throws Exception {
         owner.addAttachment(MockBukkit.createMockPlugin("PermsPW" + NAME_SEQ.get()), "ultibag.pages.3", true);
         Economy economy = mockEconomy(1d);
@@ -257,7 +256,24 @@ class RemoteBagMainGUITest {
             servers.seedPage(owner.getUniqueId(), 1, new ItemStack[54]);
             openMain();
 
-            assertThat(dialogs.layout(owner).orElseThrow().targets()).anyMatch(t -> t.key().startsWith("add-") && t.hint().contains("nsufficient"));
+            assertThat(targets()).contains("bag-1").noneMatch(k -> k.startsWith("add-"));
+            assertThat(dialogs.layout(owner).orElseThrow().lines()).anyMatch(line -> line.contains("11000"));
+            verify(economy, never()).withdrawPlayer(any(OfflinePlayer.class), anyDouble());
+        } finally {
+            unregisterVaultEconomy(vault);
+        }
+    }
+
+    @Test
+    void lostFundsAfterQuoteDoNotCreateAPage() throws Exception {
+        servers.config().setDefaultPages(3);
+        Economy economy = mockEconomy(1d);
+        lenient().when(economy.getBalance(any(OfflinePlayer.class))).thenReturn(20000d);
+        lenient().when(economy.withdrawPlayer(any(OfflinePlayer.class), anyDouble())).thenReturn(
+                new EconomyResponse(0, 1, EconomyResponse.ResponseType.FAILURE, "Insufficient balance"));
+        Plugin vault = registerVaultEconomy(economy);
+        try {
+            openMain();
             offer(true);
 
             assertThat(servers.storedPages(owner.getUniqueId())).as("no page was created").doesNotContain(2);
@@ -394,17 +410,17 @@ class RemoteBagMainGUITest {
             offer(false);
             verify(economy, never()).withdrawPlayer(any(OfflinePlayer.class), anyDouble());
             switch (reason) {
-                case "no" -> dialogs.click(owner, false);
+                case "no" -> dialogs.clickKey(owner, "cancel");
                 case "escape" -> dialogs.close(owner);
                 case "dead" -> owner.setHealth(0);
                 case "offline" -> owner.disconnect();
                 case "revoked" -> {
                     owner.addAttachment(vault, "ultibag.use", false);
-                    dialogs.click(owner, true);
+                    dialogs.clickKey(owner, "pay");
                 }
                 case "price" -> {
                     servers.config().setBasePrice(200);
-                    dialogs.click(owner, true);
+                    dialogs.clickKey(owner, "pay");
                 }
             }
             advance();
@@ -612,8 +628,9 @@ class RemoteBagMainGUITest {
     private void offer(boolean paid) {
         click(targets().stream().filter(k -> k.startsWith("add-")).findFirst().orElseThrow());
         if (paid) {
-            assertThat(dialogs.current(owner).orElseThrow().body()).hasSizeGreaterThanOrEqualTo(3);
-            dialogs.click(owner, true);
+            assertThat(targets()).containsExactly("cancel", "pay");
+            assertThat(dialogs.layout(owner).orElseThrow().lines()).hasSizeGreaterThanOrEqualTo(3);
+            dialogs.clickKey(owner, "pay");
             advance();
         }
     }
@@ -626,7 +643,7 @@ class RemoteBagMainGUITest {
                 servers.config(), ui, scheduler, BagTexts.in("en"));
         var layout = (Layout<?>) page.view(new RemoteBagMainGUI.State(1, List.of(1), null, null));
         var plain = (Choice<?>) layout.fallback();
-        var confirm = (Confirm) page.view(new RemoteBagMainGUI.State(1, List.of(1),
+        var confirm = (Layout<?>) page.view(new RemoteBagMainGUI.State(1, List.of(1),
                 new RemoteBagMainGUI.Add(2, 100), null));
         servers.config().setDefaultPages(9);
         var last = (Layout<?>) page.view(new RemoteBagMainGUI.State(2, List.of(1, 2, 3, 4, 5, 6, 7, 8), null, null));
@@ -637,11 +654,14 @@ class RemoteBagMainGUITest {
         assertThat(layout.explicitTheme()).isSameAs(Theme.DARK);
         assertThat(plain.explicitTheme()).isSameAs(Theme.DARK);
         assertThat(confirm.explicitTheme()).isSameAs(Theme.DARK);
-        assertThat(layout.footer()).isInstanceOf(com.ultikits.ultitools.ui.layout.PartComponent.class);
+        var answers = ((Choice<?>) confirm.fallback()).options();
+        assertThat(answers.getFirst().value()).isEqualTo(false);
+        assertThat(answers.getLast().value()).isEqualTo(true);
+        assertThat(((Choice<?>) confirm.fallback()).body()).hasSize(3);
         assertThat(plain.options()).extracting(o -> o.icon())
                 .containsExactly(UiIcon.item(Material.BUNDLE), UiIcon.item(Material.EMERALD));
         var labels = new ArrayList<>(List.of(page.loading().title(), page.loading().button(), layout.title(), plain.title(), plain.cancel(),
-                confirm.title(), confirm.yes(), confirm.no()));
+                confirm.title(), answers.getFirst().label(), answers.getLast().label()));
         plain.options().forEach(o -> labels.add(o.label()));
         for (Text label : labels) {
             var component = ((Text.Literal) label).component();
@@ -682,10 +702,146 @@ class RemoteBagMainGUITest {
         assertThat(drawn.clickableActionIds()).hasSize(10);
         assertThat(drawn.targets()).anyMatch(target -> "close".equals(target.key())
                 && target.hint().contains("123456789"));
-        assertThat(drawn.lines()).anyMatch(line -> line.contains("0/45"));
+        assertThat(drawn.lines()).anyMatch(line -> line.replace(" ", "").contains("0/45"));
         assertThat(TestLayout.plainPages(layout, scope)).isNotEmpty();
+        for (var screen : List.of(layout,
+                (Layout<?>) page.view(new RemoteBagMainGUI.State(1, List.of(1,2,3,4,5,6,7,8,9), null, null)),
+                (Layout<?>) page.view(new RemoteBagMainGUI.State(1, List.of(1,2,3), null, null)), (Layout<?>) page.view(new RemoteBagMainGUI.State(2,
+                List.of(1,2,3,4,5,6,7,8), null, null)), (Layout<?>) page.view(new RemoteBagMainGUI.State(1,
+                List.of(1), new RemoteBagMainGUI.Add(2, Integer.MAX_VALUE), null)))) {
+            var build = TestLayout.scope(screen, locale, text -> messages.render(text, locale));
+            var lines = TestLayout.record(screen, build).lines();
+            assertThat(lines).isNotEmpty().noneMatch(l -> l.contains("item.minecraft.") || l.contains("block.minecraft."));
+            checkSize(screen, build, code + " " + lines.getFirst());
+        }
     }
 
+    @Test
+    void wideCurrencyKeepsDecimalBalancesAndFullPrice() {
+        var economy = mockEconomy(12_345_678_900.25);
+        when(economy.format(anyDouble())).thenAnswer(call -> "Very long currency name ".repeat(4) + number(call, 0));
+        Plugin vault = registerVaultEconomy(economy);
+        try {
+            var messages = TestMessages.forCode("en");
+            var page = new RemoteBagMainGUI(owner, serverA.plugin, serverA.bagService, serverA.lockService,
+                    servers.config(), ui, scheduler, BagTexts.with(messages));
+            var layout = (Layout<?>) page.view(new RemoteBagMainGUI.State(1, List.of(1),
+                    new RemoteBagMainGUI.Add(2, Integer.MAX_VALUE), null));
+            var locale = java.util.Locale.ENGLISH;
+            var scope = TestLayout.scope(layout, locale, text -> messages.render(text, locale));
+            assertThat(TestLayout.record(layout, scope).lines())
+                    .contains("12345678900.25", "10198195253.25", "2147483647", "Pay 2147483647");
+        } finally {
+            unregisterVaultEconomy(vault);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"en", "zh"})
+    void quoteUsesVaultAmounts(String code) {
+        var economy = mockEconomy(90000);
+        Plugin vault = registerVaultEconomy(economy);
+        try {
+            var messages = TestMessages.forCode(code);
+            var page = new RemoteBagMainGUI(owner, serverA.plugin, serverA.bagService, serverA.lockService,
+                    servers.config(), ui, scheduler, BagTexts.with(messages));
+            var layout = (Layout<?>) page.view(new RemoteBagMainGUI.State(1, List.of(1,2,3),
+                    new RemoteBagMainGUI.Add(4, 13310), null));
+            var locale = java.util.Locale.forLanguageTag(code);
+            var scope = TestLayout.scope(layout, locale, text -> messages.render(text, locale));
+            assertThat(TestLayout.record(layout, scope).lines()).contains("13310.0", "90000.0", "76690.0");
+            checkSize(layout, scope, code + " paid");
+        } finally {
+            unregisterVaultEconomy(vault);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"en", "zh"})
+    void completeResults(String code) {
+        var messages = TestMessages.forCode(code);
+        var texts = BagTexts.with(messages);
+        var page = new RemoteBagMainGUI(owner, serverA.plugin, serverA.bagService, serverA.lockService,
+                servers.config(), ui, scheduler, texts);
+        var locale = java.util.Locale.forLanguageTag(code);
+        for (Text result : List.of(texts.text("purchase_success", 4), texts.text("purchase_failed", "13310.00"),
+                texts.text("purchase_refunded", "13310.00"), texts.text("purchase_refund_failed", "13310.00"),
+                texts.text("purchase_unknown"), texts.text("create_success", 4), texts.text("create_failed"),
+                texts.text("create_page_changed"), texts.text("bag_price_changed"), texts.text("page_pending"),
+                texts.text("page_unreadable"), texts.text("bag_not_exist", 4), texts.text("dock_short"),
+                Text.plain("Custom payment notice ".repeat(16) + "Contact an administrator."))) {
+            var layout = (Layout<?>) page.view(new RemoteBagMainGUI.State(1, List.of(1), null, result));
+            var scope = TestLayout.scope(layout, locale, text -> messages.render(text, locale));
+            String expected = scope.plain(texts.panel(owner, result));
+            assertThat(String.join("", TestLayout.record(layout, scope).lines())).contains(expected);
+        }
+    }
+
+    @Test
+    void longResultCanBeReadAcrossScreens() {
+        var messages = TestMessages.forCode("en");
+        var page = new RemoteBagMainGUI(owner, serverA.plugin, serverA.bagService, serverA.lockService,
+                servers.config(), ui, scheduler, BagTexts.with(messages));
+        var locale = java.util.Locale.ENGLISH;
+        String notice = "Payment reference ".repeat(110) + "Tell an administrator.";
+        var visible = new StringBuilder();
+        for (int line = 0; line < 140; line += 14) {
+            var layout = (Layout<?>) page.view(new RemoteBagMainGUI.State(1, List.of(1), null, Text.plain(notice), line));
+            var scope = TestLayout.scope(layout, locale, text -> messages.render(text, locale));
+            var drawn = TestLayout.record(layout, scope);
+            assertThat(drawn.lines()).endsWith("Back");
+            drawn.lines().stream().filter(value -> !value.equals("Back")).forEach(visible::append);
+            if (drawn.targets().stream().noneMatch(t -> "pager.NEXT".equals(t.key()))) break;
+        }
+        assertThat(visible.toString()).isEqualTo(notice);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void longCatalogueKeepsPanelActionsAndQuote() throws Exception {
+        var messages = TestMessages.forCode("en");
+        var catalogue = (java.util.Map<String, String>) UltiRemoteBagTestHelper.getField(messages, "catalogue");
+        catalogue.replaceAll((key, value) -> "Long custom wording ".repeat(15) + value);
+        var page = new RemoteBagMainGUI(owner, serverA.plugin, serverA.bagService, serverA.lockService,
+                servers.config(), ui, scheduler, BagTexts.with(messages));
+        servers.config().setDefaultPages(10);
+        var locale = java.util.Locale.ENGLISH;
+        var pages = List.of(1,2,3,4,5,6,7);
+        for (var state : List.of(new RemoteBagMainGUI.State(1, pages, null, null),
+                new RemoteBagMainGUI.State(1, pages, new RemoteBagMainGUI.Add(8, 13310), null))) {
+            var layout = (Layout<?>) page.view(state);
+            var scope = TestLayout.scope(layout, locale, text -> messages.render(text, locale));
+            var drawn = TestLayout.record(layout, scope);
+            assertThat(drawn.clickableActionIds()).hasSize(state.quote() == null ? 9 : 2);
+            assertThat(drawn.lines()).anyMatch(line -> line.contains("…"));
+            if (state.quote() != null) {
+                assertThat(drawn.lines()).contains("#8").anyMatch(line -> line.contains("13310"));
+            }
+            checkSize(layout, scope, "custom");
+        }
+    }
+
+    private static Node.Stack<?> canvas(Layout<?> layout, BuildScope scope) {
+        return (Node.Stack<?>) (layout.root() instanceof UiComponent<?> component
+                ? component.build(scope) : layout.root());
+    }
+
+    // Public layout input only. TestLayout does not expose the client-side font encoding.
+    private static void checkSize(Layout<?> layout, BuildScope scope, String page) {
+        var leave = layout.parts().style(layout.theme(), LayoutPart.LEAVE, layout.partState());
+        assertThat(leave.fill()).isEqualTo(0x252c41);
+        assertThat(leave.textColor()).isEqualTo(0xc0c9df);
+        assertThat(leave.topLeftRadius()).isZero();
+        var root = canvas(layout, scope);
+        assertThat(root.width()).isEqualTo(288);
+        assertThat(root.height()).isLessThanOrEqualTo(162);
+        int size = new com.google.gson.GsonBuilder()
+                .registerTypeAdapter(Node.class, (com.google.gson.JsonSerializer<Node<?>>)
+                        (node, type, context) -> context.serialize(node, node.getClass()))
+                .create().toJson(root).getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+        System.out.println(page + " layout JSON bytes " + size);
+        assertThat(size).isGreaterThan(2000).isLessThan(120 * 1024);
+    }
     private static List<String> messages(PlayerMock player) {
         List<String> all = new ArrayList<>();
         String next;

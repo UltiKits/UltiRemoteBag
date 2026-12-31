@@ -7,6 +7,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- The remote bag panel now shows free slots, a capacity bar and the balance after purchase. When funds are insufficient, the panel locks the offer and shows its price. Reopen the list or change pages after receiving funds. The plain dialog still allows confirmation and checks funds at payment. Cancel comes first on the purchase screen.
+- 远程背包面板新增剩余格数、容量条和购买后余额。余额不足时保留报价并锁定购买入口，确认页首项为取消。
+- Panel translations use the `remotebag.` prefix. For the compact headings, move overrides from `gui_main_title` and `list_count` to `dock_title` and `dock_owned`. Slot details split `list_usage` into `dock_items`, `dock_free` and `dock_full`. Offers use `dock_create`, `dock_buy` and `dock_short` in place of `create_button`, `gui.button.purchase_yes`, `gui.button.purchase_no` and `gui.lore.insufficient_balance`. Confirmation uses `dock_purchase`, `dock_pay`, `dock_cancel` and `dock_balance` in place of `purchase_button`, `gui.button.back` and `gui.lore.balance`. Prices are shown directly instead of using `gui.lore.price`. The plain dialog retains the original keys. For singular quantities, also override the corresponding `_one` keys for `list_count`, `list_usage`, `dock_owned` and `dock_items`.
+
 - Requires UltiTools-API 7.15.0 or later (previously 7.8.0). The bag list shows eight entries per dialog screen with a plain alternative. Purchases require confirmation of the page, price and balance. Bag contents still open in a chest.
 - 最低框架版本从 7.8.0 提升到 7.15.0。背包列表每屏最多 8 项，未加载材质包时显示普通对话框。购买前显示页码、价格和余额，确认后才扣款。背包内容仍在箱子中打开。
 
