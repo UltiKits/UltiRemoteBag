@@ -658,6 +658,7 @@ class RemoteBagMainGUITest {
         assertThat(answers.getFirst().value()).isEqualTo(false);
         assertThat(answers.getLast().value()).isEqualTo(true);
         assertThat(((Choice<?>) confirm.fallback()).body()).hasSize(3);
+        assertThat(((Choice<?>) confirm.fallback()).body()).allMatch(Text.Literal.class::isInstance);
         assertThat(plain.options()).extracting(o -> o.icon())
                 .containsExactly(UiIcon.item(Material.BUNDLE), UiIcon.item(Material.EMERALD));
         var labels = new ArrayList<>(List.of(page.loading().title(), page.loading().button(), layout.title(), plain.title(), plain.cancel(),

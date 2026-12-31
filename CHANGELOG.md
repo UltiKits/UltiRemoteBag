@@ -5,6 +5,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 本文件记录本项目的所有重要更改，格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 
+## [Unreleased]
+
+### Changed
+
+- Darkened default bag titles and removed colored accents from plain dialog text. Close is now third from the left and Save is at the far right. Screen arrows flank the edit feather or read-only book.
+- 背包默认标题改用深色，普通对话框文字统一为白色。关闭移至左起第三格，保存移至最右侧，翻屏箭头分列编辑羽毛或只读书本两侧。
+
 ## [5.0.0] - 2026-12-31
 
 Requires UltiTools-API 7.15.0 or later (previously 7.8.0). Stop the server, back up configuration and data, replace both the UltiTools and UltiRemoteBag JARs, then restart. If servers share a database, stop them all before backing up and replace both JARs on every server before restarting any of them. If you are upgrading from any version between 4.0.0 and 4.0.3 inclusive, you can keep your module settings and stored bags.

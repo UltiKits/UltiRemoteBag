@@ -38,9 +38,9 @@ class RemoteBagCloseSoundTest {
 
     private static final int PAGE = 1;
     private static final int BACK = 45;
-    private static final int REFRESH = BACK + 3;
-    private static final int NEXT = BACK + 7;
-    private static final int CLOSE = BACK + 8;
+    private static final int REFRESH = BACK + 6;
+    private static final int NEXT = BACK + 5;
+    private static final int CLOSE = BACK + 2;
     private static final AtomicInteger NAME_SEQ = new AtomicInteger();
 
     @Autowired
@@ -197,7 +197,7 @@ class RemoteBagCloseSoundTest {
 
         view.click(REFRESH);
 
-        assertThat(view.shown(BACK + 4).getType()).as("the page is editable now").isEqualTo(Material.EMERALD);
+        assertThat(view.shown(BACK + 8).getType()).as("the page is editable now").isEqualTo(Material.EMERALD);
         assertThat(closeSounds(other)).isZero();
     }
 

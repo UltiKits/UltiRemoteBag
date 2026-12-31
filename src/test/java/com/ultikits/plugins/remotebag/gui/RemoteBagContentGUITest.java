@@ -126,42 +126,42 @@ class RemoteBagContentGUITest {
     }
 
     @Test
-    @DisplayName("The edit toolbar: back, save, an edit mode light, close -- and no refresh, no dead arrows")
+    @DisplayName("The edit toolbar: back, save, an edit mode icon, close -- and no refresh, no dead arrows")
     void editToolbarLayout() {
         Window editing = serverA.openAsOwner(owner, PAGE);
         try {
             assertThat(shown(editing, TOOLBAR).getType())
-                    .as("back").isEqualTo(Material.YELLOW_STAINED_GLASS_PANE);
-            assertThat(shown(editing, TOOLBAR + 1).getType())
-                    .as("no previous screen exists on a one-screen page").isEqualTo(Material.GRAY_STAINED_GLASS_PANE);
+                    .as("back").isEqualTo(Material.ARROW);
             assertThat(shown(editing, TOOLBAR + 3).getType())
+                    .as("no previous screen exists on a one-screen page").isEqualTo(Material.GRAY_STAINED_GLASS_PANE);
+            assertThat(shown(editing, TOOLBAR + 6).getType())
                     .as("refresh belongs to read-only windows").isEqualTo(Material.GRAY_STAINED_GLASS_PANE);
             assertThat(shown(editing, SharedDatabaseServers.TOOLBAR_SAVE_SLOT).getType())
                     .as("save (edit mode)").isEqualTo(Material.EMERALD);
+            assertThat(shown(editing, TOOLBAR + 4).getType())
+                    .as("mode icon: editing").isEqualTo(Material.FEATHER);
             assertThat(shown(editing, TOOLBAR + 5).getType())
-                    .as("mode light: editing").isEqualTo(Material.LIME_STAINED_GLASS_PANE);
-            assertThat(shown(editing, TOOLBAR + 7).getType())
                     .as("no next screen exists on a one-screen page").isEqualTo(Material.GRAY_STAINED_GLASS_PANE);
-            assertThat(shown(editing, TOOLBAR + 8).getType())
-                    .as("close").isEqualTo(Material.RED_STAINED_GLASS_PANE);
+            assertThat(shown(editing, TOOLBAR + 2).getType())
+                    .as("close").isEqualTo(Material.BARRIER);
         } finally {
             editing.close();
         }
     }
 
     @Test
-    @DisplayName("The read-only toolbar: a disabled save where the save was, a refresh, a read-only mode light")
+    @DisplayName("The read-only toolbar: a disabled save where the save was, a refresh, a read-only mode icon")
     void readOnlyToolbarLayout() {
         Window bEditing = serverB.openAsOwner(owner, PAGE);
         Window view = serverA.openAsOwner(owner, PAGE);
         try {
             assertThat(view.isReadOnly()).as("precondition: read-only").isTrue();
             assertThat(shown(view, SharedDatabaseServers.TOOLBAR_SAVE_SLOT).getType())
-                    .as("the disabled save is a different icon, in place").isEqualTo(Material.RED_STAINED_GLASS_PANE);
-            assertThat(shown(view, TOOLBAR + 3).getType())
+                    .as("the disabled save is a different icon, in place").isEqualTo(Material.GRAY_DYE);
+            assertThat(shown(view, TOOLBAR + 6).getType())
                     .as("refresh").isEqualTo(Material.SUNFLOWER);
-            assertThat(shown(view, TOOLBAR + 5).getType())
-                    .as("mode light: read-only").isEqualTo(Material.RED_STAINED_GLASS_PANE);
+            assertThat(shown(view, TOOLBAR + 4).getType())
+                    .as("mode icon: read-only").isEqualTo(Material.BOOK);
         } finally {
             view.close();
             bEditing.close();
@@ -209,7 +209,7 @@ class RemoteBagContentGUITest {
         assertThat(serverA.awaitUntil("the take-out is written",
                 () -> count(servers.storedPage(owner.getUniqueId(), PAGE), Material.DIAMOND) == 0)).isTrue();
 
-        editing.click(SharedDatabaseServers.TOOLBAR_SAVE_SLOT + 4); // column 8: close
+        editing.click(TOOLBAR + 2); // column 2: close
 
         assertThat(editing.isClosed()).as("the window is closed").isTrue();
         assertThat(serverA.awaitUntil("the claim is released",
@@ -233,7 +233,7 @@ class RemoteBagContentGUITest {
         assertThat(aView.isReadOnly()).as("precondition: A is read-only (B edits)").isTrue();
         String storedBefore = servers.storedRow(owner.getUniqueId(), PAGE).getContents();
 
-        aView.click(SharedDatabaseServers.TOOLBAR_SAVE_SLOT + 4); // close
+        aView.click(TOOLBAR + 2); // close
 
         assertThat(aView.isClosed()).as("the read-only window closed").isTrue();
         assertThat(servers.storedRow(owner.getUniqueId(), PAGE).getContents())

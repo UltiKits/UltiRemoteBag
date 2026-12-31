@@ -124,8 +124,11 @@ file is not repaired or overwritten. The removed `rows_per_page` key remains ign
 old values do not activate the new feature.
 
 The last window row is always buttons, never storage. Up to five content rows fit above it. At six
-content rows, use **Next content screen** and **Previous content screen** (toolbar columns 7 and 1)
-to move between slots 0–44 and 45–53 of the SAME bag page. Navigation keeps unsaved edits and the same
+content rows, use **Next content screen** and **Previous content screen** (zero-based toolbar columns 5 and 3)
+to move between slots 0–44 and 45–53 of the SAME bag page.
+The last row has Back on the left, Close in the third slot and Save on the right.
+A feather in the center means you can edit. A book and a read-only title mean you can only view the page.
+Navigation keeps unsaved edits and the same
 edit reservation; Save, close, `/bag save`, quit and module disable all save the whole page, not just
 its current screen. Unused cells on a final screen are protected fillers, not storage.
 

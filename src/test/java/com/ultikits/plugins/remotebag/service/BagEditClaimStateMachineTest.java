@@ -1261,11 +1261,12 @@ class BagEditClaimStateMachineTest {
             List<String> afterRefusal = messagesWithin(serverA, owner, 200L);
             assertThat(afterRefusal).contains("msg_save_failed", "msg_bag_redraw_failed");
             assertThat(editing.shown(SharedDatabaseServers.TOOLBAR_SAVE_SLOT).getType())
-                    .as("Save toolbar button switched to disabled red pane after failure")
-                    .isEqualTo(Material.RED_STAINED_GLASS_PANE);
-            assertThat(editing.shown(SharedDatabaseServers.TOOLBAR_SAVE_SLOT + 1).getType())
-                    .as("Mode indicator switched to red read-only pane after failure")
-                    .isEqualTo(Material.RED_STAINED_GLASS_PANE);
+                    .as("Save toolbar button switched to disabled gray dye after failure")
+                    .isEqualTo(Material.GRAY_DYE);
+            assertThat(editing.view().getTitle()).contains("bag_readonly");
+            assertThat(editing.shown(49).getType())
+                    .as("Mode indicator switched to read-only book after failure")
+                    .isEqualTo(Material.BOOK);
 
             // StoreAnswer.unknown(null) leaves LogRecord.getThrown() == null (no fake TimeoutException stack trace).
             assertThat(unknownAnswerRecords).isNotEmpty();
@@ -1479,7 +1480,7 @@ class BagEditClaimStateMachineTest {
         assertThat((Boolean) UltiRemoteBagTestHelper.getField(editing.gui, "editRightsLost"))
                 .as("W2 guard isFrozenOrEnded marked editRightsLost=true").isTrue();
         assertThat(editing.shown(SharedDatabaseServers.TOOLBAR_SAVE_SLOT).getType())
-                .as("W2 guard switched toolbar Save to disabled red pane").isEqualTo(Material.RED_STAINED_GLASS_PANE);
+                .as("W2 guard switched toolbar Save to disabled gray dye").isEqualTo(Material.GRAY_DYE);
         List<String> w2Msgs = drainPlayerMessages(owner);
         assertThat(w2Msgs)
                 .as("W2 guard marks frozen window read-only quietly without false storage-trouble promise")
@@ -1551,7 +1552,7 @@ class BagEditClaimStateMachineTest {
                 .isEqualTo(new ItemStack(Material.EMERALD));
         assertThat(editing.shown(SLOT)).isEqualTo(new ItemStack(Material.DIAMOND));
         assertThat(editing.shown(SharedDatabaseServers.TOOLBAR_SAVE_SLOT).getType())
-                .isEqualTo(Material.RED_STAINED_GLASS_PANE);
+                .isEqualTo(Material.GRAY_DYE);
         assertThat(count(owner.getInventory(), Material.EMERALD)).isZero();
 
         // Later renewal trouble must stay silent (no duplicate notice).
@@ -1784,7 +1785,7 @@ class BagEditClaimStateMachineTest {
         servers.live().getScheduler().performTicks(4L);
         serverA.runMainThread();
         assertThat(editing.shown(SharedDatabaseServers.TOOLBAR_SAVE_SLOT).getType())
-                .as("P3-1 switched toolbar Save to disabled red pane").isEqualTo(Material.RED_STAINED_GLASS_PANE);
+                .as("P3-1 switched toolbar Save to disabled gray dye").isEqualTo(Material.GRAY_DYE);
         List<String> gateMsgs = drainPlayerMessages(owner);
         assertThat(gateMsgs)
                 .as("P3-1: subsequent writeGateReleased(WRITTEN) emits no duplicate msg_bag_saved or msg_save_failed")

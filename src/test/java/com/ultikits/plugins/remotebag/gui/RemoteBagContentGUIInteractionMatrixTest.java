@@ -68,7 +68,7 @@ class RemoteBagContentGUIInteractionMatrixTest {
     private static final int STORED_SLOT = 1;
     private static final int EMPTY_SLOT = 0;
     private static final int TOOLBAR = 45;
-    private static final int REFRESH_SLOT = TOOLBAR + 3;
+    private static final int REFRESH_SLOT = TOOLBAR + 6;
     /** The viewer's own inventory, first slot of its second row (raw 54 in a 54-slot view). */
     private static final int OWN_SLOT = 54;
     private static final int OWN_INDEX = 9;
@@ -338,7 +338,7 @@ class RemoteBagContentGUIInteractionMatrixTest {
                 view.click(SharedDatabaseServers.TOOLBAR_SAVE_SLOT);
 
                 assertThat(view.shown(SharedDatabaseServers.TOOLBAR_SAVE_SLOT).getType())
-                        .as("the icon is still on its slot").isEqualTo(Material.RED_STAINED_GLASS_PANE);
+                        .as("the icon is still on its slot").isEqualTo(Material.GRAY_DYE);
                 assertThat(owner.getItemOnCursor().getType()).isEqualTo(Material.AIR);
                 assertThat(messages(owner)).contains("msg_cannot_save_readonly");
             } finally {

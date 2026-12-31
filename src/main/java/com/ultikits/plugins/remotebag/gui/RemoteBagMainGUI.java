@@ -147,9 +147,9 @@ public final class RemoteBagMainGUI {
         Text numericPay = label("dock_pay", quote.price);
         Text title = label("dock_purchase"), current = label("dock_balance"), remaining = label("dock_after");
         var plain = Choice.<Object>builder(purchase).theme(Theme.DARK).columns(2)
-                .addBody(bagText.text("bag_name", quote.page))
-                .addBody(bagText.text("lore_price", formatted))
-                .addBody(bagText.text("lore_balance", EconomyUtils.format(balance)))
+                .addBody(bag)
+                .addBody(label("lore_price", formatted))
+                .addBody(label("lore_balance", EconomyUtils.format(balance)))
                 .option(false, label("btn_back")).option(true, purchase).build();
         return DockPanel.page(purchase, plain, scope -> {
             var p = new DockPanel<Object>(scope, 288, 144);
@@ -188,7 +188,8 @@ public final class RemoteBagMainGUI {
         int width = compact ? 142 : 288;
         Text title = label("gui_main_title", player.getName()), close = label("gui_close");
         Text status = state.status == null ? bagText.text(count == 1 ? "list_count_one" : "list_count", count) : state.status;
-        var plain = Choice.<Object>builder(title).theme(Theme.DARK).columns(2).addBody(status).cancel(close);
+        var plain = Choice.<Object>builder(title).theme(Theme.DARK).columns(2)
+                .addBody(status instanceof Text.Literal ? status : bagText.panel(player, status)).cancel(close);
         List<UiComponent<Object>> cards = new ArrayList<>();
         for (int i = start; i < Math.min(current * SIZE, count); i++) {
             int page = state.pages.get(i);
@@ -198,7 +199,7 @@ public final class RemoteBagMainGUI {
             Text name = label("bag_name", page), quantity = label(items == 1 ? "dock_items_one" : "dock_items", items);
             Text free = used == capacity ? label("dock_full") : label("dock_free", capacity - used);
             var action = new Open(page);
-            plain.option(ChoiceOption.builder((Object) action, name).detail(usage).tooltip(usage)
+            plain.option(ChoiceOption.builder((Object) action, name).detail(bagText.panel(player, usage)).tooltip(usage)
                     .icon(UiIcon.item(Material.BUNDLE)).build());
             cards.add(scope -> {
                 var c = new DockPanel<Object>(scope, width, 24);
@@ -229,7 +230,7 @@ public final class RemoteBagMainGUI {
             Text detail = price == null ? bagText.text("list_free") : shortfall ?
                     bagText.text("lore_insufficient_balance") : bagText.text("lore_price", EconomyUtils.format(price));
             var action = new Add(next, price);
-            plain.option(ChoiceOption.builder((Object) action, name).detail(detail).tooltip(detail)
+            plain.option(ChoiceOption.builder((Object) action, name).detail(bagText.panel(player, detail)).tooltip(detail)
                     .icon(UiIcon.item(shortfall ? Material.BARRIER : Material.EMERALD)).build());
             Text amount = price == null ? label("list_free") : money(price);
             Text description = shortfall ? label("dock_short") : label("dock_new", config.getPageCapacity());

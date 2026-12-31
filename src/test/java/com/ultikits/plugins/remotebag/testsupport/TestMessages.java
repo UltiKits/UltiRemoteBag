@@ -47,6 +47,10 @@ public final class TestMessages implements Messages {
         this.plainChannel = identity;
     }
 
+    public void override(String key, String template) {
+        catalogue.put(key, template);
+    }
+
     private static boolean keysOnly(String code) {
         return "keys".equals(code) || "identity".equals(code);
     }

@@ -111,14 +111,14 @@ public final class RemoteBagContentGUI {
 
     /** Content slots on one screen: every row of the window but the toolbar row, at most five rows of nine. */
     private static final int SLOTS_PER_SCREEN = RemoteBagConfig.PAGE_CAPACITY;
-    /** The toolbar row's columns, laid out as 6.x laid them out. */
+    /** The toolbar row's columns (zero-based). */
     private static final int BACK_COLUMN = 0;
-    private static final int PREVIOUS_COLUMN = 1;
-    private static final int REFRESH_COLUMN = 3;
-    private static final int SAVE_COLUMN = 4;
-    private static final int MODE_COLUMN = 5;
-    private static final int NEXT_COLUMN = 7;
-    private static final int CLOSE_COLUMN = 8;
+    private static final int CLOSE_COLUMN = 2;
+    private static final int PREVIOUS_COLUMN = 3;
+    private static final int MODE_COLUMN = 4;
+    private static final int NEXT_COLUMN = 5;
+    private static final int REFRESH_COLUMN = 6;
+    private static final int SAVE_COLUMN = 8;
     /**
      * How long a close, a Save or {@code /bag save} waits for the page's write. This is 6.x's main-thread
      * deadline for a save, kept: what does not answer in that time becomes a write the claim service keeps and
@@ -655,7 +655,8 @@ public final class RemoteBagContentGUI {
                 setIcon(grid, GridSlot.of(toolbar, column), GridItem.of(glass(Material.GRAY_STAINED_GLASS_PANE)));
             }
         }
-        setIcon(grid, GridSlot.of(toolbar, BACK_COLUMN), GridItem.of(ItemSpec.builder(Material.YELLOW_STAINED_GLASS_PANE)
+        Material back = effectiveCapacity > slotsPerScreen ? Material.OAK_DOOR : Material.ARROW;
+        setIcon(grid, GridSlot.of(toolbar, BACK_COLUMN), GridItem.of(ItemSpec.builder(back)
                 .name(bagText.text("btn_back"))
                 .lore(List.of(bagText.text("lore_back_to_main"))).build(), click -> backToMainPage()));
         setIcon(grid, GridSlot.of(toolbar, PREVIOUS_COLUMN), screenButton(-1));
@@ -664,7 +665,7 @@ public final class RemoteBagContentGUI {
                 ? refreshButton() : GridItem.of(glass(Material.GRAY_STAINED_GLASS_PANE)));
         setIcon(grid, GridSlot.of(toolbar, SAVE_COLUMN), saveButton());
         setIcon(grid, GridSlot.of(toolbar, MODE_COLUMN), modeIndicator());
-        setIcon(grid, GridSlot.of(toolbar, CLOSE_COLUMN), GridItem.of(ItemSpec.builder(Material.RED_STAINED_GLASS_PANE)
+        setIcon(grid, GridSlot.of(toolbar, CLOSE_COLUMN), GridItem.of(ItemSpec.builder(Material.BARRIER)
                 .name(bagText.text("btn_close"))
                 .lore(List.of(bagText.text("lore_close_save"))).build(), click -> closeButtonClicked()));
         return grid.build();
@@ -702,7 +703,7 @@ public final class RemoteBagContentGUI {
     /** The editor's Save button; read-only windows get the disabled one, which says why it cannot save. */
     private GridItem saveButton() {
         if (!isEditable()) {
-            ItemSpec disabled = ItemSpec.builder(Material.RED_STAINED_GLASS_PANE)
+            ItemSpec disabled = ItemSpec.builder(Material.GRAY_DYE)
                     .name(bagText.text("btn_save_disabled"))
                     .lore(List.of(bagText.text("lore_readonly_hint1"), bagText.text("lore_readonly_hint2"),
                             bagText.text("lore_readonly_hint3"), bagText.text("lore_readonly_hint4"))).build();
@@ -720,11 +721,11 @@ public final class RemoteBagContentGUI {
     /** The mode the page is in, as 6.x showed it: an edit window that lost its claim says read-only. */
     private GridItem modeIndicator() {
         if (isEditable()) {
-            return GridItem.of(ItemSpec.builder(Material.LIME_STAINED_GLASS_PANE)
+            return GridItem.of(ItemSpec.builder(Material.FEATHER)
                     .name(bagText.text("mode_edit"))
                     .lore(List.of(bagText.text("lore_edit_mode"))).build());
         }
-        return GridItem.of(ItemSpec.builder(Material.RED_STAINED_GLASS_PANE)
+        return GridItem.of(ItemSpec.builder(Material.BOOK)
                 .name(bagText.text("mode_readonly"))
                 .lore(List.of(bagText.text("lore_readonly_mode1"), bagText.text("lore_readonly_mode2"))).build());
     }

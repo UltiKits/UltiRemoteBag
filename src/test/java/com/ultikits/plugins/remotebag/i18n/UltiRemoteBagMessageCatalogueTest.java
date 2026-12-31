@@ -52,6 +52,29 @@ class UltiRemoteBagMessageCatalogueTest {
 
     /** The catalogue languages this module ships. */
     private static final List<String> LANGUAGES = List.of("en", "zh");
+
+    @Test
+    void customChestTitlesKeepTheirWordsAndColors() {
+        var messages = com.ultikits.plugins.remotebag.testsupport.TestMessages.forCode("en");
+        var text = com.ultikits.plugins.remotebag.testsupport.BagTexts.with(messages);
+        for (String name : List.of("bag_name", "gui.title.bag_readonly")) {
+            messages.override(BagKeys.key(name), "<aqua>Vault <page>");
+            var title = messages.render(text.text(name, 7), java.util.Locale.ENGLISH);
+            assertThat(title.color()).isEqualTo(net.kyori.adventure.text.format.NamedTextColor.AQUA);
+            assertThat(net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText()
+                    .serialize(title)).isEqualTo("Vault 7");
+        }
+    }
+
+    @Test
+    void chestTitlesUseDarkInkInBothLanguages() {
+        for (String language : LANGUAGES) {
+            for (String key : List.of("remotebag.bag_name", "remotebag.gui.title.bag_readonly")) {
+                assertThat(CatalogueText.template(language, key)).startsWith("<#243651>").endsWith("<#36465A>#<page>");
+            }
+        }
+    }
+
     /** A {@code bagText.text/send/log("name", ...)} call site. */
     private static final Pattern CALL_SITE =
             Pattern.compile("bagText\\.(?:text|send|log)\\(\\s*\"([a-z0-9_.]+)\"");

@@ -90,7 +90,7 @@ public final class SharedDatabaseServers {
 
     public static final int PAGE_SIZE = RemoteBagConfig.PAGE_CAPACITY;
     /** Bottom row slot 4 -- the Save icon in edit mode. */
-    public static final int TOOLBAR_SAVE_SLOT = 49;
+    public static final int TOOLBAR_SAVE_SLOT = 53;
     /** The real-time deadline of one storage call in these tests, in milliseconds. */
     public static final long CALL_DEADLINE_MILLIS = 300L;
     /**
