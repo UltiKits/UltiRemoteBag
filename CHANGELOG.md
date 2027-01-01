@@ -9,13 +9,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Requires UltiTools-API 7.15.0 or later. To upgrade from 5.1.0, stop the server, replace the JAR and restart.
 
-- Without the resource pack, the bag list shows the integer price beside the bag number. Hover for the full purchase text, formatted price and any insufficient balance warning. Long usage counts also keep their full wording on hover. Existing message keys still apply. The panel and confirmation page are unchanged.
+- Without the resource pack, the bag list shows the integer price beside the bag number. If funds are low, the warning replaces the price when it fits. Longer warnings use `!` beside the number and keep the price visible when possible. Hover for the full offer, formatted price and warning with their original colors and line breaks. Long usage counts also keep their full wording on hover. Existing message keys still apply. The panel and confirmation page are unchanged.
 
 ### 中文
 
 需要 UltiTools-API 7.15.0 或更高版本。从 5.1.0 升级时，停服替换 JAR 后重启即可。
 
-- 无材质包时，背包列表在编号旁显示整数价格。悬停可查看完整购买说明、带货币格式的价格和余额不足提示。用量文字过长时也可悬停查看全文。原有文案键继续生效，材质包面板和购买确认页不变。
+- 无材质包时，背包列表在编号旁显示整数价格。余额不足时，编号旁优先显示余额不足提示。提示过长时改用 `!`，并尽量保留价格。悬停可查看完整购买说明、格式化价格和提示，保留原有颜色及换行。用量文字过长时也可悬停查看全文。原有文案键继续生效，材质包面板和购买确认页不变。
 
 ## [5.1.0] - 2027-01-01
 

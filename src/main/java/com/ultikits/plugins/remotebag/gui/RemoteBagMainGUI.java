@@ -180,23 +180,29 @@ public final class RemoteBagMainGUI {
     private static boolean fits(String name, String detail) {
         return (name + " · " + detail).codePoints().map(c -> switch (c) {
             case ' ', 't' -> 4;
-            case 'i', '.', ':' -> 2;
+            case 'i', '.', ':', '·' -> 2;
             case 'l' -> 3;
             default -> c > 255 ? 9 : 6;
         }).sum() <= 142;
     }
 
-    private ChoiceOption<Object> paidOption(Add action, String title, Text price, boolean shortfall) {
+    private ChoiceOption<Object> paidOption(Add action, Text name, Text price, boolean shortfall) {
         String number = "#" + action.page;
         String amount = action.price.toString();
-        String hint = title + "\n" + bagText.panelLine(player, price);
+        String title = number;
+        Text hint;
         if (shortfall) {
-            hint += "\n" + bagText.panelLine(player, bagText.text("lore_insufficient_balance"));
-            title = "! " + title;
-            number = "! " + number;
+            Text warning = bagText.text("lore_insufficient_balance");
+            hint = bagText.tooltip(player, name, price, warning);
+            String message = bagText.panelLine(player, warning);
+            if (fits(number, message)) amount = message;
+            else title = "! " + number;
+        } else {
+            hint = bagText.tooltip(player, name, price);
+            title = bagText.panelLine(player, name);
+            if (!title.contains(Integer.toString(action.page)) || !fits(title, amount)) title = number;
         }
-        if (!title.contains(Integer.toString(action.page)) || !fits(title, amount)) title = number;
-        var option = ChoiceOption.builder((Object) action, Text.plain(title)).tooltip(Text.plain(hint))
+        var option = ChoiceOption.builder((Object) action, Text.plain(title)).tooltip(hint)
                 .icon(UiIcon.item(shortfall ? Material.BARRIER : Material.EMERALD));
         if (fits(title, amount)) option.detail(Text.plain(amount));
         return option.build();
@@ -260,8 +266,7 @@ public final class RemoteBagMainGUI {
                 plain.option(ChoiceOption.builder((Object) action, label("create_button"))
                         .detail(bagText.panel(player, detail)).tooltip(detail).icon(UiIcon.item(Material.EMERALD)).build());
             } else {
-                String name = bagText.panelLine(player, bagText.text(
-                        shortfall ? "gui.button.purchase_no" : "gui.button.purchase_yes", next));
+                Text name = bagText.text(shortfall ? "gui.button.purchase_no" : "gui.button.purchase_yes", next);
                 plain.option(paidOption(action, name, detail, shortfall));
             }
             Text amount = price == null ? label("list_free") : money(price);
