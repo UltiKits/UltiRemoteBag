@@ -6,6 +6,8 @@ import com.ultikits.ultitools.text.Arg;
 import com.ultikits.ultitools.text.Messages;
 import com.ultikits.ultitools.text.Text;
 import net.kyori.adventure.audience.Audience;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.JoinConfiguration;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 
 import java.util.List;
@@ -29,8 +31,17 @@ public class BagText {
 
     /** Draw one line in the panel theme, keeping the original for hints and plain dialogs. */
     public Text panel(Audience viewer, Text source) {
+        return Text.plain(panelLine(viewer, source));
+    }
+
+    public Text tooltip(Audience viewer, Text... lines) {
+        return Text.literal(Component.join(JoinConfiguration.newlines(),
+                java.util.Arrays.stream(lines).map(line -> messages.render(line, viewer)).toList()));
+    }
+
+    public String panelLine(Audience viewer, Text source) {
         String line = PlainTextComponentSerializer.plainText().serialize(messages.render(source, viewer));
-        return Text.plain(LEGACY_STYLE.matcher(line).replaceAll("").replaceAll("\\R", " "));
+        return LEGACY_STYLE.matcher(line).replaceAll("").replaceAll("\\R", " ");
     }
 
     @Autowired

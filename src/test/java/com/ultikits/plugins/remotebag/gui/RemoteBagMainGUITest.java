@@ -635,6 +635,78 @@ class RemoteBagMainGUITest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"en,true", "zh,true", "en,false", "zh,false"})
+    void plainListFitsVanillaButtons(String code, boolean affordable) {
+        var economy = mockEconomy(affordable ? 2_000_000 : 0);
+        Plugin vault = registerVaultEconomy(economy);
+        try {
+            servers.config().setEconomyEnabled(true);
+            var bags = mock(com.ultikits.plugins.remotebag.service.RemoteBagService.class);
+            when(bags.getPlayerMaxPages(owner)).thenReturn(99);
+            when(bags.calculatePrice(99)).thenReturn(1234567);
+            when(bags.getItemCount(owner.getUniqueId(), 98)).thenReturn(2880);
+            when(bags.getStackCount(owner.getUniqueId(), 98)).thenReturn(45);
+            var messages = TestMessages.forCode(code);
+            var page = new RemoteBagMainGUI(owner, serverA.plugin, bags, serverA.lockService,
+                    servers.config(), ui, scheduler, BagTexts.with(messages));
+            var layout = (Layout<?>) page.view(new RemoteBagMainGUI.State(1, List.of(98), null, null));
+            var options = ((Choice<?>) layout.fallback()).options();
+            java.util.function.Function<Text, String> read = text ->
+                    net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText()
+                            .serialize(messages.render(text, owner));
+            assertThat(options).hasSize(2);
+            var checks = new org.assertj.core.api.SoftAssertions();
+            for (var option : options) {
+                String line = read.apply(option.label()) +
+                        (option.detail() == null ? "" : " · " + read.apply(option.detail()));
+                // Two-column dialog: 150 px minus 4 px on either side. Vanilla advances,
+                // rounding full-width glyphs up for a conservative bound.
+                int width = line.codePoints().map(c -> switch (c) {
+                    case ' ', 't' -> 4;
+                    case 'i', '.', ':', '·' -> 2;
+                    case 'l' -> 3;
+                    default -> c > 255 ? 9 : 6;
+                }).sum();
+                checks.assertThat(width).as(line).isLessThanOrEqualTo(142);
+                String tip = option.tooltip() == null ? "" : read.apply(option.tooltip());
+                if (option.value() instanceof RemoteBagMainGUI.Add) {
+                    checks.assertThat(line).contains("#99", affordable ? "1234567" :
+                            code.equals("en") ? "Insufficient balance" : "余额不足");
+                    checks.assertThat(tip).contains(code.equals("en") ? "Buy New Bag #99" : "购买新背包 #99", "1234567.0");
+                    if (!affordable) checks.assertThat(tip).contains(code.equals("en") ? "Insufficient balance" : "余额不足");
+                } else {
+                    checks.assertThat(line).contains("#98", "2880", "45/45");
+                    checks.assertThat(tip).contains("2880", "45/45");
+                }
+            }
+            if (code.equals("en")) {
+                when(bags.getItemCount(owner.getUniqueId(), 1)).thenReturn(5, 0);
+                when(bags.getStackCount(owner.getUniqueId(), 1)).thenReturn(2, 0);
+                for (int rows : List.of(6, 1)) {
+                    servers.config().setContentRows(rows);
+                    var list = (Layout<?>) page.view(new RemoteBagMainGUI.State(1, List.of(1), null, null));
+                    checks.assertThat(read.apply(((Choice<?>) list.fallback()).options().getFirst().detail()))
+                            .endsWith(rows == 6 ? "2/54 slots" : "0/9 slots");
+                }
+            }
+            String custom = "A very long custom purchase description for bag #<page>";
+            messages.override("remotebag.gui.button.purchase_" + (affordable ? "yes" : "no"), custom);
+            messages.override("remotebag.gui.lore.price", "<red>Cost in credits: <price>\nsecond");
+            messages.override("remotebag.gui.lore.insufficient_balance", "Insufficient balance to buy this new bag");
+            var customLayout = (Layout<?>) page.view(new RemoteBagMainGUI.State(1, List.of(98), null, null));
+            var offer = ((Choice<?>) customLayout.fallback()).options().getLast();
+            checks.assertThat(read.apply(offer.label())).isEqualTo(affordable ? "#99" : "! #99");
+            checks.assertThat(read.apply(offer.detail())).isEqualTo("1234567");
+            checks.assertThat(read.apply(offer.tooltip())).contains(custom.replace("<page>", "99"), "Cost in credits: 1234567.0\nsecond");
+            checks.assertThat(messages.render(offer.tooltip(), owner).children())
+                    .anyMatch(c -> net.kyori.adventure.text.format.NamedTextColor.RED.equals(c.color()));
+            checks.assertAll();
+        } finally {
+            unregisterVaultEconomy(vault);
+        }
+    }
+
     @Test
     void darkListAndConfirmationUseThemeLabelsAndDrawableIcons() {
         servers.config().setDefaultPages(2);
