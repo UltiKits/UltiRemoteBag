@@ -175,6 +175,33 @@ public final class RemoteBagMainGUI {
         });
     }
 
+    // Two columns use vanilla 150 px buttons. Allow four pixels of padding per side.
+    // Bound the advances of the shipped labels, including the separator added by Choice.
+    private static boolean fits(String name, String detail) {
+        return (name + " · " + detail).codePoints().map(c -> switch (c) {
+            case ' ', 't' -> 4;
+            case 'i', '.', ':' -> 2;
+            case 'l' -> 3;
+            default -> c > 255 ? 9 : 6;
+        }).sum() <= 142;
+    }
+
+    private ChoiceOption<Object> paidOption(Add action, String title, Text price, boolean shortfall) {
+        String number = "#" + action.page;
+        String amount = action.price.toString();
+        String hint = title + "\n" + bagText.panelLine(player, price);
+        if (shortfall) {
+            hint += "\n" + bagText.panelLine(player, bagText.text("lore_insufficient_balance"));
+            title = "! " + title;
+            number = "! " + number;
+        }
+        if (!title.contains(Integer.toString(action.page)) || !fits(title, amount)) title = number;
+        var option = ChoiceOption.builder((Object) action, Text.plain(title)).tooltip(Text.plain(hint))
+                .icon(UiIcon.item(shortfall ? Material.BARRIER : Material.EMERALD));
+        if (fits(title, amount)) option.detail(Text.plain(amount));
+        return option.build();
+    }
+
     UiIntent<?> view(State state) {
         if (state.quote != null) return confirmation(state.quote);
         int count = state.pages.size();
@@ -199,7 +226,9 @@ public final class RemoteBagMainGUI {
             Text name = label("bag_name", page), quantity = label(items == 1 ? "dock_items_one" : "dock_items", items);
             Text free = used == capacity ? label("dock_full") : label("dock_free", capacity - used);
             var action = new Open(page);
-            plain.option(ChoiceOption.builder((Object) action, name).detail(bagText.panel(player, usage)).tooltip(usage)
+            String counts = bagText.panelLine(player, usage);
+            if (!fits(bagText.panelLine(player, name), counts)) counts = items + " · " + used + "/" + capacity;
+            plain.option(ChoiceOption.builder((Object) action, name).detail(Text.plain(counts)).tooltip(usage)
                     .icon(UiIcon.item(Material.BUNDLE)).build());
             cards.add(scope -> {
                 var c = new DockPanel<Object>(scope, width, 24);
@@ -225,13 +254,16 @@ public final class RemoteBagMainGUI {
         if (offer && current == screens) {
             Integer price = paid() ? bagService.calculatePrice(next) : null;
             boolean shortfall = price != null && EconomyUtils.getBalance(player) < price;
-            Text name = price == null ? label("create_button") :
-                    label(shortfall ? "gui.button.purchase_no" : "gui.button.purchase_yes", next);
-            Text detail = price == null ? bagText.text("list_free") : shortfall ?
-                    bagText.text("lore_insufficient_balance") : bagText.text("lore_price", EconomyUtils.format(price));
+            Text detail = price == null ? bagText.text("list_free") : bagText.text("lore_price", EconomyUtils.format(price));
             var action = new Add(next, price);
-            plain.option(ChoiceOption.builder((Object) action, name).detail(bagText.panel(player, detail)).tooltip(detail)
-                    .icon(UiIcon.item(shortfall ? Material.BARRIER : Material.EMERALD)).build());
+            if (price == null) {
+                plain.option(ChoiceOption.builder((Object) action, label("create_button"))
+                        .detail(bagText.panel(player, detail)).tooltip(detail).icon(UiIcon.item(Material.EMERALD)).build());
+            } else {
+                String name = bagText.panelLine(player, bagText.text(
+                        shortfall ? "gui.button.purchase_no" : "gui.button.purchase_yes", next));
+                plain.option(paidOption(action, name, detail, shortfall));
+            }
             Text amount = price == null ? label("list_free") : money(price);
             Text description = shortfall ? label("dock_short") : label("dock_new", config.getPageCapacity());
             Text heading = label(price == null ? "dock_create" : "dock_buy", next);

@@ -29,8 +29,12 @@ public class BagText {
 
     /** Draw one line in the panel theme, keeping the original for hints and plain dialogs. */
     public Text panel(Audience viewer, Text source) {
+        return Text.plain(panelLine(viewer, source));
+    }
+
+    public String panelLine(Audience viewer, Text source) {
         String line = PlainTextComponentSerializer.plainText().serialize(messages.render(source, viewer));
-        return Text.plain(LEGACY_STYLE.matcher(line).replaceAll("").replaceAll("\\R", " "));
+        return LEGACY_STYLE.matcher(line).replaceAll("").replaceAll("\\R", " ");
     }
 
     @Autowired

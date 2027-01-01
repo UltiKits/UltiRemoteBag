@@ -654,6 +654,11 @@ new RemoteBagContentGUI(player, ownerUuid, pageNum,
 
 ## 📝 更新日志
 
+### v5.1.1 (2027-01-01)
+
+- 无材质包时，背包列表会缩短购买按钮和过长的用量文字。悬停可查看完整说明和价格。
+- Without the pack, the bag list shortens purchase labels and oversized usage counts. Hover for the full description and price.
+
 ### v5.1.0 (2027-01-01)
 
 - 背包底栏的「关闭」移至左起第三格，「保存」移至最右侧。背包默认标题改用深色。详见[更新日志](CHANGELOG.md#510---2027-01-01)。
