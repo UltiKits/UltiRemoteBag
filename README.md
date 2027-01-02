@@ -654,6 +654,11 @@ new RemoteBagContentGUI(player, ownerUuid, pageNum,
 
 ## 📝 更新日志
 
+### v5.1.2 (2027-01-02)
+
+- `/bag list <玩家>` 每页的统计和 `/bag help` 全文现在按执行命令的玩家的语言显示。
+- Each page’s counts in `/bag list <player>` and all of `/bag help` now use the sender’s language.
+
 ### v5.1.1 (2027-01-01)
 
 - 无材质包时，背包列表会缩短购买按钮和过长的用量文字。悬停可查看完整说明和价格。

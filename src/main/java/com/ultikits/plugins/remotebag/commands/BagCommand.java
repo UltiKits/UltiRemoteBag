@@ -437,7 +437,7 @@ public class BagCommand extends BaseCommandExecutor {
                 int itemCount = bagService.getItemCount(targetUuid, pageNum);
                 int stackCount = bagService.getStackCount(targetUuid, pageNum);
                 admin.sendMessage(ChatColor.YELLOW + "  #" + pageNum + ChatColor.WHITE + " - " +
-                        bagText.log("items_stacks", String.valueOf(itemCount), String.valueOf(stackCount)));
+                        bagText.plain(admin, "items_stacks", String.valueOf(itemCount), String.valueOf(stackCount)));
             }
         }
         bagText.send(admin, "total_bags", String.valueOf(pages.size()));
@@ -450,32 +450,27 @@ public class BagCommand extends BaseCommandExecutor {
     protected void handleHelp(CommandSender sender) {
         if (sender instanceof Player) {
             Player player = (Player) sender;
-            player.sendMessage(ChatColor.GOLD + "=== UltiRemoteBag " + bagText.log("help_title") + " ===");
-            player.sendMessage(ChatColor.YELLOW + "/bag" + ChatColor.WHITE + " - " + bagText.log("help_open"));
-            player.sendMessage(ChatColor.YELLOW + "/bag <" + bagText.log("page") + ">" + ChatColor.WHITE + " - " + bagText.log("help_open_page"));
-            player.sendMessage(ChatColor.YELLOW + "/bag save" + ChatColor.WHITE + " - " + bagText.log("help_save"));
+            String pageLabel = bagText.plain(player, "page");
+            player.sendMessage(ChatColor.GOLD + "=== UltiRemoteBag " + bagText.plain(player, "help_title") + " ===");
+            player.sendMessage(ChatColor.YELLOW + "/bag" + ChatColor.WHITE + " - " + bagText.plain(player, "help_open"));
+            player.sendMessage(ChatColor.YELLOW + "/bag <" + pageLabel + ">" + ChatColor.WHITE + " - " + bagText.plain(player, "help_open_page"));
+            player.sendMessage(ChatColor.YELLOW + "/bag save" + ChatColor.WHITE + " - " + bagText.plain(player, "help_save"));
             
             if (player.hasPermission("ultibag.admin.see")) {
+                String playerLabel = bagText.plain(player, "player");
                 player.sendMessage("");
-                player.sendMessage(ChatColor.RED + "=== " + bagText.log("admin_commands") + " ===");
-                player.sendMessage(ChatColor.YELLOW + "/bag see <" + bagText.log("player") + "> [" + bagText.log("page") + "]" + 
-                        ChatColor.WHITE + " - " + bagText.log("help_see"));
-                player.sendMessage(ChatColor.YELLOW + "/bag create <" + bagText.log("player") + ">" + 
-                        ChatColor.WHITE + " - " + bagText.log("help_create"));
-                player.sendMessage(ChatColor.YELLOW + "/bag delete <" + bagText.log("player") + "> <" + bagText.log("page") + ">" + 
-                        ChatColor.WHITE + " - " + bagText.log("help_delete"));
-                player.sendMessage(ChatColor.YELLOW + "/bag clear <" + bagText.log("player") + "> <" + bagText.log("page") + ">" + 
-                        ChatColor.WHITE + " - " + bagText.log("help_clear"));
-                player.sendMessage(ChatColor.YELLOW + "/bag list <" + bagText.log("player") + ">" + 
-                        ChatColor.WHITE + " - " + bagText.log("help_list"));
+                player.sendMessage(ChatColor.RED + "=== " + bagText.plain(player, "admin_commands") + " ===");
+                player.sendMessage(ChatColor.YELLOW + "/bag see <" + playerLabel + "> [" + pageLabel + "]" +
+                        ChatColor.WHITE + " - " + bagText.plain(player, "help_see"));
+                player.sendMessage(ChatColor.YELLOW + "/bag create <" + playerLabel + ">" +
+                        ChatColor.WHITE + " - " + bagText.plain(player, "help_create"));
+                player.sendMessage(ChatColor.YELLOW + "/bag delete <" + playerLabel + "> <" + pageLabel + ">" +
+                        ChatColor.WHITE + " - " + bagText.plain(player, "help_delete"));
+                player.sendMessage(ChatColor.YELLOW + "/bag clear <" + playerLabel + "> <" + pageLabel + ">" +
+                        ChatColor.WHITE + " - " + bagText.plain(player, "help_clear"));
+                player.sendMessage(ChatColor.YELLOW + "/bag list <" + playerLabel + ">" +
+                        ChatColor.WHITE + " - " + bagText.plain(player, "help_list"));
             }
         }
-    }
-    
-    /**
-     * i18n 快捷方法
-     */
-    private String log(String key, Object... values) {
-        return bagText.log(key, values);
     }
 }

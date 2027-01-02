@@ -5,6 +5,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 本文件记录本项目的所有重要更改，格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 
+## [5.1.2] - 2027-01-02
+
+Requires UltiTools-API 7.15.0 or later. To upgrade from 5.1.1, stop the server, replace the JAR and restart.
+
+- The item and slot counts on each line of `/bag list <player>` now use the administrator's language. The headings, argument labels and descriptions in `/bag help` also follow the reader's language.
+
+### 中文
+
+需要 UltiTools-API 7.15.0 或更高版本。从 5.1.1 升级时，停服替换 JAR 后重启即可。
+
+- `/bag list <玩家>` 每页的物品数和槽位数现在按管理员的语言显示。`/bag help` 的标题、参数名和说明也会跟随查看帮助的玩家的语言。
+
 ## [5.1.1] - 2027-01-01
 
 Requires UltiTools-API 7.15.0 or later. To upgrade from 5.1.0, stop the server, replace the JAR and restart.
