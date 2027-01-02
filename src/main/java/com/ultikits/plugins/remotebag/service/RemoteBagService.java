@@ -24,7 +24,11 @@ import org.yaml.snakeyaml.nodes.Node;
 import org.yaml.snakeyaml.nodes.NodeTuple;
 import org.yaml.snakeyaml.nodes.ScalarNode;
 import org.yaml.snakeyaml.nodes.Tag;
+import org.yaml.snakeyaml.reader.StreamReader;
 import org.yaml.snakeyaml.representer.Representer;
+import org.yaml.snakeyaml.scanner.ScannerImpl;
+import org.yaml.snakeyaml.tokens.ScalarToken;
+import org.yaml.snakeyaml.tokens.Token;
 import org.yaml.snakeyaml.DumperOptions;
 
 import java.io.StringReader;
@@ -549,7 +553,50 @@ public class RemoteBagService {
                 yaml.set("items." + i, items[i]);
             }
         }
-        return yaml.saveToString();
+        return storageYaml(yaml.saveToString());
+    }
+
+    /**
+     * MySQL tables created by UltiTools-API through 7.7.1 can store only three-byte UTF-8.
+     * YAML interprets escapes only in double quotes. Requote just the affected scalars so the
+     * bytes of every other slot stay identical to those measured separately by PageRoom.
+     */
+    static String storageYaml(String text) {
+        if (text.codePoints().noneMatch(Character::isSupplementaryCodePoint)) {
+            return text;
+        }
+        LoaderOptions input = new LoaderOptions();
+        input.setCodePointLimit(Integer.MAX_VALUE);
+        ScannerImpl scanner = new ScannerImpl(new StreamReader(text), input);
+        DumperOptions output = new DumperOptions();
+        output.setDefaultScalarStyle(DumperOptions.ScalarStyle.DOUBLE_QUOTED);
+        output.setSplitLines(false);
+        Yaml quotes = new Yaml(output);
+        StringBuilder result = new StringBuilder(text.length());
+        int offset = 0;
+        int points = 0;
+        while (!scanner.checkToken(Token.ID.StreamEnd)) {
+            if (scanner.getToken() instanceof ScalarToken scalar
+                    && scalar.getValue().codePoints().anyMatch(Character::isSupplementaryCodePoint)) {
+                // SnakeYAML marks count code points, whereas substring offsets count UTF-16 units.
+                int start = text.offsetByCodePoints(offset, scalar.getStartMark().getIndex() - points);
+                result.append(text, offset, start);
+                points = scalar.getEndMark().getIndex();
+                offset = text.offsetByCodePoints(start, points - scalar.getStartMark().getIndex());
+                String quoted = quotes.dump(scalar.getValue()).stripTrailing();
+                quoted.codePoints().forEach(cp -> {
+                    if (Character.isSupplementaryCodePoint(cp)) {
+                        result.append("\\U").append(HexFormat.of().withUpperCase().toHexDigits(cp));
+                    } else {
+                        result.append((char) cp);
+                    }
+                });
+                if (text.charAt(offset - 1) == '\n') {
+                    result.append('\n'); // A block scalar owns its final line break.
+                }
+            }
+        }
+        return result.append(text, offset, text.length()).toString();
     }
     
     private PageRead decodePage(UUID owner, int page, RemoteBagData row) {

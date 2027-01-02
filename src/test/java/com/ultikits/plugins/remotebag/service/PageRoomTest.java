@@ -207,6 +207,94 @@ class PageRoomTest {
     }
 
     @Test
+    void fourByteCharactersInNestedYaml() {
+        String text = """
+                items:
+                  中文: 中文
+                  lore: [plain😀, 'it''s 𠀀', "📖", '\\U0001F600😀']
+                  book: |-
+                    中文😀
+                    second line
+                  container:
+                    - {name: 😀😀, count: 2}
+                """;
+        String stored = RemoteBagService.storageYaml(text);
+        assertThat(stored).contains("中文: 中文", "\\U0001F600", "\\U00020000").doesNotContain("😀", "𠀀", "📖");
+        Yaml yaml = new Yaml();
+        assertThat(yaml.<Object>load(stored)).isEqualTo(yaml.<Object>load(text));
+        assertThat(RemoteBagService.storageYaml(stored)).isEqualTo(stored);
+    }
+
+    @Test
+    void exactByteLimitIncludesFourByteEscapes() {
+        limited();
+        ItemStack[] page = LargePageTest.nearlyFullPage();
+        PageRead read = stored(service.serializePage(page));
+        PageRoom room = new PageRoom(service, slot -> read.getItems()[slot]);
+        ItemStack item = new ItemStack(Material.PAPER);
+        ItemMeta meta = item.getItemMeta();
+        page[15] = item;
+        String name = "中文😀";
+        meta.setDisplayName(name);
+        item.setItemMeta(meta);
+        int gap = LIMIT - PageRoom.bytes(service.serializePage(page));
+        for (int excess : new int[] {1, 0}) {
+            meta.setDisplayName(name + "x".repeat(gap + excess));
+            item = item.clone();
+            item.setItemMeta(meta);
+            page[15] = item;
+            String text = service.encodePage(page, read);
+            assertThat(text).contains("中文", "\\U0001F600");
+            assertThat(PageRoom.bytes(text)).isEqualTo(LIMIT + excess);
+            assertThat(room.holds(15, item, read)).isEqualTo(excess == 0);
+        }
+    }
+
+    @Test
+    void compactPageKeepsFourByteEscapes() {
+        limited();
+        ItemStack[] page = new ItemStack[54];
+        page[2] = big(Material.PAPER, 10_000, 1);
+        ItemMeta meta = page[2].getItemMeta();
+        meta.setDisplayName("中文😀");
+        page[2].setItemMeta(meta);
+        StringBuilder text = new StringBuilder(service.serializePage(page).replace("  '2':\n", "  '2': &a\n"));
+        for (int slot = 3; slot <= 10; slot++) {
+            text.append("  '").append(slot).append("': *a\n");
+        }
+        PageRead read = opened(text.toString());
+        ItemStack[] next = read.getItems().clone();
+        next[10] = null;
+        assertThat(PageRoom.bytes(service.serializePage(next))).isGreaterThan(LIMIT);
+        assertThat(new PageRoom(service, slot -> read.getItems()[slot]).holds(10, null, read)).isTrue();
+        String encoded = service.encodePage(next, read);
+        assertThat(encoded).contains("中文", "\\U0001F600").doesNotContain("😀");
+        assertThat(SharedDatabaseServers.deserialize(encoded)).isEqualTo(next);
+    }
+
+    @Test
+    void olderPageWithLiteralCharactersCanBeEmptiedOneSlotAtATime() {
+        limited();
+        ItemStack[] page = new ItemStack[54];
+        for (int slot = 1; slot <= 3; slot++) {
+            ItemStack book = new ItemStack(Material.BOOK);
+            ItemMeta meta = book.getItemMeta();
+            meta.setLore(java.util.Collections.nCopies(40, "😀".repeat(100)));
+            book.setItemMeta(meta);
+            page[slot] = book;
+        }
+        String original = SharedDatabaseServers.serialize(page);
+        assertThat(PageRoom.bytes(original)).isLessThan(LIMIT);
+        PageRead read = opened(original);
+        page[1] = null;
+        assertThat(PageRoom.bytes(service.serializePage(page))).isGreaterThan(LIMIT);
+        assertThat(new PageRoom(service, slot -> read.getItems()[slot]).holds(1, null, read)).isTrue();
+        String text = service.encodePage(page, read);
+        assertThat(PageRoom.bytes(text)).isLessThanOrEqualTo(LIMIT);
+        assertThat(SharedDatabaseServers.deserialize(text)).isEqualTo(page);
+    }
+
+    @Test
     @DisplayName("A page that fits is written exactly as without a limit")
     void aPageThatFitsIsWrittenAsBefore() {
         limited();

@@ -103,7 +103,7 @@ public final class PageRoom {
         kept.set(slot, isStored(slot, after, read));
         int writtenOut = HEADER.length();
         for (int each = kept.nextSetBit(0); each >= 0; each = kept.nextSetBit(each + 1)) {
-            writtenOut += sizes[each];
+            writtenOut += each == slot ? sizeOf(slot, after) : sizes[each];
         }
         if (kept.isEmpty() || writtenOut <= bytes(read.getContents())) {
             return 0; // The stored page is not in a shorter form, so its text is not worth taking apart.
@@ -166,7 +166,10 @@ public final class PageRoom {
         }
         StringWriter text = new StringWriter();
         yaml.serialize(block(List.of(entry("items", block(kept)))), text);
-        return text.toString();
+        // Only a row already containing literal four-byte text proves that this column accepts it.
+        // Keep that shorter form for unchanged slots when writing the full page would exceed the limit.
+        return read.getContents().codePoints().anyMatch(Character::isSupplementaryCodePoint)
+                ? text.toString() : RemoteBagService.storageYaml(text.toString());
     }
 
     private static NodeTuple entry(String key, Node value) {

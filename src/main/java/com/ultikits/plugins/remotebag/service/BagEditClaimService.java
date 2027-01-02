@@ -2329,7 +2329,7 @@ public class BagEditClaimService {
         row.setHolderUuid(item.holderUuid.toString());
         row.setOwnerUuid(item.ownerUuid.toString());
         row.setPageNumber(item.page);
-        row.setContents(data.saveToString());
+        row.setContents(RemoteBagService.storageYaml(data.saveToString()));
         row.setDelivery("due");
         CompletableFuture<Void> save = CompletableFuture.runAsync(() -> {
             try {

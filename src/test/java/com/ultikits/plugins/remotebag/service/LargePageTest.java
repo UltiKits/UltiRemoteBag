@@ -251,6 +251,88 @@ class LargePageTest {
         return row == null ? null : row.getContents();
     }
 
+    @Test
+    @DisplayName("An item with four-byte characters fits a three-byte MySQL table")
+    void fourByteCharactersOnOlderTables() throws Exception {
+        startLimited();
+        try (Connection sqlite = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("shared.db"));
+             var statement = sqlite.createStatement()) {
+            for (String change : List.of("INSERT", "UPDATE")) {
+                statement.execute("CREATE TRIGGER charset_" + change + " BEFORE " + change + " ON remote_bags"
+                        + " WHEN NEW.contents GLOB ('*[' || char(65536) || '-' || char(1114111) || ']*')"
+                        + " BEGIN SELECT RAISE(ABORT, 'Incorrect string value for column contents'); END");
+            }
+        }
+        servers.seedPage(owner.getUniqueId(), PAGE,
+                SharedDatabaseServers.pageWith(1, new ItemStack(Material.DIAMOND, 5)));
+        ItemStack book = namedBook();
+        assertThat(SharedDatabaseServers.serialize(new ItemStack[] {book})).contains("😀");
+        owner.getInventory().setItem(HOTBAR, book);
+        Server server = newServer("A");
+        Window window = server.openAsOwner(owner, PAGE);
+        numberKey(window, 1);
+        servers.awaitStorageCallsSettled();
+        Server next = restart(server, window);
+
+        assertThat(total(Material.DIAMOND)).isEqualTo(5);
+        assertThat(total(Material.BOOK)).isEqualTo(1);
+        assertThat(stored()).contains("中文").doesNotContain("😀");
+        assertThat(servers.storedPage(owner.getUniqueId(), PAGE)[1]).isEqualTo(book);
+        assertThat(next.openAsOwner(owner, PAGE).shown(1)).isEqualTo(book);
+    }
+
+    @Test
+    void existingFourByteTextIsReadAndComparedAsStored() throws Exception {
+        startWide();
+        ItemStack book = namedBook();
+        servers.seedPage(owner.getUniqueId(), PAGE, SharedDatabaseServers.pageWith(1, book));
+        String original = stored();
+        assertThat(original).contains("😀");
+        Server server = newServer("A");
+        Window window = server.openAsOwner(owner, PAGE);
+        assertThat(window.shown(1)).isEqualTo(book);
+        Server next = restart(server, window);
+        assertThat(stored()).isEqualTo(original);
+
+        Window again = next.openAsOwner(owner, PAGE);
+        owner.getInventory().setItem(HOTBAR, new ItemStack(Material.DIAMOND));
+        numberKey(again, 2);
+        settle(next, again);
+        assertThat(stored()).contains("中文").doesNotContain("😀");
+        ItemStack[] page = servers.storedPage(owner.getUniqueId(), PAGE);
+        assertThat(page[1]).isEqualTo(book);
+        assertThat(page[2]).isEqualTo(new ItemStack(Material.DIAMOND));
+    }
+
+    @Test
+    void refundTextWithFourByteCharacters() throws Exception {
+        startLimited();
+        Server server = newServer("A");
+        server.manualPassesOnly();
+        server.quit(owner);
+        server.claimService.oweUndelivered(owner.getUniqueId(), owner.getUniqueId(), PAGE, List.of(namedBook()));
+        server.runMainThread();
+        servers.awaitStorageCallsSettled();
+        try (Connection sqlite = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("shared.db"));
+             var statement = sqlite.createStatement();
+             var rows = statement.executeQuery("SELECT contents FROM remote_bag_refunds")) {
+            assertThat(rows.next()).isTrue();
+            String text = rows.getString(1);
+            assertThat(text).contains("中文").doesNotContain("😀");
+            var yaml = new org.bukkit.configuration.file.YamlConfiguration();
+            yaml.loadFromString(text);
+            assertThat(yaml.getList("items")).isEqualTo(List.of(namedBook()));
+        }
+    }
+
+    private static ItemStack namedBook() {
+        ItemStack book = new ItemStack(Material.BOOK);
+        ItemMeta meta = book.getItemMeta();
+        meta.setDisplayName("中文😀");
+        book.setItemMeta(meta);
+        return book;
+    }
+
     // ==================== Changes that do not fit ====================
 
     @Test
