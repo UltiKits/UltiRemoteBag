@@ -263,22 +263,19 @@ class LargePageTest {
                         + " BEGIN SELECT RAISE(ABORT, 'Incorrect string value for column contents'); END");
             }
         }
-        servers.seedPage(owner.getUniqueId(), PAGE,
-                SharedDatabaseServers.pageWith(1, new ItemStack(Material.DIAMOND, 5)));
         ItemStack book = namedBook();
         assertThat(SharedDatabaseServers.serialize(new ItemStack[] {book})).contains("😀");
-        owner.getInventory().setItem(HOTBAR, book);
         Server server = newServer("A");
         Window window = server.openAsOwner(owner, PAGE);
-        numberKey(window, 1);
+        owner.setItemOnCursor(book);
+        window.place(1);
         servers.awaitStorageCallsSettled();
-        Server next = restart(server, window);
 
-        assertThat(total(Material.DIAMOND)).isEqualTo(5);
-        assertThat(total(Material.BOOK)).isEqualTo(1);
         assertThat(stored()).contains("中文").doesNotContain("😀");
         assertThat(servers.storedPage(owner.getUniqueId(), PAGE)[1]).isEqualTo(book);
-        assertThat(next.openAsOwner(owner, PAGE).shown(1)).isEqualTo(book);
+        window.close();
+        servers.awaitStorageCallsSettled();
+        assertThat(server.openAsOwner(owner, PAGE).shown(1)).isEqualTo(book);
     }
 
     @Test

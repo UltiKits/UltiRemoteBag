@@ -591,7 +591,7 @@ public class RemoteBagService {
                         result.append((char) cp);
                     }
                 });
-                if (text.charAt(offset - 1) == '\n') {
+                if ("\r\n\u0085\u2028\u2029".indexOf(text.charAt(offset - 1)) >= 0) {
                     result.append('\n'); // A block scalar owns its final line break.
                 }
             }

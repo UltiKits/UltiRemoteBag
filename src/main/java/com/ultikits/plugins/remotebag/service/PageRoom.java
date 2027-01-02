@@ -105,8 +105,10 @@ public final class PageRoom {
         for (int each = kept.nextSetBit(0); each >= 0; each = kept.nextSetBit(each + 1)) {
             writtenOut += each == slot ? sizeOf(slot, after) : sizes[each];
         }
-        if (kept.isEmpty() || writtenOut <= bytes(read.getContents())) {
-            return 0; // The stored page is not in a shorter form, so its text is not worth taking apart.
+        // Literal four-byte characters can save space even in a subset of the stored page.
+        if (kept.isEmpty() || (writtenOut <= bytes(read.getContents())
+                && read.getContents().codePoints().noneMatch(Character::isSupplementaryCodePoint))) {
+            return 0;
         }
         if (!kept.equals(measured)) {
             measured = kept;

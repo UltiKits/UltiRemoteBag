@@ -446,6 +446,7 @@ the bag tables by hand while servers are running.
   written is unknown; check the player's stored pages and balance.
 - **Older MySQL tables.** Since 5.1.3, pages with emoji and other four-byte characters also save on tables created by
   UltiTools-API 7.7.1 or earlier. The page limit counts the bytes of the stored YAML, including character escapes.
+  Update all servers that share a database together and do not roll back to an earlier version.
 - **On MySQL a bag page may have 65,535 bytes.** That is what the `contents` column of `remote_bags` holds. A change that
   would make a page longer is refused, and the items stay where they were; the player is told to use another page. Books
   with a lot of writing take the most room. With SQLite and JSON the module sets no limit, and a stored page of any length
@@ -490,9 +491,7 @@ the bag tables by hand while servers are running.
 六、两条技术说明：MySQL 上页面内容的比较遵循列的排序规则（不区分大小写）；JSON 存储只属于一台服务器，其占用检查与页面写入不在同一个事务中，单台服务器上没有影响。
 七、SQLite 断电：框架默认 `sqlite.synchronous: NORMAL`，保存在服务器进程崩溃后仍然有效，但断电或操作系统崩溃可能撤销最后几次提交，刚取出或放入的物品可能出现两份或丢失。需要每次保存都先落盘时，在 `plugins/UltiTools/config.yml` 中设置 `sqlite.synchronous: FULL` 并重启。
 八、以编辑模式打开的背包页，点击窗口外不能丢出光标上的物品：框架会拒绝这次点击，物品留在光标上；该页打开期间转为只读后仍是如此。请先放回自己的物品栏，或关闭页面后再丢弃。打开时就是只读的页面不受影响。
-从 5.1.3 起，UltiTools-API 7.7.1 或更早版本创建的 MySQL 表也能保存含表情符号等四字节字符的背包页。页面大小按实际存储的 YAML 字节数计算，包含转义字符。
-
-九、MySQL 上每个背包页最多 65,535 字节，这是 `remote_bags` 表 `contents` 列能存的大小。让页面超过这个大小的操作会被拒绝，物品留在原处，并提示玩家放到另一页；写了很多字的书最占空间。使用 SQLite 和 JSON 时模块不限制大小，存进去的页再长也能重新打开。如果你自己放宽了这一列，模块在下次启动时会发现，自己不再限制。
+九、MySQL 上每个背包页最多 65,535 字节，这是 `remote_bags` 表 `contents` 列能存的大小。页面大小按实际存储的 YAML 字节数计算，包含转义字符。让页面超过这个大小的操作会被拒绝，物品留在原处，并提示玩家放到另一页；写了很多字的书最占空间。使用 SQLite 和 JSON 时模块不限制大小，存进去的页再长也能重新打开。如果你自己放宽了这一列，模块在下次启动时会发现，自己不再限制。从 5.1.3 起，UltiTools-API 7.7.1 或更早版本创建的 MySQL 表也能保存含表情符号等四字节字符的背包页。共用同一数据库的服务器请一起更新，更新后不要退回旧版。
 十、归还的物品放不进物品栏时掉落在玩家脚下，只有该玩家能捡起，服务器运行期间生物也不能捡起；漏斗仍可收走。服务器不会保存对生物的设置，重启后仍在地上的物品可能被生物捡走。
 
 #### Items whose return was cut short / 归还中断的物品
@@ -660,8 +659,8 @@ new RemoteBagContentGUI(player, ownerUuid, pageNum,
 
 ### v5.1.3 (2027-01-02)
 
-- 由 UltiTools-API 7.7.1 或更早版本创建的 MySQL 表，现在也能保存含表情符号等四字节字符的背包页，无需转换表的字符集。
-- Bag pages with emoji or other four-byte characters now save on MySQL tables created by UltiTools-API 7.7.1 or earlier. No table conversion is needed.
+- 由 UltiTools-API 7.7.1 或更早版本创建的 MySQL 表，现在也能保存含表情符号等四字节字符的背包页，无需转换表的字符集。共用同一数据库的服务器请一起更新，更新后不要退回旧版。
+- Bag pages with emoji or other four-byte characters now save on MySQL tables created by UltiTools-API 7.7.1 or earlier. No table conversion is needed. Update all servers that share a database together and do not roll back to an earlier version.
 
 ### v5.1.2 (2027-01-02)
 

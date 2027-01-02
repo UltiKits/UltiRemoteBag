@@ -226,6 +226,51 @@ class PageRoomTest {
     }
 
     @Test
+    void fourByteCharactersAtBlockLineBreaks() {
+        Yaml yaml = new Yaml();
+        for (char end : new char[] {'\r', '\n', '\u0085', '\u2028', '\u2029'}) {
+            String text = "name: |\n  中文😀" + end + "count: 1\n";
+            String encoded = RemoteBagService.storageYaml(text);
+            assertThat(encoded).contains("\\U0001F600");
+            assertThat(yaml.<Object>load(encoded)).isEqualTo(yaml.<Object>load(text));
+        }
+    }
+
+    @Test
+    void restoringAnAliasUsesTheProposedItemSize() {
+        limited();
+        ItemStack[] page = new ItemStack[54];
+        page[2] = big(Material.PAPER, 10_000, 1);
+        PageRead read = opened(service.serializePage(page).replace("  '2':\n", "  '2': &a\n") + "  '5': *a\n");
+        ItemStack[] window = read.getItems().clone();
+        window[5] = big(Material.PAPER, 20_000, 2);
+        window[20] = big(Material.PAPER, 55_000, 3);
+        ItemStack[] next = window.clone();
+        next[5] = read.getItems()[5];
+        assertThat(PageRoom.bytes(service.encodePage(next, read))).isGreaterThan(LIMIT);
+        assertThat(new PageRoom(service, slot -> window[slot]).holds(5, next[5], read)).isFalse();
+    }
+
+    @Test
+    void partialStackOnAnOlderPageWithLiteralCharacters() {
+        limited();
+        ItemStack[] page = new ItemStack[54];
+        ItemStack book = new ItemStack(Material.BOOK, 16);
+        ItemMeta meta = book.getItemMeta();
+        meta.setDisplayName("😀".repeat(1_000) + "x".repeat(23_800));
+        book.setItemMeta(meta);
+        page[1] = book;
+        page[2] = book.clone();
+        PageRead read = opened(SharedDatabaseServers.serialize(page));
+        page[1].setAmount(15);
+        assertThat(PageRoom.bytes(service.serializePage(page))).isGreaterThan(LIMIT);
+        String text = service.encodePage(page, read);
+        assertThat(PageRoom.bytes(text)).isLessThanOrEqualTo(LIMIT);
+        assertThat(SharedDatabaseServers.deserialize(text)).isEqualTo(page);
+        assertThat(new PageRoom(service, slot -> read.getItems()[slot]).holds(1, page[1], read)).isTrue();
+    }
+
+    @Test
     void exactByteLimitIncludesFourByteEscapes() {
         limited();
         ItemStack[] page = LargePageTest.nearlyFullPage();
