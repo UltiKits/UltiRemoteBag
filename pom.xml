@@ -6,7 +6,7 @@
     
     <groupId>com.ultikits.plugins</groupId>
     <artifactId>UltiRemoteBag</artifactId>
-    <version>5.1.2</version>
+    <version>5.1.3</version>
     <packaging>jar</packaging>
     
     <name>UltiRemoteBag</name>

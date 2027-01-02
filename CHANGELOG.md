@@ -5,6 +5,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 本文件记录本项目的所有重要更改，格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。
 
+## [5.1.3] - 2027-01-02
+
+Requires UltiTools-API 7.15.0 or later. To upgrade from 5.1.2, stop the server, replace the JAR and restart.
+
+- Bag pages with emoji or other four-byte characters now save on MySQL tables created by UltiTools-API 7.7.1 or earlier. No table conversion is needed. Update all servers that share a database together and do not roll back to an earlier version.
+
+### 中文
+
+需要 UltiTools-API 7.15.0 或更高版本。从 5.1.2 升级时，停服替换 JAR 后重启即可。
+
+- 由 UltiTools-API 7.7.1 或更早版本创建的 MySQL 表，现在也能保存含表情符号等四字节字符的背包页，无需转换表的字符集。共用同一数据库的服务器请一起更新，更新后不要退回旧版。
+
 ## [5.1.2] - 2027-01-02
 
 Requires UltiTools-API 7.15.0 or later. To upgrade from 5.1.1, stop the server, replace the JAR and restart.
