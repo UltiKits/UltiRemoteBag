@@ -10,7 +10,10 @@ import com.ultikits.plugins.remotebag.enums.LockType;
 import com.ultikits.plugins.remotebag.gui.RemoteBagContentGUI;
 import com.ultikits.plugins.remotebag.service.BagLockService;
 import com.ultikits.plugins.remotebag.service.RemoteBagService;
+import com.ultikits.plugins.remotebag.testsupport.BagTexts;
+import com.ultikits.plugins.remotebag.testsupport.TestMessages;
 import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
+import com.ultikits.ultitools.text.Text;
 
 import org.bukkit.Bukkit;
 import org.bukkit.OfflinePlayer;
@@ -764,6 +767,22 @@ class BagCommandTest {
         }
 
         @Test
+        void listUsesAdminLanguageForEveryPage() {
+            useChinesePlayerWithEnglishDefault();
+            UUID target = offlinePlayer.getUniqueId();
+            when(bagService.getPlayerBagPages(target)).thenReturn(Arrays.asList(1, 3));
+            when(bagService.getItemCount(target, 1)).thenReturn(17);
+            when(bagService.getStackCount(target, 1)).thenReturn(2);
+
+            command.listBags(player, "TargetPlayer");
+
+            verify(player).sendMessage("TargetPlayer 的背包列表");
+            verify(player).sendMessage("§e  #1§f - 17 个物品, 2 个槽位");
+            verify(player).sendMessage("§e  #3§f - 0 个物品, 0 个槽位");
+            verify(player).sendMessage("共 2 个背包");
+        }
+
+        @Test
         @DisplayName("listBags should display item and stack counts for each page")
         void listBagsDisplaysPerPageStats() {
             UUID targetUuid = offlinePlayer.getUniqueId();
@@ -954,11 +973,40 @@ class BagCommandTest {
         }
     }
 
+    private void useChinesePlayerWithEnglishDefault() {
+        TestMessages messages = spy(TestMessages.forCode("en").plainChannel());
+        TestMessages chinese = TestMessages.forCode("zh");
+        doAnswer(call -> chinese.render(call.<Text>getArgument(0), player))
+                .when(messages).render(any(Text.class), same(player));
+        setBagText(command, BagTexts.with(messages));
+    }
+
     // ==================== handleHelp ====================
 
     @Nested
     @DisplayName("handleHelp")
     class HandleHelp {
+
+        @Test
+        void helpUsesPlayerLanguageForLabelsAndDescriptions() {
+            useChinesePlayerWithEnglishDefault();
+            when(player.hasPermission("ultibag.admin.see")).thenReturn(true);
+
+            command.handleHelp(player);
+
+            var lines = inOrder(player);
+            lines.verify(player).sendMessage("§6=== UltiRemoteBag 帮助 ===");
+            lines.verify(player).sendMessage("§e/bag§f - 打开背包主页");
+            lines.verify(player).sendMessage("§e/bag <页码>§f - 打开指定页背包");
+            lines.verify(player).sendMessage("§e/bag save§f - 手动保存背包");
+            lines.verify(player).sendMessage("");
+            lines.verify(player).sendMessage("§c=== 管理员命令 ===");
+            lines.verify(player).sendMessage("§e/bag see <玩家> [页码]§f - 查看玩家背包");
+            lines.verify(player).sendMessage("§e/bag create <玩家>§f - 为玩家创建背包");
+            lines.verify(player).sendMessage("§e/bag delete <玩家> <页码>§f - 删除玩家背包页");
+            lines.verify(player).sendMessage("§e/bag clear <玩家> <页码>§f - 清空玩家背包页");
+            lines.verify(player).sendMessage("§e/bag list <玩家>§f - 列出玩家所有背包");
+        }
 
         @Test
         @DisplayName("Should display player help commands")

@@ -65,8 +65,13 @@ public class BagText {
      * @param values     one value per placeholder, in the order they appear in the text
      */
     public String log(String legacyName, Object... values) {
+        return plain(Audience.empty(), legacyName, values);
+    }
+
+    /** Render a fragment in the recipient's language for a line styled by the caller. */
+    public String plain(Audience recipient, String legacyName, Object... values) {
         return PlainTextComponentSerializer.plainText()
-                .serialize(messages.render(text(legacyName, values), Audience.empty()));
+                .serialize(messages.render(text(legacyName, values), recipient));
     }
 
     /**
